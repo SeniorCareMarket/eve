@@ -73,11 +73,11 @@
            (b/hex (prim/sha256-final (prim/sha256-init)))) "the empty message, no segment fed")
     (is (= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
            (b/hex (prim/sha256-final (prim/sha256-update (prim/sha256-init) (b/utf8 "abc"))))) "abc, one segment")
-    (is (= "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-           (b/hex (pc/sha256-final (reduce pc/sha256-update (pc/sha256-init)
-                                           [(b/utf8 "abcdbcdecdefgefg") (b/utf8 "hfghighijhijkijkljklm")
-                                            (b/utf8 "klmnlmnomnopnopq")])))
-           "the 56-byte FIPS vector in three segments (its padding spills to a second block)"))
+    (let [fips56 (vec (b/utf8 "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))]
+      (is (= "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+             (b/hex (pc/sha256-final (reduce pc/sha256-update (pc/sha256-init)
+                                             [(subvec fips56 0 17) (subvec fips56 17 41) (subvec fips56 41)]))))
+          "the 56-byte FIPS vector in three segments (its padding spills to a second block)")))
     (doseq [[who init update final one-shot]
             [["eve.crypto" prim/sha256-init prim/sha256-update prim/sha256-final prim/sha256]
              ["eve.net.portable-crypto" pc/sha256-init pc/sha256-update pc/sha256-final pc/sha256]
