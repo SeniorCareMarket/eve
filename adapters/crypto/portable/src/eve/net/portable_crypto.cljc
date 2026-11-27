@@ -15,6 +15,16 @@
 
 (defn sha256 "the 32-byte digest" [bs] (vec (sha/sha256 (vec bs))))
 
+(defn sha256-init "a fresh streaming SHA-256 state (eve.net.sha256's): nothing fed" [] (sha/sha256-init))
+
+(defn sha256-update
+  "the streaming state fed one segment: the digest of a message assembled
+   in pieces, without joining the pieces"
+  [st bs]
+  (sha/sha256-update st bs))
+
+(defn sha256-final "the 32-byte digest of everything fed to the streaming state" [st] (vec (sha/sha256-final st)))
+
 (defn hmac-sha256
   "RFC 2104 over SHA-256"
   [key msg]

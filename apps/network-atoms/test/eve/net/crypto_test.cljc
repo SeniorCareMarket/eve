@@ -65,6 +65,34 @@
         (is (= (aes/aes256-ctr key iv data) (prim/aes256-ctr key iv data)) (str "aes-ctr, " n " bytes"))
         (is (= (pc/xxh3-128 data) (prim/xxh3-128 data)) (str "xxh3-128, " n " bytes"))))))
 
+(deftest sha256-streaming
+  (testing "a digest fed in segments is the one-shot digest of the concatenation, byte for byte:
+            the host adapter (eve.crypto), the portable surface (eve.net.portable-crypto) and the
+            portable primitive (eve.net.sha256) are held to each other and to the standards"
+    (is (= "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+           (b/hex (prim/sha256-final (prim/sha256-init)))) "the empty message, no segment fed")
+    (is (= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+           (b/hex (prim/sha256-final (prim/sha256-update (prim/sha256-init) (b/utf8 "abc"))))) "abc, one segment")
+    (is (= "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+           (b/hex (pc/sha256-final (reduce pc/sha256-update (pc/sha256-init)
+                                           [(b/utf8 "abcdbcdecdefgefg") (b/utf8 "hfghighijhijkijkljklm")
+                                            (b/utf8 "klmnlmnomnopnopq")])))
+           "the 56-byte FIPS vector in three segments (its padding spills to a second block)")
+    (doseq [[who init update final one-shot]
+            [["eve.crypto" prim/sha256-init prim/sha256-update prim/sha256-final prim/sha256]
+             ["eve.net.portable-crypto" pc/sha256-init pc/sha256-update pc/sha256-final pc/sha256]
+             ["eve.net.sha256" sha/sha256-init sha/sha256-update sha/sha256-final sha/sha256]]
+            msg [(mapv (fn [i] (mod (* i 31) 256)) (range 200))
+                 (mapv (fn [i] (mod (+ (* i 17) 3) 256)) (range 1000))]]
+      (is (= (vec (one-shot msg)) (vec (final (update (init) msg)))) (str who ": one segment, " (count msg) " bytes"))
+      (is (= (vec (one-shot msg)) (vec (final (reduce update (init) (map (fn [x] [x]) msg)))))
+          (str who ": a byte at a time, " (count msg) " bytes"))
+      (is (= (vec (one-shot msg)) (vec (final (reduce update (init) [[ ] (subvec msg 0 1) [] (subvec msg 1)]))))
+          (str who ": empty segments interleaved"))
+      (doseq [k (range (inc (count msg)))]
+        (is (= (vec (one-shot msg)) (vec (final (update (update (init) (subvec msg 0 k)) (subvec msg k)))))
+            (str who ": split at byte " k " of " (count msg)))))))
+
 (deftest random-bytes-are-the-operating-systems
   (let [a (prim/random-bytes 64)
         b (prim/random-bytes 64)

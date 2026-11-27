@@ -74,3 +74,62 @@
 
 (defn sha256-hex "the digest as 64 lower-case hex digits" [bs]
   (apply str (map (fn [b] (str (nth "0123456789abcdef" (quot b 16)) (nth "0123456789abcdef" (mod b 16)))) (sha256 bs))))
+
+;; ---------------------------------------------------------------------------
+;; Streaming: the same digest fed in segments. A state is a plain value
+;; {:h the 8 chaining words, :buf the buffered tail (under 64 bytes),
+;; :len the total bytes fed} — immutable, so a feed branches: two updates
+;; of one state are two digests-in-progress, and a state can be held,
+;; compared and resumed like any other value. Complete blocks are
+;; compressed as they fill; the message is never joined to be hashed.
+;; sha256-final of a state fed segments in order is sha256 of their
+;; concatenation, byte for byte — the crypto tests hold every adapter's
+;; streaming rows to that over segmentations at every byte boundary.
+;; ---------------------------------------------------------------------------
+
+(defn sha256-init
+  "a fresh streaming SHA-256 state: nothing fed"
+  []
+  {:h H0 :buf [] :len 0})
+
+(defn- compress-block [h block] (compress h (schedule (block-words block 0))))
+
+(defn sha256-update
+  "the state fed one segment (a byte sequence, read as sha256 reads its
+   input): every complete 64-byte block of buffer + segment is compressed
+   now, the tail stays buffered"
+  [st bs]
+  (let [all (into (:buf st) bs)
+        n (count all)
+        nfull (* 64 (quot n 64))]
+    (loop [h (:h st) o 0]
+      (if (< o nfull)
+        (recur (compress-block h (subvec all o (+ o 64))) (+ o 64))
+        {:h h :buf (subvec all nfull) :len (+ (:len st) (- n (count (:buf st))))}))))
+
+(defn sha256-final
+  "the 32-byte digest of everything fed to the state, as a vector of
+   0..255: the buffered tail padded with the TOTAL bit length, as pad
+   pads a whole message"
+  [st]
+  (let [len (:len st)
+        bits (* 8 len)
+        z (mod (- 55 len) 64)
+        tail (into (:buf st)
+                   (into [0x80] (into (repeat z 0)
+                                      [0 0 0 (quot bits 4294967296)
+                                       (quot (mod bits 4294967296) 16777216)
+                                       (mod (quot bits 65536) 256)
+                                       (mod (quot bits 256) 256)
+                                       (mod bits 256)])))
+        h (loop [h (:h st) o 0]
+            (if (< o (count tail))
+              (recur (compress-block h (subvec tail o (+ o 64))) (+ o 64))
+              h))]
+    (vec (mapcat (fn [x] [(quot x 16777216) (mod (quot x 65536) 256) (mod (quot x 256) 256) (mod x 256)]) h))))
+
+(defn sha256-segments
+  "the 32-byte digest of segments fed in order — sha256 of their
+   concatenation, without the concatenation"
+  [segs]
+  (sha256-final (reduce sha256-update (sha256-init) segs)))

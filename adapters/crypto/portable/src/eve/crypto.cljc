@@ -6,6 +6,9 @@
             [eve.process :as process]))
 
 (defn sha256 "the 32-byte digest" [bs] (p/sha256 bs))
+(defn sha256-init "a fresh streaming SHA-256 state: nothing fed" [] (p/sha256-init))
+(defn sha256-update "the streaming state fed one segment" [st bs] (p/sha256-update st bs))
+(defn sha256-final "the 32-byte digest of everything fed to the streaming state" [st] (p/sha256-final st))
 (defn hmac-sha256 "RFC 2104 over SHA-256" [key msg] (p/hmac-sha256 key msg))
 (defn aes256-ctr "data XOR the AES-256-CTR keystream from the 16-byte iv under a 32-byte key" [key iv data]
   (p/aes256-ctr key iv data))

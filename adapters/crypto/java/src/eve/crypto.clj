@@ -25,6 +25,22 @@
 
 (defn sha256 "the 32-byte digest" [bs] (vec* (.digest (MessageDigest/getInstance "SHA-256") (arr bs))))
 
+(defn sha256-init
+  "a streaming SHA-256 state: a MessageDigest, the platform's incremental
+   digest — segments are absorbed as they arrive, nothing is joined"
+  []
+  (MessageDigest/getInstance "SHA-256"))
+
+(defn sha256-update "the streaming state fed one segment; answers the state" [^MessageDigest md bs]
+  (.update md (arr bs))
+  md)
+
+(defn sha256-final
+  "the 32-byte digest of everything fed to the streaming state (digest
+   resets the platform state: a final is terminal)"
+  [^MessageDigest md]
+  (vec* (.digest md)))
+
 (defn hmac-sha256 "RFC 2104 over SHA-256" [key msg]
   (let [k (arr key)
         m (Mac/getInstance "HmacSHA256")]

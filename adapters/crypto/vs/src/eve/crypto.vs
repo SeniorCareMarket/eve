@@ -8,6 +8,18 @@
             [vs.net.bytes :as vb]))
 
 (defn sha256 "the 32-byte digest" [bs] (vb/ints (vs.core/rt-crypto-sha256 (vb/of-ints bs))))
+
+;; streaming SHA-256: the state is the segments fed, held as they are — a byte string (this host's
+;; native bytes) passes through untouched, a byte vector is converted once, at finalize. Nothing is
+;; joined per segment; finalize joins the segments ONCE as a balanced rope (vs.net.bytes/join builds
+;; no leaf) and takes the kernel's one-shot row over it, which stages a rope with one native copy.
+;; The digest is sha256 of the concatenation, byte for byte.
+(defn sha256-init "a fresh streaming SHA-256 state: no segments fed" [] [])
+(defn sha256-update "the streaming state fed one segment (a byte vector, or a byte string)" [st seg]
+  (conj st seg))
+(defn sha256-final "the 32-byte digest of the fed segments' concatenation" [st]
+  (vb/ints (vs.core/rt-crypto-sha256
+            (vb/join (mapv (fn [s] (if (vb/byte-string? s) s (vb/of-ints s))) st)))))
 (defn hmac-sha256
   "RFC 2104 over this adapter's sha256 (the kernel's): a key past the 64-byte block hashed first, then
    H((K ⊕ opad) ‖ H((K ⊕ ipad) ‖ msg)) — MEASURED 2026-10-26, the portable HMAC (eve.net.sha256 in cljc) was 95 ms of a
