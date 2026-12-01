@@ -154,13 +154,13 @@ to take out, in the codec, on every host's reads inside a swap as well.
 | JVM | eve.view-kind-test, `EVE_READ_END=commit` / `gc` | 10/63/0/0 · 10/72/0/0 | |
 | ClojureScript, Node | `eve-test all` | 507 tests, 35,427 assertions, 7 failures, 0 errors | the same four numeric tests as `d9e7d25` (whose run here also had a pool-termination timeout in `thread-fold-test`, not recurring) |
 | ClojureScript, Node | `view-kind-test` · `flat-sister-test` builds | 10/71/0/0 · 4/30/0/0 | |
-| babashka | view-kind, flat-sister, construction-law | 25 tests, 186 assertions, 0 failures, 0 errors | `d9e7d25`: the construction-law failure (fixed above) |
+| babashka | view-kind, flat-sister, construction-law | 25 tests, 187 passes, 0 failures, 0 errors (`c97d6d9`) | `d9e7d25`: the construction-law failure (fixed above) |
 | jolt | the same three | 25 tests, 189 passes, 0 failures, 0 errors | |
 | nbb | the same three | 23 tests, 173 passes, 1 failure (`sister-fingerprint-mismatch`) | as on `main` |
-| Basilisp 0.5.1 | view-kind, construction-law | 19 tests, 120 passes, 1 failure, 3 errors | identical on `d9e7d25` with the same test file: see open item 9 |
-| jank | view-kind, construction-law | 19 tests, 129 passes, 0 failures, 2 errors | see open item 8 (MEASURED on `d9e7d25`); the reduce deftest took 103 s there |
-| Glojure | view-kind, construction-law | 19 tests, 127 passes, 1 failure, 3 errors | the `(vec x)` row as on `main`; the two store rows: open item 8 |
-| ClojureCLR | `bb test:cljr eve.view-kind-test` (Perf-C's box, it has dotnet) | `d9e7d25`, `a9aec23`, `8f64f52` pass (33, 52, 58); `b7416bf` HANGS (300 s) | open item 10 |
+| Basilisp 0.5.1 | view-kind, construction-law | 19 tests, 126 passes, 0 failures, 0 errors (`c97d6d9`) | before `c97d6d9`: 1 failure, 3 errors, identical on `d9e7d25` with the same test file — open item 9, fixed |
+| jank | view-kind, construction-law | 19 tests, 130 passes, 0 failures, 2 errors (`c97d6d9`) | the two errors are open item 8 (MEASURED on `d9e7d25`); the reduce deftest took 103 s there |
+| Glojure | view-kind, construction-law | 19 tests, 128 passes, 1 failure, 3 errors (`c97d6d9`) | the `(vec x)` row as on `main`; the two store rows: open item 8 |
+| ClojureCLR | `bb test:cljr eve.view-kind-test` (Perf-C's box, it has dotnet) | `d9e7d25`, `a9aec23`, `8f64f52` pass (33, 52, 58); `b7416bf` and after HANG (300 s) | open item 10: one deftest a process, the two rows that store an element of a read into ANOTHER atom hang; `storing-a-read-shares-what-it-reads` passes (34 s) |
 
 jank needed the `en_US.UTF-8` locale on this box (`localedef -i en_US -f UTF-8 en_US.UTF-8`); without it jank aborts
 at start. let-go is not run: it has no test task and no `flat-type`/`view-type` in its `eve.types` (unchanged, the
@@ -203,12 +203,17 @@ flat sister everywhere).
    instead of refusing it (a change to every host's store). The operator's decision; the two rows that show it
    (`the-elements-a-reduce-hands-out-store-into-another-atom`, `a-packed-element-of-a-read-stores-as-itself`) stay
    red there rather than skipped.
-9. **Basilisp** (its reads answer the flat kind): a `reduce` over a read ignores `reduced` (answers `Reduced(value=99)`
-   for `(reduce (fn [_ x] (reduced x)) nil r)` over 100 elements), and storing an element of a read into another
-   atom raises `KeyError([:a 1])`. Identical on `d9e7d25` with the same test file; root cause: see below.
-10. **ClojureCLR hang** in `eve.view-kind-test` from `b7416bf` (the test-rows commit; the reduce and store code pass
-    there at `a9aec23` and `8f64f52`, Perf-C's bisect). Being narrowed to the deftest on Perf-C's box; this box has
-    no dotnet.
+9. FIXED in `c97d6d9` — **Basilisp** (its reads answer the flat kind): a `reduce` over a read ignored `reduced`
+   (answered `Reduced(value=99)`), and storing an element of a read into another atom raised `KeyError([:a 1])`.
+   Identical on `d9e7d25`. Causes: `chunk/pg-reduce`, the reduce of every flat handle on bb, Basilisp, Glojure,
+   let-go and jank, never checked `reduced`; Basilisp's flat map handles (`IPersistentMap`, so Python `Mapping`s)
+   iterated their entries, where a `Mapping` iterates its keys (basilisp's own `PersistentMap` does), so the mixin's
+   `items()` indexed the map with an entry (the plain packer's `to_ir`).
+10. **ClojureCLR hang: storing an element of a read into ANOTHER atom** (the cross-domain store of something carrying
+    `IFlatHandle` — a packed row or a child view). Perf-C's runs, one deftest a process: the two rows that do it hang
+    (`timeout 150`, nothing printed); every other row passes, the parked take-back included. The reduce and store
+    code of `a9aec23`/`8f64f52` pass there; the rows are what first exercised the path on the CLR. A staged probe
+    (pack, then the store's chain write) is with Perf-C to name the call; this box has no dotnet.
 11. **babashka: a stored flat value answers `nil` to `get` and keywords.** It reads back as `eve.flat.freeze`'s
     `FrozenValue`, which answers `eve.core`'s protocols, not `clojure.lang.ILookup` (sci admits that on a map-mode
     type only). MEASURED on `main` and `d9e7d25` with a packer-made `{:a 1 :b [1 2]}` stored: `(:a x)` nil,
