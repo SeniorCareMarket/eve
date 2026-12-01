@@ -258,6 +258,22 @@
 ;; a deftype's view: its sister over a field source reading the pinned block
 ;; ---------------------------------------------------------------------------
 
+;; record-context/*slab-values* is read by one thing: babashka's and Glojure's
+;; reader-of (adapters/types/{bb,glojure}), which answers a stored eve collection
+;; as eve's type while it is bound true, else as the host's own collection. A
+;; field read binds it there and only there: on every other host nothing reads
+;; it, and the binding was most of what a field read cost (MEASURED 2026-12-01,
+;; JVM: 776 bytes and 453 ns of a first read's ~1,000 bytes).
+(defn- slab-field [desc raw kw]
+  #?(:bb (binding [record-context/*slab-values* true] (sister/field-value desc raw kw))
+     :glj (binding [record-context/*slab-values* true] (sister/field-value desc raw kw))
+     :default (sister/field-value desc raw kw)))
+
+(defn- slab-field-values [desc raw]
+  #?(:bb (binding [record-context/*slab-values* true] (sister/field-values desc raw))
+     :glj (binding [record-context/*slab-values* true] (sister/field-values desc raw))
+     :default (sister/field-values desc raw)))
+
 (deftype SlabSource [raw desc cell fl fc]
   source/IFieldSource
   ;; *slab-values* so serialized fields stay eve collections and wrap can
@@ -276,16 +292,14 @@
     (let [c @fc]
       (if (contains? c kw)
         (get c kw)
-        (let [x (wrap (in cell (fn [] (binding [record-context/*slab-values* true]
-                                        (sister/field-value desc raw kw)))) cell)]
+        (let [x (wrap (in cell (fn [] (slab-field desc raw kw))) cell)]
           ;; vreset! over the deref, as this file writes every volatile (a host
           ;; whose volatiles are eve.host's refers volatile! alone here)
           (vreset! fc (assoc @fc kw x))
           x))))
   (-field-map [_]
     (into (array-map) (map (fn [[k x]] [k (wrap x cell)]))
-          (in cell (fn [] (binding [record-context/*slab-values* true]
-                            (sister/field-values desc raw))))))
+          (in cell (fn [] (slab-field-values desc raw)))))
   (-source-bytes [_] (chunk/bytes-of (consume raw fl cell)))
   IView
   (-raw [_] raw)

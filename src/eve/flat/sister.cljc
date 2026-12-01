@@ -413,8 +413,17 @@
    a primitive's number, a reference field's instance, a serialized
    field's stored value. nil for a keyword the type does not hold."
   [desc inst kw]
-  (when-let [f (some (fn [f] (when (= kw (:keyword f)) f)) (:fields desc))]
-    (read-field (d/-eve-sio inst) (d/-root-header-off inst) f)))
+  ;; the field by a scan of the type's few fields, by index: no closure and no
+  ;; seq built a read (a `some` over the vector cost 81 bytes, MEASURED
+  ;; 2026-12-01, JVM)
+  (let [fs (:fields desc)
+        n (count fs)]
+    (loop [i 0]
+      (when (< i n)
+        (let [f (nth fs i)]
+          (if (= kw (:keyword f))
+            (read-field (d/-eve-sio inst) (d/-root-header-off inst) f)
+            (recur (inc i))))))))
 
 (defn field-values
   "The field values of a slab-backed instance of a registered type, as
