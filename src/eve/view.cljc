@@ -25,6 +25,7 @@
             [eve.flat.chunk :as chunk]
             [eve.fast-proto :as fp]
             [eve.flat.source :as source]
+            [eve.encoding :as enc]
             [eve.flat.sister :as sister]
             [eve.flat.freeze :as freeze]
             [eve.read-region :as rr]
@@ -181,6 +182,66 @@
     (set? r) (values-view :set r)
     :else r))
 
+;; ---------------------------------------------------------------------------
+;; reducing in place: the transducer path, nothing packed
+;; ---------------------------------------------------------------------------
+;; A reduce (and so transduce, into, run!, every reducible consumer) over a
+;; view of a pinned version walks the persistent value where it lies, under the
+;; read's pin, and hands the reducing fn each element as a read answers it — a
+;; scalar as itself, a subtree as a child view of the same read (wrap). Nothing
+;; is packed: the subtree is never copied to flat to be consumed (goose-like
+;; between an atom and an IO edge; John, 2026-12-01). Early termination by
+;; `reduced` stops the walk.
+;;
+;; Only where the read holds a pin of its own (read-end B, or inside `$`): there
+;; a child view keeps the cell, and so the pin, as long as it is reachable.
+;; Under read-end C (no pin of its own; a host with no GC hook) a child view
+;; ends at the domain's next commit, while the packed elements a reduce answered
+;; before outlive it — so C keeps the packed path, unchanged.
+
+(defn- own-pin? [^Cell cell] (nil? (.-acc cell)))
+
+(defn- reduce-view
+  "(reduce f init view) for a collection view over raw under cell."
+  [raw fl cell f init]
+  (cond
+    (values? cell) (reduce f init raw)
+    (own-pin? cell) (in cell (fn [] (reduce (fn [acc x] (f acc (wrap x cell))) init raw)))
+    :else (reduce f init (consume raw fl cell))))
+
+(defn- reduce-map-view
+  "(reduce f init view) for a map view: each element a map entry of the read's
+   answers, the stored entry itself where both its key and value answer as
+   they are (scalars), so a map of scalars reduces with no entry built."
+  [raw fl cell f init]
+  (cond
+    (values? cell) (reduce f init raw)
+    (own-pin? cell)
+    (in cell (fn []
+               (reduce (fn [acc e]
+                         (let [k (key e) v (val e) k' (wrap k cell) v' (wrap v cell)]
+                           (f acc (if (and (identical? k k') (identical? v v')) e (enc/map-entry k' v')))))
+                       init raw)))
+    :else (reduce f init (consume raw fl cell))))
+
+(defn- kvreduce-view
+  "(reduce-kv f init view) for a map view."
+  [raw fl cell f init]
+  (cond
+    (values? cell) (reduce-kv f init raw)
+    (own-pin? cell) (in cell (fn [] (reduce-kv (fn [acc k v] (f acc (wrap k cell) (wrap v cell))) init raw)))
+    :else (reduce-kv f init (consume raw fl cell))))
+
+;; reduce with no init (Clojure's: no element (f); one element, itself; else f
+;; over the first two and on): the same walk with the first element as the seed.
+;; The seed's marker is an object of its own (identical? on a keyword is not one
+;; object on ClojureScript).
+(def ^:private no-seed (volatile! nil))
+
+(defn- reduce1-view [reduce-fn raw fl cell f]
+  (let [r (reduce-fn raw fl cell (fn [acc x] (if (identical? acc no-seed) x (f acc x))) no-seed)]
+    (if (identical? r no-seed) (f) r)))
+
 (defn view?
   "x is a view (a window onto a pinned version, outside `$`)."
   [x]
@@ -290,11 +351,11 @@
   (empty [_] (if (values? cell) (kept cell (empty raw)) {}))
   (equiv [_ o] (= (consume raw fl cell) (flat o)))
   clojure.lang.IReduce
-  (reduce [_ f] (reduce f (consume raw fl cell)))
+  (reduce [_ f] (reduce1-view reduce-map-view raw fl cell f))
   clojure.lang.IReduceInit
-  (reduce [_ f init] (reduce f init (consume raw fl cell)))
+  (reduce [_ f init] (reduce-map-view raw fl cell f init))
   clojure.lang.IKVReduce
-  (kvreduce [_ f init] (reduce-kv f init (consume raw fl cell)))
+  (kvreduce [_ f init] (kvreduce-view raw fl cell f init))
   clojure.lang.IHashEq
   (hasheq [_] (hash (consume raw fl cell)))
   clojure.lang.IFn
@@ -372,9 +433,9 @@
   clojure.lang.IFn
   (invoke [_ i] (wrap (in cell (fn [] (nth raw i))) cell))
   clojure.lang.IReduceInit
-  (reduce [_ f init] (reduce f init (consume raw fl cell)))
+  (reduce [_ f init] (reduce-view raw fl cell f init))
   clojure.lang.IReduce
-  (reduce [_ f] (reduce f (consume raw fl cell)))
+  (reduce [_ f] (reduce1-view reduce-view raw fl cell f))
   java.lang.Iterable
   (iterator [_] (clojure.lang.SeqIterator. (seq (consume raw fl cell))))
   java.lang.Object
@@ -414,9 +475,9 @@
   (empty [_] (if (values? cell) (kept cell (empty raw)) #{}))
   (equiv [_ o] (= (consume raw fl cell) (flat o)))
   clojure.lang.IReduce
-  (reduce [_ f] (reduce f (consume raw fl cell)))
+  (reduce [_ f] (reduce1-view reduce-view raw fl cell f))
   clojure.lang.IReduceInit
-  (reduce [_ f init] (reduce f init (consume raw fl cell)))
+  (reduce [_ f init] (reduce-view raw fl cell f init))
   clojure.lang.IHashEq
   (hasheq [_] (hash (consume raw fl cell)))
   clojure.lang.IFn

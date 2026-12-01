@@ -11,7 +11,8 @@
             [eve.flat.chunk :as chunk]
             [eve.flat.sister :as sister]
             [eve.flat.source :as src]
-            [eve.host :refer [swap! reset!]]))
+            [eve.host :refer [swap! reset!]]
+            #?@(:lpy [] :default [[eve.view :as vw]])))
 
 (defprotocol IVK
   (vk-n [this])
@@ -128,3 +129,52 @@
        (is (= plain (sister/thaw @a)) "and so does a value read out of an atom")
        (is (= "one" (:label (src/-field-map (src/field-source w)))) "one accessor reads either kind's fields")
        (is (= (src/type-key-of w) (src/type-key-of h)) "and one names either kind's type"))))
+
+(deftest a-collection-view-reduces-to-what-the-stored-value-reduces-to
+  ;; reduce, reduce-kv, transduce and into over a collection read out of an atom walk the pinned version in place
+  ;; (eve.view: nothing packed where the read holds a pin of its own); what they answer is what the same consumer
+  ;; answers over the plain value that was stored — element for element, early termination included
+  (let [v (vec (range 100))
+        m (into {} (map (fn [k] [k (* 2 k)])) (range 100))
+        s (set (range 50))
+        nested [{:a 1 :b [1 2]} {:a 2 :b [3 4]}]
+        a (e/atom ::vk-coll nil)
+        read-of (fn [x] (reset! a x) @a)]
+    (testing "a vector"
+      (let [r (read-of v)]
+        (is (= (reduce + 0 v) (reduce + 0 r)))
+        (is (= (reduce + v) (reduce + r)) "with no init")
+        (is (= (transduce (comp (map inc) (filter even?)) + 0 v)
+               (transduce (comp (map inc) (filter even?)) + 0 r)))
+        (is (= (into [] (map inc) v) (into [] (map inc) r)))
+        (is (= 0 (reduce (fn [_ x] (reduced x)) nil r)) "reduced stops the walk at the first element")
+        (is (= 3 (reduce (fn [acc x] (if (= x 3) (reduced acc) (inc acc))) 0 r)))))
+    (testing "no-init reduce of a short vector, Clojure's way"
+      (is (= 0 (reduce + (read-of [])))  "(f) for none")
+      (is (= 7 (reduce (fn [_ _] :never) (read-of [7]))) "the one element itself, f not called"))
+    (testing "a map"
+      (let [r (read-of m)]
+        (is (= (reduce-kv (fn [acc k x] (+ acc k x)) 0 m) (reduce-kv (fn [acc k x] (+ acc k x)) 0 r)))
+        (is (= (reduce (fn [acc en] (+ acc (key en) (val en))) 0 m)
+               (reduce (fn [acc en] (+ acc (key en) (val en))) 0 r)))
+        (is (= (into {} (filter (fn [en] (even? (key en)))) m)
+               (into {} (filter (fn [en] (even? (key en)))) r)))))
+    (testing "a set"
+      (let [r (read-of s)]
+        (is (= (reduce + 0 s) (reduce + 0 r)))
+        (is (= s (into #{} r)))))
+    (testing "nested collections: each element answers as a read does, equal to what was stored"
+      (let [r (read-of nested)]
+        (is (= [1 2] (into [] (map :a) r)))
+        (is (= [[1 2] [3 4]] (mapv vec (into [] (map :b) r))))
+        (is (= 10 (reduce (fn [acc x] (+ acc (reduce + 0 (:b x)))) 0 r)))
+        ;; where the read holds a pin of its own (read-end B) the walk is in place: each nested element is a child view
+        ;; of the read, not a packed flat copy. Under read-end C (no GC hook) the subtree is packed, as before.
+        #?(:lpy nil
+           :default (when (and (vw/view? r) (= :gc (vw/read-end-mode)))
+                      (is (every? vw/view? (into [] r)) "the elements a reduce hands out are views of the read")))))
+    (testing "eve-deftype elements"
+      (let [gs (mapv (fn [i] (->VKGadget i "g")) (range 10))
+            r (read-of gs)]
+        (is (= 45 (reduce (fn [acc g] (+ acc (vk-n g))) 0 r)))
+        (is (= (repeat 10 "g") (into [] (map vk-label) r)))))))
