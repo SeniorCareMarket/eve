@@ -109,14 +109,72 @@ constructed inside a swap!": "Those rules applied before we just added these two
   172 (171-193); query-7 151 (136-154) -> 146 (143-161); seq 56 (55-64) -> 61 (51-63). Every row's two ranges
   overlap: no difference is shown either way.
 
+## The goose pass (2026-12-01, 5:20-7:30 PM ET, branch `claude/tender-knuth-rtvu66`)
+
+The operator's direction for the view on eve's hosts: goose-like, allocation-free between an atom and an IO edge,
+transducers over views without intermediate allocation (ValueScript's `docs/binary-native.md` §5.2 is the plan it
+follows there). Five commits over `d9e7d25`; every number below is the JVM on this box (4 cores, 16 GB) unless named.
+
+**What changed.**
+
+| commit    | change |
+| --------- | ------ |
+| `a9aec23` | A reduce over a collection view a READ answered (`reduce`, `reduce-kv`, and so `transduce`, `into`, `run!`) walks the pinned persistent value in place under the read's pin, wrapping each element as a read answers it. Before, it packed the whole subtree to flat first. Only where the read holds its own pin (B, or inside `$`); C keeps the packed path (a child view would end at the next commit). A map of scalars hands out its stored entries. |
+| `8f64f52` | A view of a pinned version stored as a root in its own domain is held by its pointer: one tally count (`eve.deftype-proto.data/shared-value`, registered by `eve.view`; `eve.view/IView` gains `-shared`). Before, a deftype view was rebuilt field by field and a collection view packed and rewritten. B only; C, another domain and a view over the values given take the old path. |
+| `432425a` | A deftype view's first field read bound `record-context/*slab-values*` on every host; only babashka's and Glojure's `reader-of` read that var. It is bound on `:bb`/`:glj` only. `sister/field-value` finds the field by index (no closure, no seq). |
+| `82c7ed6` | FIX (main's): `chunk/root-handle?` read a batch ROW (`FlatRow`) as its chunk's root when the batch was the root, so the store's embed wrote the WHOLE chunk where one row was stored: `(swap! b conj (first (seq (get @a :maps))))` read back as the whole vector of maps (MEASURED on `main` `6f52953` and `d9e7d25`). A row handle is never the root now. FIX (main's, babashka): a nested collection read through a view was a host `PersistentVector` of the source domain's raw eve maps, and storing one into another atom threw; reads under a view bind `*slab-values*` on `:bb`, the reducing fn runs under the caller's binding. `eve.construction-law-test`'s `stored?` gains the `:bb` arm (babashka reads a nested collection inside a `swap!` as its host's own, MEASURED on `main` with plain data: the row failed on bb at `d9e7d25`). |
+| `972a551`, `8d7e574` | Test rows: the parked-block interleaving (`eve.tally/count-of` 0 before the store, 1 after), a reduce's elements stored into another atom, a packed element stored as itself; the share rows reuse a read across a commit only under B (under C that throws by design: the row errored with `EVE_READ_END=commit`). |
+
+**Measured** (`eve.perf-view/run!`, three fresh JVMs a side, interleaved, one job on the box; median ns/op (range),
+bytes/op by the thread's allocation counter; base = the commit before each change):
+
+| workload | base | after | base bytes | after bytes |
+| --- | --- | --- | --- | --- |
+| reduce, a 1,000-long vector read | 1,671,875 (1.56-1.74 M) | 104,980 (95-116 k) | 2,732,831 | 287,504 |
+| transduce map+filter, same | 1,552,734 (1.42-1.98 M) | 108,276 (104-122 k) | 2,741,707 | 296,717 |
+| reduce stopped at the first element | 1,317,382 (1.15-1.33 M) | 2,948 (2.7-3.6 k) | 2,462,887 | 1,568 |
+| reduce-kv, a 1,000-entry map read | 3,029,296 (2.92-3.23 M) | 135,864 (128-149 k) | 6,055,697 | 359,736 |
+| into {} with a filter, same | 3,140,625 (3.10-3.35 M) | 181,884 (181-207 k) | 6,057,591 | 394,184 |
+| reduce over 100 deftype elements | 1,256,835 (1.17-1.27 M) | 181,884 (171-212 k) | 1,610,411 | 249,744 |
+| `(reset! a @a)`, a deftype root | 35,522 (33.3-36.7 k) | 13,328 (13.2-13.5 k) | 47,605 | 21,608 |
+| `(reset! a @a)`, a 1,000-entry map root | 11,140,625 (11.0-12.7 M) | 18,463 (17.0-20.3 k) | 19,652,323 | 39,912 |
+
+The deftype field-read change, by a direct split (one process, 200,000 ops after 200,000 warm): one deftype element
+wrapped as its view (the factory reads its two cached fields) 2,008 -> 352 bytes, 1,073 -> 385 ns; a reduce over a
+100-element deftype vector read 2,381 -> 741 bytes an element. Of what is left, 314 bytes an element is the persistent
+vector's own element read (`slab/read-bytes` copies each element's bytes before `codec/decode`): the next allocation
+to take out, in the codec, on every host's reads inside a swap as well.
+
+**The fleet on the tip** (`8d7e574`, or as noted; reds compared against `d9e7d25` and `main` on this box):
+
+| host | what ran | result | against the base |
+| --- | --- | --- | --- |
+| JVM | the six view/law namespaces + jvm-atom | 77 tests, 421 assertions, 0 failures, 0 errors | |
+| JVM | the same + the flat suites (chunk, chunk-node, container, place, transfer, list, image, tally-count, contract, chunk-parity) | 93 tests, 1,200 assertions, 10 failures, 0 errors | nine (`place-exact-on-loss-and-throw`, `transfer-in-process` x2, `written-counts-*` x6) identical on `main` `6f52953` and `d9e7d25`; `image-read-speed` is a timing row |
+| JVM | eve.view-kind-test, `EVE_READ_END=commit` / `gc` | 10/63/0/0 · 10/72/0/0 | |
+| ClojureScript, Node | `eve-test all` | 507 tests, 35,427 assertions, 7 failures, 0 errors | the same four numeric tests as `d9e7d25` (whose run here also had a pool-termination timeout in `thread-fold-test`, not recurring) |
+| ClojureScript, Node | `view-kind-test` · `flat-sister-test` builds | 10/71/0/0 · 4/30/0/0 | |
+| babashka | view-kind, flat-sister, construction-law | 25 tests, 186 assertions, 0 failures, 0 errors | `d9e7d25`: the construction-law failure (fixed above) |
+| jolt | the same three | 25 tests, 189 passes, 0 failures, 0 errors | |
+| nbb | the same three | 23 tests, 173 passes, 1 failure (`sister-fingerprint-mismatch`) | as on `main` |
+| Basilisp 0.5.1 | view-kind, construction-law | 19 tests, 120 passes, 1 failure, 3 errors | identical on `d9e7d25` with the same test file: see open item 9 |
+| jank | view-kind, construction-law | 19 tests, 129 passes, 0 failures, 2 errors | see open item 8 (MEASURED on `d9e7d25`); the reduce deftest took 103 s there |
+| Glojure | view-kind, construction-law | 19 tests, 127 passes, 1 failure, 3 errors | the `(vec x)` row as on `main`; the two store rows: open item 8 |
+| ClojureCLR | `bb test:cljr eve.view-kind-test` (Perf-C's box, it has dotnet) | `d9e7d25`, `a9aec23`, `8f64f52` pass (33, 52, 58); `b7416bf` HANGS (300 s) | open item 10 |
+
+jank needed the `en_US.UTF-8` locale on this box (`localedef -i en_US -f UTF-8 en_US.UTF-8`); without it jank aborts
+at start. let-go is not run: it has no test task and no `flat-type`/`view-type` in its `eve.types` (unchanged, the
+flat sister everywhere).
+
 ## Known open items
 
 1. The Basilisp read hang above: not reproduced in isolation, cause not determined.
 2. `SlabSource` keeps a field once read in a volatile map. Two threads reading different fields of one view at the
    same moment can lose one of the two entries, which costs a second read of that field (and a second child view for a
-   reference field); it never answers a wrong value.
-3. A store of a view builds the persistent kind field by field. It is the smallest gain measured and still the
-   slowest row (JVM 44-73 us for a four-field type holding another); nothing was done to it.
+   reference field); it never answers a wrong value. (Its cost after `432425a` is small: a first read is the decode
+   plus one map assoc.)
+3. A store of a view CONSTRUCTED outside a swap builds the persistent kind field by field (JVM 26 us, 38 KB for a
+   two-field type, unchanged). A view a READ answered is shared by its pointer since `8f64f52`.
 4. A view constructed outside a swap is not free on a managed host: on the JVM 144 bytes and 64-113 ns for a
    two-field type (the flat sister it replaces: about 16,100 ns and 30,400 bytes).
 5. Against the plan this implements a part of (ValueScript's `docs/binary-native.md` §5.2 and §7.3, "B2: THE VIEW"):
@@ -136,6 +194,25 @@ constructed inside a swap!": "Those rules applied before we just added these two
    loaded box had the downstream `pull-1000` at 218 ms on `main` and 622 ms here; after it, on a quiet box, 168 and
    163 (above). The tree before the fix was never timed on a quiet box, so what the fix bought is not measured.
    Re-measure any host whose `satisfies?` is slow.
+8. **jank and Glojure: an element of a read, stored into another atom, throws** "An Eve value allocated in a
+   different slab domain cannot be put in this one". Their reads answer a nested collection as the host's own (by
+   design, status above), holding the source domain's raw eve values; the codec refuses a foreign raw value nested in
+   a store. MEASURED on `d9e7d25` on jank (`persistent_vector` of `eve.map/EveHashMap`; scratch probe
+   `eve.store-probe`), the same shape babashka had before `82c7ed6`. Not fixed: it needs either those hosts' reads
+   to answer eve's types (Glojure's view types were measured misbehaving) or the codec to copy a foreign nested value
+   instead of refusing it (a change to every host's store). The operator's decision; the two rows that show it
+   (`the-elements-a-reduce-hands-out-store-into-another-atom`, `a-packed-element-of-a-read-stores-as-itself`) stay
+   red there rather than skipped.
+9. **Basilisp** (its reads answer the flat kind): a `reduce` over a read ignores `reduced` (answers `Reduced(value=99)`
+   for `(reduce (fn [_ x] (reduced x)) nil r)` over 100 elements), and storing an element of a read into another
+   atom raises `KeyError([:a 1])`. Identical on `d9e7d25` with the same test file; root cause: see below.
+10. **ClojureCLR hang** in `eve.view-kind-test` from `b7416bf` (the test-rows commit; the reduce and store code pass
+    there at `a9aec23` and `8f64f52`, Perf-C's bisect). Being narrowed to the deftest on Perf-C's box; this box has
+    no dotnet.
+11. **babashka: a stored flat value answers `nil` to `get` and keywords.** It reads back as `eve.flat.freeze`'s
+    `FrozenValue`, which answers `eve.core`'s protocols, not `clojure.lang.ILookup` (sci admits that on a map-mode
+    type only). MEASURED on `main` and `d9e7d25` with a packer-made `{:a 1 :b [1 2]}` stored: `(:a x)` nil,
+    `eve->clj` right. The two rows that read a key out of a stored flat element skip `:bb`, the measurement beside them.
 
 ## What was run
 
