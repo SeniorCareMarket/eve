@@ -200,7 +200,7 @@ embedded flat — was rerun on the JVM, ClojureCLR and Basilisp only):
 | Glojure | 72, 1 failure + 1 error: the explicit-domain `(vec x)` row, which `main`'s test fails there too | 28, 0 | does not load (as on `main`) |
 | jank | 73, 0 | 29, 0 | does not load (as on `main`) |
 | ClojureCLR | 73, 0 (after the store change; before it, `eve->clj` of a stored nested view errored there) | 33, 0 | 29, 1 (as on `main`) |
-| Basilisp | 73, 0 | 20, 0 + 1 error (`outside-a-swap-a-read-answers-the-view`: "eve->clj: a persistent Eve value of no kind eve->clj knows", `VKWidget`) in a run that overlapped the last edits; 25, 0 on the first push's tree; rerun pending | |
+| Basilisp | 73, 0 | 25, 0 after the store change (a run that overlapped the edits errored on `outside-a-swap-a-read-answers-the-view`; rerun on the finished tree, it passed) | |
 
 Two host facts the law's test states rather than hides, both MEASURED on `main` with plain data stored: on jank and
 Glojure a nested collection read inside a `swap!` is the host's own, not the persistent kind (`(persistent? (get
