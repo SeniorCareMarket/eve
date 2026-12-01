@@ -149,7 +149,36 @@
 (defn- consume [raw fl cell]
   (or @fl (vreset! fl (in cell (fn [] (freeze/deliver-flat raw))))))
 
-(declare wrap)
+(declare wrap values-view)
+
+;; The cell of every view over the VALUES GIVEN (a constructor with no domain
+;; bound; below): open for good, it pins and releases nothing. A view is such
+;; a view exactly when this is its cell — one identical? test.
+(def ^:private values-cell (Cell. (fn []) (volatile! true) nil nil))
+
+(defn- values? [cell] (identical? cell values-cell))
+
+(defn- edge-flat
+  "The flat form the IO edge asks a view for (its chunk bytes, its digest):
+   the consumed subtree where that is packed — a view of a pinned version —
+   and, for a view over the values given, those values packed here, at the
+   edge."
+  [raw fl cell]
+  (let [f (consume raw fl cell)]
+    (if (values? cell) (freeze/deliver-flat f) f)))
+
+(defn- kept
+  "r, what a consuming operation on a view under cell answered. For a view of
+   a pinned version, r as it is (the packed copy's answer). For a view over
+   the values given, r's own view: outside a transaction a collection stays
+   its view (John, 2026-12-01)."
+  [cell r]
+  (cond
+    (not (values? cell)) r
+    (map? r) (values-view :map r)
+    (vector? r) (values-view :vector r)
+    (set? r) (values-view :set r)
+    :else r))
 
 (defn view?
   "x is a view (a window onto a pinned version, outside `$`)."
@@ -229,33 +258,33 @@
   (-flat [_] (consume raw fl cell))
   chunk/IFlatHandle
   (-rep [_] (in cell (fn [] (chunk/to-rep raw))))
-  (-chunk-bytes [_] (chunk/bytes-of (consume raw fl cell)))
+  (-chunk-bytes [_] (chunk/bytes-of (edge-flat raw fl cell)))
   chunk/IFlatDigest
-  (-digest [_] (chunk/digest-of (consume raw fl cell)))
+  (-digest [_] (chunk/digest-of (edge-flat raw fl cell)))
   clojure.lang.Counted
   (count [_] (in cell (fn [] (count raw))))
   clojure.lang.Seqable
   (seq [_] (seq (consume raw fl cell)))
   clojure.lang.IMeta
-  (meta [_] nil)
+  (meta [_] (when (values? cell) (meta raw)))
   clojure.lang.IObj
-  (withMeta [_ m] (with-meta (consume raw fl cell) m))
+  (withMeta [_ m] (kept cell (with-meta (consume raw fl cell) m)))
   clojure.lang.ILookup
   (valAt [_ k] (wrap (in cell (fn [] (get raw k))) cell))
   (valAt [_ k nf] (if (in cell (fn [] (contains? raw k))) (wrap (in cell (fn [] (get raw k))) cell) nf))
   clojure.lang.Associative
   (containsKey [_ k] (in cell (fn [] (contains? raw k))))
-  (assoc [_ k v] (assoc (consume raw fl cell) k v))
+  (assoc [_ k v] (kept cell (assoc (consume raw fl cell) k v)))
   clojure.lang.IPersistentMap
-  (without [_ k] (dissoc (consume raw fl cell) k))
+  (without [_ k] (kept cell (dissoc (consume raw fl cell) k)))
   (entryAt [_ k] (when (in cell (fn [] (contains? raw k)))
                    (clojure.lang.MapEntry/create k (wrap (in cell (fn [] (get raw k))) cell))))
   (assocEx [_ k v] (if (in cell (fn [] (contains? raw k)))
                      (throw (ex-info "Key already present" {:key k}))
-                     (assoc (consume raw fl cell) k v)))
+                     (kept cell (assoc (consume raw fl cell) k v))))
   clojure.lang.IPersistentCollection
-  (cons [_ o] (conj (consume raw fl cell) o))
-  (empty [_] {})
+  (cons [_ o] (kept cell (conj (consume raw fl cell) o)))
+  (empty [_] (if (values? cell) (kept cell (empty raw)) {}))
   (equiv [_ o] (= (consume raw fl cell) (flat o)))
   clojure.lang.IReduce
   (reduce [_ f] (reduce f (consume raw fl cell)))
@@ -296,18 +325,18 @@
   (-flat [_] (consume raw fl cell))
   chunk/IFlatHandle
   (-rep [_] (in cell (fn [] (chunk/to-rep raw))))
-  (-chunk-bytes [_] (chunk/bytes-of (consume raw fl cell)))
+  (-chunk-bytes [_] (chunk/bytes-of (edge-flat raw fl cell)))
   chunk/IFlatDigest
-  (-digest [_] (chunk/digest-of (consume raw fl cell)))
+  (-digest [_] (chunk/digest-of (edge-flat raw fl cell)))
   clojure.lang.Sequential
   clojure.lang.Counted
   (count [_] (in cell (fn [] (count raw))))
   clojure.lang.Seqable
   (seq [_] (seq (consume raw fl cell)))
   clojure.lang.IMeta
-  (meta [_] nil)
+  (meta [_] (when (values? cell) (meta raw)))
   clojure.lang.IObj
-  (withMeta [_ m] (with-meta (consume raw fl cell) m))
+  (withMeta [_ m] (kept cell (with-meta (consume raw fl cell) m)))
   clojure.lang.ILookup
   (valAt [_ k] (if (and (integer? k) (<= 0 k) (< k (in cell (fn [] (count raw)))))
                  (wrap (in cell (fn [] (nth raw k))) cell) nil))
@@ -318,23 +347,23 @@
   (nth [_ i nf] (if (and (integer? i) (<= 0 i) (< i (in cell (fn [] (count raw)))))
                   (wrap (in cell (fn [] (nth raw i))) cell) nf))
   clojure.lang.IPersistentCollection
-  (cons [_ o] (conj (consume raw fl cell) o))
-  (empty [_] [])
+  (cons [_ o] (kept cell (conj (consume raw fl cell) o)))
+  (empty [_] (if (values? cell) (kept cell (empty raw)) []))
   (equiv [_ o] (= (consume raw fl cell) (flat o)))
   clojure.lang.IHashEq
   (hasheq [_] (hash (consume raw fl cell)))
   clojure.lang.IPersistentStack
   (peek [_] (peek (consume raw fl cell)))
-  (pop [_] (pop (consume raw fl cell)))
+  (pop [_] (kept cell (pop (consume raw fl cell))))
   clojure.lang.IPersistentVector
-  (assocN [_ i v] (assoc (consume raw fl cell) i v))
+  (assocN [_ i v] (kept cell (assoc (consume raw fl cell) i v)))
   (length [_] (in cell (fn [] (count raw))))
   (entryAt [_ i] (when (and (integer? i) (<= 0 i) (< i (in cell (fn [] (count raw)))))
                    (clojure.lang.MapEntry/create i (wrap (in cell (fn [] (nth raw i))) cell))))
   clojure.lang.Reversible
   (rseq [_] (rseq (consume raw fl cell)))
   clojure.lang.Associative
-  (assoc [_ k v] (assoc (consume raw fl cell) k v))
+  (assoc [_ k v] (kept cell (assoc (consume raw fl cell) k v)))
   (containsKey [_ k] (and (integer? k) (<= 0 k) (< k (in cell (fn [] (count raw))))))
   clojure.lang.IFn
   (invoke [_ i] (wrap (in cell (fn [] (nth raw i))) cell))
@@ -357,27 +386,27 @@
   (-flat [_] (consume raw fl cell))
   chunk/IFlatHandle
   (-rep [_] (in cell (fn [] (chunk/to-rep raw))))
-  (-chunk-bytes [_] (chunk/bytes-of (consume raw fl cell)))
+  (-chunk-bytes [_] (chunk/bytes-of (edge-flat raw fl cell)))
   chunk/IFlatDigest
-  (-digest [_] (chunk/digest-of (consume raw fl cell)))
+  (-digest [_] (chunk/digest-of (edge-flat raw fl cell)))
   clojure.lang.Counted
   (count [_] (in cell (fn [] (count raw))))
   clojure.lang.Seqable
   (seq [_] (seq (consume raw fl cell)))
   clojure.lang.IMeta
-  (meta [_] nil)
+  (meta [_] (when (values? cell) (meta raw)))
   clojure.lang.IObj
-  (withMeta [_ m] (with-meta (consume raw fl cell) m))
+  (withMeta [_ m] (kept cell (with-meta (consume raw fl cell) m)))
   clojure.lang.ILookup
   (valAt [_ k] (when (in cell (fn [] (contains? raw k))) (wrap (in cell (fn [] (get raw k))) cell)))
   (valAt [_ k nf] (if (in cell (fn [] (contains? raw k))) (wrap (in cell (fn [] (get raw k))) cell) nf))
   clojure.lang.IPersistentSet
-  (disjoin [_ k] (disj (consume raw fl cell) k))
+  (disjoin [_ k] (kept cell (disj (consume raw fl cell) k)))
   (contains [_ k] (in cell (fn [] (contains? raw k))))
   (get [_ k] (when (in cell (fn [] (contains? raw k))) (wrap (in cell (fn [] (get raw k))) cell)))
   clojure.lang.IPersistentCollection
-  (cons [_ o] (conj (consume raw fl cell) o))
-  (empty [_] #{})
+  (cons [_ o] (kept cell (conj (consume raw fl cell) o)))
+  (empty [_] (if (values? cell) (kept cell (empty raw)) #{}))
   (equiv [_ o] (= (consume raw fl cell) (flat o)))
   clojure.lang.IReduce
   (reduce [_ f] (reduce f (consume raw fl cell)))
@@ -406,6 +435,26 @@
   (hashCode [_] (hash (consume raw fl cell)))
   IPrintWithWriter
   (-pr-writer [this w opts] (e/pr-writer (-flat this) w opts)))
+
+;; ---------------------------------------------------------------------------
+;; a built-in collection's view over the VALUES GIVEN (John, 2026-12-01)
+;; ---------------------------------------------------------------------------
+;; A constructor with no domain bound answers the collection's view, as an
+;; eve-deftype's does: the view type a read answers, over a host collection of
+;; the values given in place of a pinned version. Nothing is pinned (its cell
+;; is values-cell) and nothing is packed: the host collection is already what
+;; a consuming operation acts on, so fl holds it from the start, and what such
+;; an operation answers is a view again (kept). A store writes it as the plain
+;; collection it reads; the IO edge packs it (edge-flat).
+
+(defn- values-view [kind coll]
+  (case kind
+    :map (ViewMap. coll values-cell (volatile! coll))
+    :vector (ViewVec. coll values-cell (volatile! coll))
+    :set (ViewSet. coll values-cell (volatile! coll))
+    coll))
+
+(d/register-values-view! values-view)
 
 ;; ---------------------------------------------------------------------------
 ;; wrap: a value read under cell's pin, as what a read answers

@@ -604,6 +604,29 @@
   (swap! collection-preds assoc kind pred)
   pred)
 
+(defonce ^:private values-view-hook
+  ;; eve.view registers it at load: a built-in collection's view over the
+  ;; values a constructor was given (kind :map, :vector or :set)
+  (atom nil))
+
+(defn register-values-view!
+  "The view layer's registration of (f kind coll): a built-in collection's
+   view over coll, a host collection of the values given."
+  [f]
+  (reset! values-view-hook f))
+
+(defn values-view
+  "What a built-in collection's constructor answers with no domain bound
+   (John, 2026-12-01: outside a transaction a constructor answers the view,
+   as an eve-deftype's does; before that these constructors threw
+   :no-domain-context): the collection's view over the values given — coll,
+   a host map, vector, set or list of them. It owns no Eve memory; a store
+   builds the persistent kind from it and the packer writes it flat. A list
+   has no view type and answers as coll, as every kind does where no view
+   layer is loaded (eve.view registers it)."
+  [kind coll]
+  (if-let [f @values-view-hook] (f kind coll) coll))
+
 (defn- flat-of-fn
   "The registered kind arm, loading eve.flat.freeze (which registers it) the
    first time it is needed — as eve.atom's deref delivery resolves it: a

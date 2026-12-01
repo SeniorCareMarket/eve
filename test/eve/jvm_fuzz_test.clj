@@ -4,11 +4,12 @@
 
    Performs random sequences of operations on both an Eve collection and a
    reference Clojure collection in parallel, then asserts equivalence."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
             [clojure.test.check.properties :as prop]
             [eve.deftype-proto.alloc :as alloc]
+            [eve.deftype-proto.data :as d]
             [eve.mem :as mem]
             [eve.map  :as eve-map]
             [eve.vec  :as eve-vec]
@@ -27,9 +28,15 @@
 ;; Helpers
 ;; ============================================================================
 
+;; Every test here is the PERSISTENT kind's, so each runs with a heap domain of its own bound: a constructor given no
+;; sio builds in it. With no domain bound a constructor answers the collection's view (John, 2026-12-01), whose own
+;; law is eve.construction-law-test — these tests would then pass or fail on the view, not on what they are about.
+(use-fixtures :each (fn [f] (binding [d/*domain-sio* (alloc/heap-domain-sio! {})] (f))))
+
 (defmacro with-heap-slab [& body]
-  `(let [~'sio (alloc/make-jvm-heap-slab-ctx {})]
-     ~@body))
+  `(let [~'sio (alloc/heap-domain-sio! {})]
+     (binding [d/*domain-sio* ~'sio]
+       ~@body)))
 
 (defn- check-property
   "Run a test.check property and report failures via clojure.test."

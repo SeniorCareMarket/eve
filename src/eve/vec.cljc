@@ -707,16 +707,19 @@
 
 (defn empty-vec
   "Create an empty Eve vector.
-   0-arity: uses platform default sio (fresh heap domain on JVM).
+   0-arity: in the running swap!'s domain; with no domain bound, the
+   vector's view over no values (d/values-view).
    1-arity: explicit sio."
-  ([] (empty-vec (default-sio)))
+  ([] (if d/*domain-sio* (empty-vec (default-sio)) (d/values-view :vector [])))
   ([sio]
    (let [tail (alloc-node! sio)]
      (make-vec-impl sio 0 SHIFT_STEP NIL_OFFSET tail 0))))
 
 (defn eve-vec
-  "Create an Eve vector from a collection."
-  ([coll] (eve-vec (default-sio) coll))
+  "Create an Eve vector from a collection: in the running swap!'s domain;
+   with no domain bound, the vector's view over the values given
+   (d/values-view; John, 2026-12-01)."
+  ([coll] (if d/*domain-sio* (eve-vec (default-sio) coll) (d/values-view :vector (reduce conj [] coll))))
   ([sio coll]
    (reduce ecore/conj (empty-vec sio) coll)))
 )

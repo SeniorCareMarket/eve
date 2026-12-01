@@ -1592,9 +1592,10 @@
 
 (defn empty-hash-map
   "Create an empty Eve hash map.
-   0-arity: uses platform default sio (fresh heap domain on JVM).
+   0-arity: in the running swap!'s domain; with no domain bound, the map's
+   view over no values (d/values-view).
    1-arity: explicit sio."
-  ([] (empty-hash-map (default-sio)))
+  ([] (if d/*domain-sio* (empty-hash-map (default-sio)) (d/values-view :map {})))
   ([sio] (make-hash-map sio 0 NIL_OFFSET)))
 
 (declare build-batch-map batch-map-entry)
@@ -1602,27 +1603,31 @@
 (defn hash-map
   "Create an Eve hash map from key-value pairs.
    If first arg satisfies ISlabIO, uses it as sio and rest as kvs.
-   Otherwise uses platform default sio and all args as kvs.
+   Otherwise the running swap!'s domain and all args as kvs; with no domain
+   bound, the map's view over the pairs given (d/values-view).
    (hash-map) → empty map
    (hash-map k v ...) → map with pairs
    (hash-map sio k v ...) → map with pairs using explicit sio"
   [& args]
-  (let [;; the explicit sio first: (default-sio) throws outside a swap!/domain
-        ;; context, so it is only asked for when no sio was given
-        [sio kvs] (if (and (seq args) (satisfies? alloc/ISlabIO (first args)))
-                    [(first args) (rest args)]
-                    [(default-sio) args])]
-    ;; one batch build, as a transient over the empty map does: reducing assoc kept
-    ;; every intermediate version allocated (reclaim-test a-constructor-keeps-only-its-tree)
-    (if (seq kvs)
-      (build-batch-map sio (mapv (fn [[k v]] (batch-map-entry sio k v)) (partition 2 kvs)))
-      (empty-hash-map sio))))
+  (let [sio? (and (seq args) (satisfies? alloc/ISlabIO (first args)))]
+    (if (and (not sio?) (nil? d/*domain-sio*))
+      ;; outside a transaction a constructor answers the view (John, 2026-12-01)
+      (d/values-view :map (reduce (fn [m [k v]] (assoc m k v)) {} (partition 2 args)))
+      (let [[sio kvs] (if sio? [(first args) (rest args)] [(default-sio) args])]
+        ;; one batch build, as a transient over the empty map does: reducing assoc kept
+        ;; every intermediate version allocated (reclaim-test a-constructor-keeps-only-its-tree)
+        (if (seq kvs)
+          (build-batch-map sio (mapv (fn [[k v]] (batch-map-entry sio k v)) (partition 2 kvs)))
+          (empty-hash-map sio))))))
 
 (defn into-hash-map
   "Create an Eve hash map from a collection of [k v] entries.
-   1-arity: uses platform default sio (fresh heap domain on JVM).
+   1-arity: in the running swap!'s domain; with no domain bound, the map's
+   view over the entries given (d/values-view).
    2-arity: explicit sio."
-  ([coll] (into-hash-map (default-sio) coll))
+  ([coll] (if d/*domain-sio*
+            (into-hash-map (default-sio) coll)
+            (d/values-view :map (reduce (fn [m [k v]] (assoc m k v)) {} coll))))
   ([sio coll]
    (reduce (fn [m [k v]] (ecore/assoc m k v))
            (empty-hash-map sio)

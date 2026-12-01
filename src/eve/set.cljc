@@ -956,22 +956,24 @@
 
 (defn empty-hash-set
   "Create an empty Eve hash set.
-   0-arity: uses platform default sio (fresh heap domain on JVM).
+   0-arity: in the running swap!'s domain; with no domain bound, the set's
+   view over no values (d/values-view).
    1-arity: explicit sio."
-  ([]  (empty-hash-set (default-sio)))
+  ([]  (if d/*domain-sio* (empty-hash-set (default-sio)) (d/values-view :set #{})))
   ([sio] (make-hash-set sio 0 NIL_OFFSET)))
 
 (defn hash-set
   "Create an Eve hash set from values.
    If first arg satisfies ISlabIO, uses it as sio.
-   Otherwise uses platform default sio and all args as values."
+   Otherwise the running swap!'s domain and all args as values; with no
+   domain bound, the set's view over the values given (d/values-view)."
   [& args]
-  (let [;; the explicit sio first: (default-sio) throws outside a swap!/domain
-        ;; context, so it is only asked for when no sio was given
-        [sio vals] (if (and (seq args) (satisfies? alloc/ISlabIO (first args)))
-                     [(first args) (rest args)]
-                     [(default-sio) args])]
-    (reduce ecore/conj (empty-hash-set sio) vals)))
+  (let [sio? (and (seq args) (satisfies? alloc/ISlabIO (first args)))]
+    (if (and (not sio?) (nil? d/*domain-sio*))
+      ;; outside a transaction a constructor answers the view (John, 2026-12-01)
+      (d/values-view :set (reduce conj #{} args))
+      (let [[sio vals] (if sio? [(first args) (rest args)] [(default-sio) args])]
+        (reduce ecore/conj (empty-hash-set sio) vals)))))
 )
 
 ;;=============================================================================

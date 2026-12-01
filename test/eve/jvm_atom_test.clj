@@ -2,6 +2,8 @@
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [eve.test-scratch :as scratch]
             [eve.atom :as atom]
+            [eve.deftype-proto.alloc :as alloc]
+            [eve.deftype-proto.data :as d]
             [eve.vec :as eve-vec]))
 
 (def ^:private root (scratch/unique-dir "p7-jvm-atom"))
@@ -280,9 +282,14 @@
   (testing "an eve value built in another domain, nested in the new value, is refused, as at the root (before
             2026-10-16 its offset was written into this domain and read back as \"Unknown EVE type tag\")"
     (let [a (atom/atom :test.heap/nested-foreign {:n 0})
-          foreign (into (eve-vec/empty-vec) [1 2 3])]
+          ;; persistent in a domain of its own: built with that domain bound (with none bound a constructor
+          ;; answers the view, which belongs to no domain and goes in — the last row below)
+          foreign (binding [d/*domain-sio* (alloc/heap-domain-sio! {})]
+                    (into (eve-vec/empty-vec) [1 2 3]))]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"different slab domain"
                             (swap! a assoc :v foreign)))
       (is (= {:n 0} @a) "the refused swap left the value as it was")
       (swap! a (fn [m] (assoc m :v (into (eve-vec/empty-vec) [1 2 3]))))
-      (is (= [1 2 3] (:v @a)) "built inside swap!, the same vector goes in"))))
+      (is (= [1 2 3] (:v @a)) "built inside swap!, the same vector goes in")
+      (swap! a assoc :w (into (eve-vec/empty-vec) [4 5 6]))
+      (is (= [4 5 6] (:w @a)) "built outside every transaction it is a view, and a store builds it here"))))

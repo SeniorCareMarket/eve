@@ -3,6 +3,7 @@
    Proves each fix correctly targets the slab implementation."
   (:require
    [cljs.test :refer-macros [deftest testing is]]
+   [eve.atom :as a]
    [eve.deftype-proto.coalesc :as coalesc]
    [eve.deftype-proto.data :as d]
    [eve.deftype-proto.wasm :as wasm]
@@ -11,6 +12,13 @@
    [eve.process-slab :as ps]
    [eve.region :as region]
    [eve.util :as util]))
+
+;; The maps and sets these tests build are the slab's — the persistent kind — so they are built where that kind is
+;; built: inside a swap! (John, 2026-12-01). With no transaction a constructor answers a view over the values given,
+;; which never reaches the slab these fixes are about; before the flat and view kinds it built in a process-wide slab.
+(defn- in-swap [body]
+  (let [at (a/atom nil)]
+    (is (= :done (swap! at (fn [_] (body) :done))))))
 
 ;;-----------------------------------------------------------------------------
 ;; Commit 13: util.cljs browser crash fix — no cljs.nodejs dependency
@@ -96,45 +104,49 @@
 ;;-----------------------------------------------------------------------------
 
 (deftest into-hash-map-from-cljs-map-test
-  (testing "into-hash-map builds efficiently from CLJS map (commit 16)"
-    ;; Simulates what slab_scene.cljs does: build a large CLJS map, then
-    ;; convert to slab map in one shot
-    (let [cljs-map (into {}
-                         (for [i (range 100)]
-                           [(keyword (str "key-" i)) (* i 10)]))
-          hash-map (into (sm/hash-map) cljs-map)]
-      (is (= 100 (count hash-map))
-          "Slab map should have 100 entries")
-      ;; Verify random access works
-      (is (= 0 (get hash-map :key-0))
-          "First entry should be accessible")
-      (is (= 500 (get hash-map :key-50))
-          "Middle entry should be accessible")
-      (is (= 990 (get hash-map :key-99))
-          "Last entry should be accessible"))))
+  (in-swap
+   (fn []
+      (testing "into-hash-map builds efficiently from CLJS map (commit 16)"
+        ;; Simulates what slab_scene.cljs does: build a large CLJS map, then
+        ;; convert to slab map in one shot
+        (let [cljs-map (into {}
+                             (for [i (range 100)]
+                               [(keyword (str "key-" i)) (* i 10)]))
+              hash-map (into (sm/hash-map) cljs-map)]
+          (is (= 100 (count hash-map))
+              "Slab map should have 100 entries")
+          ;; Verify random access works
+          (is (= 0 (get hash-map :key-0))
+              "First entry should be accessible")
+          (is (= 500 (get hash-map :key-50))
+              "Middle entry should be accessible")
+          (is (= 990 (get hash-map :key-99))
+              "Last entry should be accessible"))))))
 
 (deftest into-hash-map-scene-like-data-test
-  (testing "into-hash-map handles scene-style keyword maps (commit 16)"
-    ;; Scene data similar to what the ray tracer builds
-    (let [scene-data {:num-spheres 5
-                      :num-materials 3
-                      :cam-from-x 13.0 :cam-from-y 2.0 :cam-from-z 3.0
-                      :cam-at-x 0.0 :cam-at-y 0.0 :cam-at-z 0.0
-                      :s0-cx 0.0 :s0-cy -1000.0 :s0-cz 0.0 :s0-r 1000.0 :s0-m 0
-                      :s1-cx 0.0 :s1-cy 1.0 :s1-cz 0.0 :s1-r 1.0 :s1-m 1
-                      :m0-t 0 :m0-r 0.5 :m0-g 0.5 :m0-b 0.5 :m0-p 0.0
-                      :m1-t 1 :m1-r 0.7 :m1-g 0.3 :m1-b 0.3 :m1-p 0.0}
-          hash-map (into (sm/hash-map) scene-data)]
-      (is (= (count scene-data) (count hash-map))
-          "All scene entries should be present")
-      (is (= 5 (get hash-map :num-spheres))
-          "num-spheres should be retrievable")
-      (is (= 13.0 (get hash-map :cam-from-x))
-          "Camera position should round-trip")
-      (is (= 1000.0 (get hash-map :s0-r))
-          "Sphere radius should round-trip")
-      (is (= 1 (get hash-map :m1-t))
-          "Material type should round-trip"))))
+  (in-swap
+   (fn []
+      (testing "into-hash-map handles scene-style keyword maps (commit 16)"
+        ;; Scene data similar to what the ray tracer builds
+        (let [scene-data {:num-spheres 5
+                          :num-materials 3
+                          :cam-from-x 13.0 :cam-from-y 2.0 :cam-from-z 3.0
+                          :cam-at-x 0.0 :cam-at-y 0.0 :cam-at-z 0.0
+                          :s0-cx 0.0 :s0-cy -1000.0 :s0-cz 0.0 :s0-r 1000.0 :s0-m 0
+                          :s1-cx 0.0 :s1-cy 1.0 :s1-cz 0.0 :s1-r 1.0 :s1-m 1
+                          :m0-t 0 :m0-r 0.5 :m0-g 0.5 :m0-b 0.5 :m0-p 0.0
+                          :m1-t 1 :m1-r 0.7 :m1-g 0.3 :m1-b 0.3 :m1-p 0.0}
+              hash-map (into (sm/hash-map) scene-data)]
+          (is (= (count scene-data) (count hash-map))
+              "All scene entries should be present")
+          (is (= 5 (get hash-map :num-spheres))
+              "num-spheres should be retrievable")
+          (is (= 13.0 (get hash-map :cam-from-x))
+              "Camera position should round-trip")
+          (is (= 1000.0 (get hash-map :s0-r))
+              "Sphere radius should round-trip")
+          (is (= 1 (get hash-map :m1-t))
+              "Material type should round-trip"))))))
 
 ;;-----------------------------------------------------------------------------
 ;; 2026-10-20: a slab in a growable SharedArrayBuffer starts small and grows.

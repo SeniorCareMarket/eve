@@ -58,6 +58,17 @@ A view and the flat kind of the same value are equal, both ways, and field for f
 Before this, a constructor outside a transaction packed the flat sister on the spot (and before that it threw);
 the flat kind is now the edge's alone.
 
+The built-in collections follow the same rule through their own constructors. `e/hash-map`, `e/empty-hash-map`,
+`e/hash-set`, `e/empty-hash-set`, `eve.vec/eve-vec` (with `eve.map/into-hash-map`, `eve.vec/empty-vec`) and
+`eve.sorted`'s `sorted-map(-by)` / `sorted-set(-by)` inside a `swap!` build the persistent kind in the swap's
+domain; with no domain bound they answer the collection's view — the
+view type a read out of an atom answers (`eve.view`'s `ViewMap`, `ViewVec`, `ViewSet`) — over the values given.
+Nothing is pinned and nothing is packed; `assoc`, `conj`, `dissoc`, `disj`, `pop` and `with-meta` on it answer a view
+again; a store builds the persistent kind from it. (These constructors threw `:no-domain-context` outside a swap
+until this change; `test/eve/construction_law_test.cljc` is the law's test.) Not yet views outside a transaction:
+a list (its constructor answers the values given, as a host list), and typed arrays, datasets, tensors and
+`eve.obj` values (arrays and datasets are still packed flat there; tensors and `eve.obj` still throw).
+
 A host takes part by giving its `eve.types` a `view-type`. Hosts with one: the JVM, babashka, ClojureScript,
 nbb, jolt, Glojure, jank, ClojureCLR and Basilisp (on Basilisp a constructor and a store take the view; a read
 still answers the flat kind — see `eve.atom`'s `view-read-fn`). A host without one keeps the flat sister

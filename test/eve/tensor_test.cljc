@@ -56,9 +56,12 @@
 
 (deftest mget-mset-test
   (testing "mget / mset!"
-    (let [t (in-atom #(tensor/zeros :float64 [3 4]))]
-      ;; mset! inside a swap to mutate the backing array
-      (in-atom (fn [] (tensor/mset! t 1 2 42.0) nil))
+    ;; a tensor is written where it is persistent: inside the swap! that builds it. What a swap! answers outside is
+    ;; the tensor's value (its view), which reads the same and is never written (John, 2026-12-01; this test used to
+    ;; write, in a second swap!, the value the first one had answered)
+    (let [t (in-atom #(let [t (tensor/zeros :float64 [3 4])]
+                        (tensor/mset! t 1 2 42.0)
+                        t))]
       (is (approx= 42.0 (tensor/mget t 1 2) 0.001))
       (is (= 0.0 (tensor/mget t 0 0))))))
 

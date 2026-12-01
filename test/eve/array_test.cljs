@@ -25,6 +25,14 @@
 ;; Basic construction via eve-array
 ;;-----------------------------------------------------------------------------
 
+;; Writes, atomics and the persistent structures' own machinery belong to a transaction (John, 2026-12-01: inside a
+;; swap! a value is its persistent kind, in the swap's domain; outside one it is a value, never written). The tests
+;; below that run in-swap were written when a constructor outside a swap! built in a process-wide slab and could be
+;; written in place there; their bodies now run inside a swap!.
+(defn- in-swap [body]
+  (let [a (eve/atom nil)]
+    (is (= :done (swap! a (fn [_] (body) :done))))))
+
 (deftest eve-array-int32-basic-test
   (testing "eve-array :int32 basic construction"
     (let [a (arr/eve-array :int32 5)]
@@ -127,13 +135,15 @@
       (is (nil? (seq a))))))
 
 (deftest single-element-test
-  (testing "Single element int32-array"
-    (let [a (arr/int32-array 1)]
-      (is (= 1 (count a)))
-      (is (= 0 (arr/aget a 0)))
-      ;; Write and read back
-      (arr/aset! a 0 42)
-      (is (= 42 (arr/aget a 0))))))
+  (in-swap
+   (fn []
+      (testing "Single element int32-array"
+        (let [a (arr/int32-array 1)]
+          (is (= 1 (count a)))
+          (is (= 0 (arr/aget a 0)))
+          ;; Write and read back
+          (arr/aset! a 0 42)
+          (is (= 42 (arr/aget a 0))))))))
 
 (deftest initialized-array-test
   (testing "Int32-array initialized with value"
@@ -165,12 +175,14 @@
       (is (= :not-found (nth a 99 :not-found))))))
 
 (deftest ifn-test
-  (testing "IFn protocol - array as function"
-    (let [a (arr/int32-array-from [5 10 15])]
-      (is (= 5 (a 0)))
-      (is (= 10 (a 1)))
-      (is (= 15 (a 2)))
-      (is (= :default (a 99 :default))))))
+  (in-swap
+   (fn []
+      (testing "IFn protocol - array as function"
+        (let [a (arr/int32-array-from [5 10 15])]
+          (is (= 5 (a 0)))
+          (is (= 10 (a 1)))
+          (is (= 15 (a 2)))
+          (is (= :default (a 99 :default))))))))
 
 (deftest ilookup-test
   (testing "ILookup protocol"
@@ -185,71 +197,87 @@
 ;;-----------------------------------------------------------------------------
 
 (deftest cas-test
-  (testing "Compare-and-swap"
-    (let [a (arr/int32-array 1)]
-      (arr/aset! a 0 10)
-      ;; Successful CAS
-      (is (true? (arr/cas! a 0 10 20)))
-      (is (= 20 (arr/aget a 0)))
-      ;; Failed CAS (expected doesn't match)
-      (is (false? (arr/cas! a 0 10 30)))
-      (is (= 20 (arr/aget a 0))))))
+  (in-swap
+   (fn []
+      (testing "Compare-and-swap"
+        (let [a (arr/int32-array 1)]
+          (arr/aset! a 0 10)
+          ;; Successful CAS
+          (is (true? (arr/cas! a 0 10 20)))
+          (is (= 20 (arr/aget a 0)))
+          ;; Failed CAS (expected doesn't match)
+          (is (false? (arr/cas! a 0 10 30)))
+          (is (= 20 (arr/aget a 0))))))))
 
 (deftest exchange-test
-  (testing "Atomic exchange"
-    (let [a (arr/int32-array 1)]
-      (arr/aset! a 0 100)
-      (let [old-val (arr/exchange! a 0 200)]
-        (is (= 100 old-val))
-        (is (= 200 (arr/aget a 0)))))))
+  (in-swap
+   (fn []
+      (testing "Atomic exchange"
+        (let [a (arr/int32-array 1)]
+          (arr/aset! a 0 100)
+          (let [old-val (arr/exchange! a 0 200)]
+            (is (= 100 old-val))
+            (is (= 200 (arr/aget a 0)))))))))
 
 (deftest add-test
-  (testing "Atomic add"
-    (let [a (arr/int32-array 1)]
-      (arr/aset! a 0 10)
-      (let [old-val (arr/add! a 0 5)]
-        (is (= 10 old-val))
-        (is (= 15 (arr/aget a 0)))))))
+  (in-swap
+   (fn []
+      (testing "Atomic add"
+        (let [a (arr/int32-array 1)]
+          (arr/aset! a 0 10)
+          (let [old-val (arr/add! a 0 5)]
+            (is (= 10 old-val))
+            (is (= 15 (arr/aget a 0)))))))))
 
 (deftest sub-test
-  (testing "Atomic sub"
-    (let [a (arr/int32-array 1)]
-      (arr/aset! a 0 20)
-      (let [old-val (arr/sub! a 0 7)]
-        (is (= 20 old-val))
-        (is (= 13 (arr/aget a 0)))))))
+  (in-swap
+   (fn []
+      (testing "Atomic sub"
+        (let [a (arr/int32-array 1)]
+          (arr/aset! a 0 20)
+          (let [old-val (arr/sub! a 0 7)]
+            (is (= 20 old-val))
+            (is (= 13 (arr/aget a 0)))))))))
 
 (deftest bitwise-and-test
-  (testing "Atomic bitwise AND"
-    (let [a (arr/int32-array 1)]
-      (arr/aset! a 0 0xFF)  ;; 11111111
-      (let [old-val (arr/band! a 0 0x0F)]  ;; AND with 00001111
-        (is (= 0xFF old-val))
-        (is (= 0x0F (arr/aget a 0)))))))
+  (in-swap
+   (fn []
+      (testing "Atomic bitwise AND"
+        (let [a (arr/int32-array 1)]
+          (arr/aset! a 0 0xFF)  ;; 11111111
+          (let [old-val (arr/band! a 0 0x0F)]  ;; AND with 00001111
+            (is (= 0xFF old-val))
+            (is (= 0x0F (arr/aget a 0)))))))))
 
 (deftest bitwise-or-test
-  (testing "Atomic bitwise OR"
-    (let [a (arr/int32-array 1)]
-      (arr/aset! a 0 0xF0)  ;; 11110000
-      (let [old-val (arr/bor! a 0 0x0F)]  ;; OR with 00001111
-        (is (= 0xF0 old-val))
-        (is (= 0xFF (arr/aget a 0)))))))
+  (in-swap
+   (fn []
+      (testing "Atomic bitwise OR"
+        (let [a (arr/int32-array 1)]
+          (arr/aset! a 0 0xF0)  ;; 11110000
+          (let [old-val (arr/bor! a 0 0x0F)]  ;; OR with 00001111
+            (is (= 0xF0 old-val))
+            (is (= 0xFF (arr/aget a 0)))))))))
 
 (deftest bitwise-xor-test
-  (testing "Atomic bitwise XOR"
-    (let [a (arr/int32-array 1)]
-      (arr/aset! a 0 0xFF)
-      (let [old-val (arr/bxor! a 0 0x0F)]
-        (is (= 0xFF old-val))
-        (is (= 0xF0 (arr/aget a 0)))))))
+  (in-swap
+   (fn []
+      (testing "Atomic bitwise XOR"
+        (let [a (arr/int32-array 1)]
+          (arr/aset! a 0 0xFF)
+          (let [old-val (arr/bxor! a 0 0x0F)]
+            (is (= 0xFF old-val))
+            (is (= 0xF0 (arr/aget a 0)))))))))
 
 (deftest atomic-ops-on-uint8-test
-  (testing "Atomic ops work on :uint8 arrays"
-    (let [a (arr/eve-array :uint8 [10])]
-      (is (true? (arr/cas! a 0 10 20)))
-      (is (= 20 (arr/aget a 0)))
-      (arr/add! a 0 5)
-      (is (= 25 (arr/aget a 0))))))
+  (in-swap
+   (fn []
+      (testing "Atomic ops work on :uint8 arrays"
+        (let [a (arr/eve-array :uint8 [10])]
+          (is (true? (arr/cas! a 0 10 20)))
+          (is (= 20 (arr/aget a 0)))
+          (arr/add! a 0 5)
+          (is (= 25 (arr/aget a 0))))))))
 
 (deftest atomic-ops-reject-float-test
   (testing "Atomic ops throw on float arrays"
@@ -284,74 +312,84 @@
       (is (= 80 result)))))
 
 (deftest amap-test
-  (testing "amap creates new array"
-    (let [a (arr/int32-array-from [1 2 3 4 5])
-          b (arr/amap a (fn [idx val] (* val val)))]
-      ;; Original unchanged
-      (is (= 1 (arr/aget a 0)))
-      (is (= 2 (arr/aget a 1)))
-      ;; New array has squared values
-      (is (= 1 (arr/aget b 0)))
-      (is (= 4 (arr/aget b 1)))
-      (is (= 9 (arr/aget b 2)))
-      (is (= 16 (arr/aget b 3)))
-      (is (= 25 (arr/aget b 4))))))
+  (in-swap
+   (fn []
+      (testing "amap creates new array"
+        (let [a (arr/int32-array-from [1 2 3 4 5])
+              b (arr/amap a (fn [idx val] (* val val)))]
+          ;; Original unchanged
+          (is (= 1 (arr/aget a 0)))
+          (is (= 2 (arr/aget a 1)))
+          ;; New array has squared values
+          (is (= 1 (arr/aget b 0)))
+          (is (= 4 (arr/aget b 1)))
+          (is (= 9 (arr/aget b 2)))
+          (is (= 16 (arr/aget b 3)))
+          (is (= 25 (arr/aget b 4))))))))
 
 (deftest amap-preserves-type-test
-  (testing "amap preserves array type"
-    (let [a (arr/eve-array :float64 [1.0 2.0 3.0])
-          b (arr/amap a (fn [idx val] (* val 2.0)))]
-      (is (= :float64 (arr/array-type b)))
-      (is (= 2.0 (arr/aget b 0)))
-      (is (= 4.0 (arr/aget b 1)))
-      (is (= 6.0 (arr/aget b 2))))))
+  (in-swap
+   (fn []
+      (testing "amap preserves array type"
+        (let [a (arr/eve-array :float64 [1.0 2.0 3.0])
+              b (arr/amap a (fn [idx val] (* val 2.0)))]
+          (is (= :float64 (arr/array-type b)))
+          (is (= 2.0 (arr/aget b 0)))
+          (is (= 4.0 (arr/aget b 1)))
+          (is (= 6.0 (arr/aget b 2))))))))
 
 (deftest amap!-test
-  (testing "amap! modifies in place"
-    (let [a (arr/int32-array-from [1 2 3 4 5])]
-      (arr/amap! a (fn [idx val] (* val 10)))
-      (is (= 10 (arr/aget a 0)))
-      (is (= 20 (arr/aget a 1)))
-      (is (= 30 (arr/aget a 2)))
-      (is (= 40 (arr/aget a 3)))
-      (is (= 50 (arr/aget a 4))))))
+  (in-swap
+   (fn []
+      (testing "amap! modifies in place"
+        (let [a (arr/int32-array-from [1 2 3 4 5])]
+          (arr/amap! a (fn [idx val] (* val 10)))
+          (is (= 10 (arr/aget a 0)))
+          (is (= 20 (arr/aget a 1)))
+          (is (= 30 (arr/aget a 2)))
+          (is (= 40 (arr/aget a 3)))
+          (is (= 50 (arr/aget a 4))))))))
 
 (deftest afill-test
-  (testing "afill! fills entire array"
-    (let [a (arr/int32-array 5)]
-      (arr/afill! a 42)
-      (doseq [i (range 5)]
-        (is (= 42 (arr/aget a i))))))
+  (in-swap
+   (fn []
+      (testing "afill! fills entire array"
+        (let [a (arr/int32-array 5)]
+          (arr/afill! a 42)
+          (doseq [i (range 5)]
+            (is (= 42 (arr/aget a i))))))
 
-  (testing "afill! with range"
-    (let [a (arr/int32-array-from [0 0 0 0 0])]
-      (arr/afill! a 99 1 4)
-      (is (= 0 (arr/aget a 0)))
-      (is (= 99 (arr/aget a 1)))
-      (is (= 99 (arr/aget a 2)))
-      (is (= 99 (arr/aget a 3)))
-      (is (= 0 (arr/aget a 4))))))
+      (testing "afill! with range"
+        (let [a (arr/int32-array-from [0 0 0 0 0])]
+          (arr/afill! a 99 1 4)
+          (is (= 0 (arr/aget a 0)))
+          (is (= 99 (arr/aget a 1)))
+          (is (= 99 (arr/aget a 2)))
+          (is (= 99 (arr/aget a 3)))
+          (is (= 0 (arr/aget a 4))))))))
 
 (deftest acopy-test
-  (testing "acopy! copies elements"
-    (let [src (arr/int32-array-from [1 2 3 4 5])
-          dest (arr/int32-array 5)]
-      (arr/acopy! dest src)
-      (is (= 1 (arr/aget dest 0)))
-      (is (= 2 (arr/aget dest 1)))
-      (is (= 3 (arr/aget dest 2)))
-      (is (= 4 (arr/aget dest 3)))
-      (is (= 5 (arr/aget dest 4)))))
+  (in-swap
+   (fn []
+      (testing "acopy! copies elements"
+        (let [src (arr/int32-array-from [1 2 3 4 5])
+              dest (arr/int32-array 5)]
+          (arr/acopy! dest src)
+          (is (= 1 (arr/aget dest 0)))
+          (is (= 2 (arr/aget dest 1)))
+          (is (= 3 (arr/aget dest 2)))
+          (is (= 4 (arr/aget dest 3)))
+          (is (= 5 (arr/aget dest 4)))))
 
-  (testing "acopy! with offsets"
-    (let [src (arr/int32-array-from [10 20 30 40 50])
-          dest (arr/int32-array-from [0 0 0 0 0])]
-      (arr/acopy! dest 1 src 2 2)  ;; copy 2 elements from src[2] to dest[1]
-      (is (= 0 (arr/aget dest 0)))
-      (is (= 30 (arr/aget dest 1)))
-      (is (= 40 (arr/aget dest 2)))
-      (is (= 0 (arr/aget dest 3)))
-      (is (= 0 (arr/aget dest 4))))))
+      (testing "acopy! with offsets"
+        (let [src (arr/int32-array-from [10 20 30 40 50])
+              dest (arr/int32-array-from [0 0 0 0 0])]
+          (arr/acopy! dest 1 src 2 2)  ;; copy 2 elements from src[2] to dest[1]
+          (is (= 0 (arr/aget dest 0)))
+          (is (= 30 (arr/aget dest 1)))
+          (is (= 40 (arr/aget dest 2)))
+          (is (= 0 (arr/aget dest 3)))
+          (is (= 0 (arr/aget dest 4))))))))
 
 ;;-----------------------------------------------------------------------------
 ;; Seq
@@ -374,25 +412,27 @@
 ;;-----------------------------------------------------------------------------
 
 (deftest equality-test
-  (testing "Equal arrays"
-    (let [a (arr/int32-array-from [1 2 3])
-          b (arr/int32-array-from [1 2 3])]
-      (is (= a b))))
+  (in-swap
+   (fn []
+      (testing "Equal arrays"
+        (let [a (arr/int32-array-from [1 2 3])
+              b (arr/int32-array-from [1 2 3])]
+          (is (= a b))))
 
-  (testing "Unequal arrays - different values"
-    (let [a (arr/int32-array-from [1 2 3])
-          b (arr/int32-array-from [1 2 4])]
-      (is (not= a b))))
+      (testing "Unequal arrays - different values"
+        (let [a (arr/int32-array-from [1 2 3])
+              b (arr/int32-array-from [1 2 4])]
+          (is (not= a b))))
 
-  (testing "Unequal arrays - different lengths"
-    (let [a (arr/int32-array-from [1 2 3])
-          b (arr/int32-array-from [1 2])]
-      (is (not= a b))))
+      (testing "Unequal arrays - different lengths"
+        (let [a (arr/int32-array-from [1 2 3])
+              b (arr/int32-array-from [1 2])]
+          (is (not= a b))))
 
-  (testing "Different types are not equal even with same values"
-    (let [a (arr/eve-array :int32 [1 2 3])
-          b (arr/eve-array :uint32 [1 2 3])]
-      (is (not= a b)))))
+      (testing "Different types are not equal even with same values"
+        (let [a (arr/eve-array :int32 [1 2 3])
+              b (arr/eve-array :uint32 [1 2 3])]
+          (is (not= a b)))))))
 
 (deftest hash-test
   (testing "Equal arrays have equal hashes"
@@ -405,31 +445,35 @@
 ;;-----------------------------------------------------------------------------
 
 (deftest meta-test
-  (testing "meta returns nil (slab-backed types don't store CLJ metadata)"
-    (let [a (arr/int32-array-from [1 2 3])]
-      (is (nil? (meta a)))
-      ;; with-meta returns same array (no metadata storage in slab)
-      (is (identical? a (with-meta a {:doc "test array"}))))))
+  (in-swap
+   (fn []
+      (testing "meta returns nil (slab-backed types don't store CLJ metadata)"
+        (let [a (arr/int32-array-from [1 2 3])]
+          (is (nil? (meta a)))
+          ;; with-meta returns same array (no metadata storage in slab)
+          (is (identical? a (with-meta a {:doc "test array"}))))))))
 
 ;;-----------------------------------------------------------------------------
 ;; Negative numbers
 ;;-----------------------------------------------------------------------------
 
 (deftest negative-numbers-test
-  (testing "Negative int32 values"
-    (let [a (arr/int32-array-from [-100 -50 0 50 100])]
-      (is (= -100 (arr/aget a 0)))
-      (is (= -50 (arr/aget a 1)))
-      (is (= 0 (arr/aget a 2)))
-      (is (= 50 (arr/aget a 3)))
-      (is (= 100 (arr/aget a 4)))))
+  (in-swap
+   (fn []
+      (testing "Negative int32 values"
+        (let [a (arr/int32-array-from [-100 -50 0 50 100])]
+          (is (= -100 (arr/aget a 0)))
+          (is (= -50 (arr/aget a 1)))
+          (is (= 0 (arr/aget a 2)))
+          (is (= 50 (arr/aget a 3)))
+          (is (= 100 (arr/aget a 4)))))
 
-  (testing "Negative numbers via atomic ops"
-    (let [a (arr/int32-array 1)]
-      (arr/aset! a 0 -42)
-      (is (= -42 (arr/aget a 0)))
-      (arr/add! a 0 -8)
-      (is (= -50 (arr/aget a 0))))))
+      (testing "Negative numbers via atomic ops"
+        (let [a (arr/int32-array 1)]
+          (arr/aset! a 0 -42)
+          (is (= -42 (arr/aget a 0)))
+          (arr/add! a 0 -8)
+          (is (= -50 (arr/aget a 0))))))))
 
 ;;-----------------------------------------------------------------------------
 ;; Bounds checking
@@ -452,14 +496,16 @@
 ;;-----------------------------------------------------------------------------
 
 (deftest large-array-test
-  (testing "1000 element array"
-    (let [a (arr/int32-array 1000)]
-      (is (= 1000 (count a)))
-      ;; Write and verify
-      (dotimes [i 1000]
-        (arr/aset! a i (* i 2)))
-      (dotimes [i 1000]
-        (is (= (* i 2) (arr/aget a i)) (str "index " i))))))
+  (in-swap
+   (fn []
+      (testing "1000 element array"
+        (let [a (arr/int32-array 1000)]
+          (is (= 1000 (count a)))
+          ;; Write and verify
+          (dotimes [i 1000]
+            (arr/aset! a i (* i 2)))
+          (dotimes [i 1000]
+            (is (= (* i 2) (arr/aget a i)) (str "index " i))))))))
 
 ;;-----------------------------------------------------------------------------
 ;; ISabStorable — HAMT round-trip
@@ -967,33 +1013,39 @@
 
 ;; For now, test that EveObj works standalone (without atom round-trip)
 (deftest eve-obj-standalone-test
-  (testing "EveObj works correctly without atom serialization"
-    (let [o (obj/obj {:key :int32 :val :int32} {:key 42 :val 100})]
-      (is (= 42 (obj/get o :key)))
-      (is (= 100 (obj/get o :val)))
-      ;; Mutation works
-      (obj/assoc! o :key 999)
-      (is (= 999 (obj/get o :key))))))
+  (in-swap
+   (fn []
+      (testing "EveObj works correctly without atom serialization"
+        (let [o (obj/obj {:key :int32 :val :int32} {:key 42 :val 100})]
+          (is (= 42 (obj/get o :key)))
+          (is (= 100 (obj/get o :val)))
+          ;; Mutation works
+          (obj/assoc! o :key 999)
+          (is (= 999 (obj/get o :key))))))))
 
 (deftest eve-obj-with-eve-array-standalone-test
-  (testing "EveObj and EveArray work together (no atom round-trip)"
-    (let [o (obj/obj {:x :int32 :y :int32} {:x 10 :y 20})
-          arr (arr/eve-array :int32 [1 2 3 4 5])]
-      ;; Both work independently
-      (is (= 10 (obj/get o :x)))
-      (is (= 1 (arr/aget arr 0)))
-      (is (= 5 (arr/aget arr 4))))))
+  (in-swap
+   (fn []
+      (testing "EveObj and EveArray work together (no atom round-trip)"
+        (let [o (obj/obj {:x :int32 :y :int32} {:x 10 :y 20})
+              arr (arr/eve-array :int32 [1 2 3 4 5])]
+          ;; Both work independently
+          (is (= 10 (obj/get o :x)))
+          (is (= 1 (arr/aget arr 0)))
+          (is (= 5 (arr/aget arr 4))))))))
 
 (deftest eve-obj-array-standalone-test
-  (testing "EveObjArray (SoA) works correctly"
-    (let [arr (obj/obj-array 10 {:key :int32 :val :int32})]
-      (obj/assoc-in! arr [0 :key] 100)
-      (obj/assoc-in! arr [0 :val] 200)
-      (obj/assoc-in! arr [5 :key] 500)
-      (is (= 10 (count arr)))
-      (is (= 100 (obj/get-in arr [0 :key])))
-      (is (= 200 (obj/get-in arr [0 :val])))
-      (is (= 500 (obj/get-in arr [5 :key]))))))
+  (in-swap
+   (fn []
+      (testing "EveObjArray (SoA) works correctly"
+        (let [arr (obj/obj-array 10 {:key :int32 :val :int32})]
+          (obj/assoc-in! arr [0 :key] 100)
+          (obj/assoc-in! arr [0 :val] 200)
+          (obj/assoc-in! arr [5 :key] 500)
+          (is (= 10 (count arr)))
+          (is (= 100 (obj/get-in arr [0 :key])))
+          (is (= 200 (obj/get-in arr [0 :val])))
+          (is (= 500 (obj/get-in arr [5 :key]))))))))
 
 ;; This test confirms EveArray round-trips while EveObj is in a separate context
 ;;-----------------------------------------------------------------------------
@@ -1016,74 +1068,78 @@
 
 ;; HAMT collision tests - :t0 and :t6 collide at level 0 (both have bottom 5 hash bits = 7)
 (deftest hamt-collision-minimal-test
-  (testing "HAMT handles level-0 collision correctly - incremental"
-    (let [a (eve/atom {})]
-      ;; Add keys in order 0-9, checking after each
-      (doseq [i (range 10)]
-        (let [tile-key (keyword (str "t" i))]
-          (swap! a assoc tile-key i)
-          (let [expected-keys (set (map #(keyword (str "t" %)) (range (inc i))))
-                actual-keys (set (keys @a))]
-            (is (= expected-keys actual-keys) (str "after adding " tile-key)))))))
+  (in-swap
+   (fn []
+      (testing "HAMT handles level-0 collision correctly - incremental"
+        (let [a (eve/atom {})]
+          ;; Add keys in order 0-9, checking after each
+          (doseq [i (range 10)]
+            (let [tile-key (keyword (str "t" i))]
+              (swap! a assoc tile-key i)
+              (let [expected-keys (set (map #(keyword (str "t" %)) (range (inc i))))
+                    actual-keys (set (keys @a))]
+                (is (= expected-keys actual-keys) (str "after adding " tile-key)))))))
 
-  (testing "Direct HAMT build with 9 entries"
-    (let [input-map {:t0 0 :t1 1 :t2 2 :t3 3 :t4 4 :t5 5 :t6 6 :t7 7 :t8 8}
-          hamt (sm/into-hash-map input-map)]
-      (is (= 9 (count hamt)) "direct HAMT should have 9 entries")
-      (doseq [i (range 9)]
-        (let [k (keyword (str "t" i))]
-          (is (= i (get hamt k)) (str "direct HAMT key " k))))))
+      (testing "Direct HAMT build with 9 entries"
+        (let [input-map {:t0 0 :t1 1 :t2 2 :t3 3 :t4 4 :t5 5 :t6 6 :t7 7 :t8 8}
+              hamt (sm/into-hash-map input-map)]
+          (is (= 9 (count hamt)) "direct HAMT should have 9 entries")
+          (doseq [i (range 9)]
+            (let [k (keyword (str "t" i))]
+              (is (= i (get hamt k)) (str "direct HAMT key " k))))))
 
-  (testing "Atom round-trip: merge then add"
-    (let [a (eve/atom {})]
-      (swap! a merge {:t0 0 :t1 1 :t2 2 :t3 3 :t4 4 :t5 5 :t6 6 :t7 7})
-      (is (= 8 (count @a)) "should have 8 keys after merge")
-      (swap! a assoc :t8 8)
-      (is (= 9 (count @a)) "should have 9 keys after adding :t8")))
+      (testing "Atom round-trip: merge then add"
+        (let [a (eve/atom {})]
+          (swap! a merge {:t0 0 :t1 1 :t2 2 :t3 3 :t4 4 :t5 5 :t6 6 :t7 7})
+          (is (= 8 (count @a)) "should have 8 keys after merge")
+          (swap! a assoc :t8 8)
+          (is (= 9 (count @a)) "should have 9 keys after adding :t8")))
 
-  (testing "Sequential swaps with pool reset between each"
-    (let [a (eve/atom {})]
-      (doseq [i (range 10)]
-        (sm/reset-pools!)
-        (swap! a assoc (keyword (str "t" i)) i)
-        (is (= (set (map #(keyword (str "t" %)) (range (inc i))))
-               (set (keys @a)))
-            (str "with reset, after adding :t" i)))))
+      (testing "Sequential swaps with pool reset between each"
+        (let [a (eve/atom {})]
+          (doseq [i (range 10)]
+            (sm/reset-pools!)
+            (swap! a assoc (keyword (str "t" i)) i)
+            (is (= (set (map #(keyword (str "t" %)) (range (inc i))))
+                   (set (keys @a)))
+                (str "with reset, after adding :t" i)))))
 
-  (testing "Sequential swaps with pool drain between each"
-    (let [a (eve/atom {})]
-      (doseq [i (range 10)]
-        (sm/drain-pools!)
-        (swap! a assoc (keyword (str "t" i)) i)
-        (is (= (set (map #(keyword (str "t" %)) (range (inc i))))
-               (set (keys @a)))
-            (str "with drain, after adding :t" i)))))
+      (testing "Sequential swaps with pool drain between each"
+        (let [a (eve/atom {})]
+          (doseq [i (range 10)]
+            (sm/drain-pools!)
+            (swap! a assoc (keyword (str "t" i)) i)
+            (is (= (set (map #(keyword (str "t" %)) (range (inc i))))
+                   (set (keys @a)))
+                (str "with drain, after adding :t" i)))))
 
-  (testing "Direct HAMT build preserves all keys"
-    (let [input {:t0 0 :t1 1 :t2 2 :t3 3 :t4 4 :t5 5 :t6 6 :t7 7 :t8 8}
-          hamt (sm/into-hash-map input)]
-      (is (= (set (keys input)) (set (keys hamt))))))
+      (testing "Direct HAMT build preserves all keys"
+        (let [input {:t0 0 :t1 1 :t2 2 :t3 3 :t4 4 :t5 5 :t6 6 :t7 7 :t8 8}
+              hamt (sm/into-hash-map input)]
+          (is (= (set (keys input)) (set (keys hamt))))))
 
-  (testing "Individual key lookups after sequential swaps"
-    (let [a (eve/atom {})]
-      (doseq [i (range 10)]
-        (swap! a assoc (keyword (str "t" i)) i))
-      (let [m @a]
-        (doseq [i (range 10)]
-          (is (= i (get m (keyword (str "t" i)))) (str "get :t" i)))))))
+      (testing "Individual key lookups after sequential swaps"
+        (let [a (eve/atom {})]
+          (doseq [i (range 10)]
+            (swap! a assoc (keyword (str "t" i)) i))
+          (let [m @a]
+            (doseq [i (range 10)]
+              (is (= i (get m (keyword (str "t" i)))) (str "get :t" i)))))))))
 
 ;; Test with pool tracking to catch invariant violations
 (deftest hamt-pool-tracking-test
-  (testing "Pool tracking catches invariant violations"
-    ;; Enable pool and tracking (debug disabled to reduce output)
-    (sm/reset-pools!)
-    (sm/enable-pool-track!)
-    (try
-      (let [input {:t0 0 :t1 1 :t2 2 :t3 3 :t4 4 :t5 5 :t6 6 :t7 7 :t8 8}]
-        (let [hamt (sm/into-hash-map input)]
-          (is (= 9 (count hamt)) "should have 9 keys")))
-      (finally
-        (sm/disable-pool-track!)))))
+  (in-swap
+   (fn []
+      (testing "Pool tracking catches invariant violations"
+        ;; Enable pool and tracking (debug disabled to reduce output)
+        (sm/reset-pools!)
+        (sm/enable-pool-track!)
+        (try
+          (let [input {:t0 0 :t1 1 :t2 2 :t3 3 :t4 4 :t5 5 :t6 6 :t7 7 :t8 8}]
+            (let [hamt (sm/into-hash-map input)]
+              (is (= 9 (count hamt)) "should have 9 keys")))
+          (finally
+            (sm/disable-pool-track!)))))))
 
 ;; Test sequential atom swaps with pool enabled
 (deftest hamt-pool-atom-swaps-test
@@ -1163,13 +1219,15 @@
 (deftest eve-array-roundtrip-with-obj-context-test
   (testing "EveArray round-trips correctly (EveObj serialization pending)"
     (let [a (eve/atom {})
-          ;; EveObj is created but NOT put in atom (serialization not implemented)
-          o (obj/obj {:x :int32} {:x 42})
-          ;; EveArray IS put in atom and round-trips
+          ;; EveArray IS put in atom and round-trips (made outside a transaction: a value)
           eve-arr (arr/eve-array :int32 [1 2 3])
           typed-arr (js/Float64Array. #js [4.5 5.5])]
-      ;; Verify obj works locally
-      (is (= 42 (obj/get o :x)))
+      ;; an EveObj lives in a transaction: created and read inside a swap!, and NOT put in the atom
+      ;; (serialization not implemented)
+      (in-swap
+       (fn []
+         (let [o (obj/obj {:x :int32} {:x 42})]
+           (is (= 42 (obj/get o :x))))))
       ;; Put arrays in atom
       (swap! a assoc :eve-arr eve-arr :typed-arr typed-arr)
       (let [m @a]

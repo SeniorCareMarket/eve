@@ -2389,9 +2389,14 @@
    silent process-heap fallback. Since Nov 14 2026, eve-deftype constructors
    (and the dataset / eve-array constructors) take the FLAT path when no
    domain is bound — instantiating an eve type outside a transaction
-   produces its flat variant (eve.flat.sister/construct-flat) — so this
-   throw remains only for direct current-sio callers that have no flat
-   form (the collections' internal node builders, eve-array-uninit)."
+   produces its flat variant (eve.flat.sister/construct-flat). Since
+   2026-12-01 a constructor outside a transaction answers the type's VIEW
+   (John: between io and atoms the same check is made, and with no
+   transaction the view type is always used): an eve-deftype's
+   through eve.flat.sister/construct-view, the map, vector and set
+   constructors' through eve.deftype-proto.data/values-view. This throw
+   remains only for direct current-sio callers with neither (internal node
+   builders, eve-array-uninit, eve.obj, tensors)."
   []
   (throw (ex-info "Eve data must be constructed inside a swap! (or an explicit Eve domain context)"
                   {:eve.alloc/error :no-domain-context})))

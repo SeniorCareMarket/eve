@@ -152,9 +152,12 @@
 ;;-----------------------------------------------------------------------------
 
 (defn tensor?
-  "True if x is an NDBuffer (tensor)."
+  "True if x is an NDBuffer (tensor) — its persistent form, its view or its
+   flat sister. Wraps the predicate eve-deftype generates (NDBuffer?), as
+   eve.dataset/dataset? does; (instance? NDBuffer x) answered for the
+   persistent kind alone, so a tensor read out of an atom was not one."
   [x]
-  (instance? NDBuffer x))
+  (NDBuffer? x))
 
 ;;-----------------------------------------------------------------------------
 ;; Construction

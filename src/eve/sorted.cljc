@@ -658,29 +658,53 @@
 ;; Public API
 ;;-----------------------------------------------------------------------------
 
+(defn- values-sorted
+  "The host's own sorted map (kind :map, xs its keys and values) or sorted
+   set (kind :set, xs its keys) of the values given, ordered by cmp or by
+   compare: what a sorted constructor's view reads with no domain bound.
+   nil on a host this was not run on — its constructor then builds as before."
+  [kind cmp xs]
+  #?(:clj (case kind
+            :map (if cmp (apply clojure.core/sorted-map-by cmp xs) (apply clojure.core/sorted-map xs))
+            :set (if cmp (apply clojure.core/sorted-set-by cmp xs) (apply clojure.core/sorted-set xs)))
+     :cljs (case kind
+             :map (if cmp (apply clojure.core/sorted-map-by cmp xs) (apply clojure.core/sorted-map xs))
+             :set (if cmp (apply clojure.core/sorted-set-by cmp xs) (apply clojure.core/sorted-set xs)))
+     :default nil))
+
 (defn sorted-map
-  "An eve sorted map of keys and values, ordered by compare."
+  "An eve sorted map of keys and values, ordered by compare: in the running
+   swap!'s domain; with no domain bound, its view over the values given
+   (d/values-view over the host's sorted map; John, 2026-12-01)."
   [& kvs]
-  (build-map nil (partition 2 kvs)))
+  (let [h (when-not d/*domain-sio* (values-sorted :map nil kvs))]
+    (if h (d/values-view :map h) (build-map nil (partition 2 kvs)))))
 
 (defn sorted-map-by
   "An eve sorted map ordered by comparator cmp (a fn of two keys answering an
-   integer, or a boolean predicate such as >)."
+   integer, or a boolean predicate such as >): in the running swap!'s domain;
+   with no domain bound, its view over the values given."
   [cmp & kvs]
-  (build-map cmp (partition 2 kvs)))
+  (let [h (when-not d/*domain-sio* (values-sorted :map cmp kvs))]
+    (if h (d/values-view :map h) (build-map cmp (partition 2 kvs)))))
 
 ;; an EveSortedSet is a set to eve.set's set gates (eve.set/eve-set?), on every host
 (eve.set/register-set-kind! (fn [x] (instance? EveSortedSet x)))
 
 (defn sorted-set
-  "An eve sorted set of the keys, ordered by compare."
+  "An eve sorted set of the keys, ordered by compare: in the running swap!'s
+   domain; with no domain bound, its view over the values given
+   (d/values-view over the host's sorted set; John, 2026-12-01)."
   [& ks]
-  (build-set nil ks))
+  (let [h (when-not d/*domain-sio* (values-sorted :set nil ks))]
+    (if h (d/values-view :set h) (build-set nil ks))))
 
 (defn sorted-set-by
-  "An eve sorted set ordered by comparator cmp."
+  "An eve sorted set ordered by comparator cmp: in the running swap!'s domain;
+   with no domain bound, its view over the values given."
   [cmp & ks]
-  (build-set cmp ks))
+  (let [h (when-not d/*domain-sio* (values-sorted :set cmp ks))]
+    (if h (d/values-view :set h) (build-set cmp ks))))
 
 (defn find
   "The entry of map sc at key k ([k v], the stored key), or nil."

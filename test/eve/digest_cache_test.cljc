@@ -13,7 +13,7 @@
    them — measured on the untouched tree (a bare 5000-entry map does
    not fit it at all). Per-root domains also make the equality checks
    cross-domain: a digest must name content, not a domain."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [eve.platform :as p]
             [eve.digest :as dg]
             [eve.deftype-proto.data :as d]
@@ -22,6 +22,11 @@
             [eve.set :as s]
             [eve.vec :as v]
             [eve.list :as l]))
+
+;; Every test here is the PERSISTENT kind's, so each runs with a heap domain of its own bound: a constructor given no
+;; sio builds in it. With no domain bound a constructor answers the collection's view (John, 2026-12-01), whose own
+;; law is eve.construction-law-test — these tests would then pass or fail on the view, not on what they are about.
+(use-fixtures :each (fn [f] (binding [d/*domain-sio* (alloc/heap-domain-sio! {})] (f))))
 
 (defn- fresh-sio [] (alloc/heap-domain-sio! {}))
 

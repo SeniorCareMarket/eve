@@ -394,14 +394,17 @@
 
 (defn empty-list
   "Create an empty Eve list.
-   0-arity: uses platform default sio (fresh heap domain on JVM).
+   0-arity: in the running swap!'s domain; with no domain bound, the values
+   given as a host list (d/values-view: a list has no view type).
    1-arity: explicit sio."
-  ([] (empty-list (default-sio)))
+  ([] (if d/*domain-sio* (empty-list (default-sio)) (d/values-view :list ())))
   ([sio] (make-list sio 0 NIL_OFFSET)))
 
 (defn eve-list
-  "Create an Eve list from a collection (reversed, as cons-list)."
-  ([coll] (eve-list (default-sio) coll))
+  "Create an Eve list from a collection (reversed, as cons-list): in the
+   running swap!'s domain; with no domain bound, the values given as a host
+   list (d/values-view: a list has no view type)."
+  ([coll] (if d/*domain-sio* (eve-list (default-sio) coll) (d/values-view :list (apply list coll))))
   ([sio coll]
    (reduce ecore/conj (empty-list sio) (reverse coll))))
 

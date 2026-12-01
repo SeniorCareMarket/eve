@@ -23,6 +23,27 @@ A host takes part by defining `view-type` in its `eve.types`. With one: jvm (jol
 Node and in a browser), nbb (scittle shares it), glojure, jank, clr, basilisp. Without one — unchanged, the flat sister
 everywhere: beam (clojerl), dart, letgo, squint, vs.
 
+### The built-in collections' constructors (added 2026-12-01, after the first push)
+
+The operator's correction, on reading that eve's own ClojureScript unit tests failed with "Eve data must be
+constructed inside a swap!": "Those rules applied before we just added these two new types." The throw was the
+2026-11-11 construction law's last remnant, and `main` still pinned it in `eve.construction-law-test`.
+
+- `eve.map/hash-map`, `empty-hash-map`, `into-hash-map`; `eve.vec/eve-vec`, `empty-vec`; `eve.set/hash-set`,
+  `empty-hash-set`; `eve.sorted/sorted-map`, `sorted-map-by`, `sorted-set`, `sorted-set-by`: inside a `swap!` (or
+  with `d/*domain-sio*` bound, or given an sio) the persistent kind, as before. With no domain bound they answer the
+  collection's view — `eve.view`'s `ViewMap` / `ViewVec` / `ViewSet`, the types a read out of an atom answers — over
+  the values given (`eve.deftype-proto.data/values-view`, which `eve.view` registers). Nothing is pinned and nothing
+  is packed; `assoc`, `conj`, `dissoc`, `disj`, `pop`, `with-meta` and `empty` on it answer a view again; a store
+  writes it as the plain collection it reads; the IO edge packs it. Where no view layer is loaded (Basilisp) the
+  constructor answers the values given, as a host collection. The sorted constructors' view reads the host's own
+  sorted map or set, and is on for hosts that read `:clj` or `:cljs` (the JVM, babashka, jolt; ClojureScript, nbb):
+  every other host's sorted constructors are as on `main`, so no host this box cannot run meets a new core name.
+- `eve.list/eve-list` and `empty-list` with no domain bound answer the values given as a host list: a list has no
+  view type.
+- `eve.tensor/tensor?` wraps the generated `NDBuffer?`. It was `(instance? NDBuffer x)`, true for the persistent
+  class alone, so a tensor read out of an atom was not a tensor.
+
 ## What is deliberately not in
 
 - **ValueScript's `view-type`.** It was written and never run (eve's own vs runner does not run eve/deftype tests),
@@ -31,10 +52,38 @@ everywhere: beam (clojerl), dart, letgo, squint, vs.
   197,509 -> 8,056 ns, but one of three full runs of the view's workloads hung at the reference-field read until its
   40-minute limit (five isolated runs of that workload did not). `eve.atom/view-read-fn` keeps `:lpy` off and says so.
   The constructor's and the store's view are on there.
-- **Collections.** `eve.view`'s map, vector and set views are as on `main`: lookups in place, a consuming operation
-  packs the subtree to flat once. Only eve-deftype types gained a kind.
+- **A collection view over a pinned version** (what a read answers) is as on `main`: lookups in place, a consuming
+  operation packs the subtree to flat once. Only the view over the values given does not pack.
+- **Typed arrays, datasets, tensors, `eve.obj` values and lists outside a transaction have no view type.** With no
+  domain bound `eve-array` and `dataset` still pack flat (`main`'s 2026-11-14 behaviour: the elements as a flat
+  vector with the subtype as metadata, which on ClojureScript does not answer `IFn`, loses its subtype in `=`, and
+  shows the subtype as `meta`); the tensor and `eve.obj` constructors still throw `:no-domain-context`; a list is a
+  host list. By the operator's rule each should be a view. None is built: an array's view over the values given
+  needs a type of its own (its elements are not fields).
+- **A transient of a view.** None, as for a read's view on `main`: a transient edits in place and belongs to a
+  transaction. **`java.util.List` on `ViewVec`**: not implemented (`ViewMap` has `java.util.Map`, `ViewSet`
+  `java.util.Set`), so the JVM's `List` face is the persistent vector's alone.
 
 ## What changes for code that uses eve
+
+- `e/hash-map`, `e/empty-hash-map`, `e/hash-set`, `e/empty-hash-set`, `eve.vec/eve-vec` and the sorted constructors
+  with no domain bound answer a view where they threw `:no-domain-context`. Nothing in `src` or `adapters` caught
+  that throw. **A test of the persistent kind has to bind a domain** — a `swap!`, or `d/*domain-sio*` — because with
+  none bound it now runs, and may pass, on the view. The tests this found and how each was changed:
+  - `eve.construction-law-test` (it pinned the throw): rewritten to the law as it stands — outside a context the
+    view, which owns no Eve memory, equals the plain value and answers a view again under `assoc` / `conj`; stored,
+    the persistent kind; inside a swap, in a bound domain, or given an sio, the persistent kind.
+  - ClojureScript `eve.map-test`, `eve.set-test`, `eve.list-test` (written for a process-wide slab): every body
+    runs in both places, outside a transaction and inside a `swap!`, with a test of which kind each place answers.
+  - ClojureScript `eve.array-test` (25 tests), `eve.obj-test` (24), `eve.batch2-validation-test` (2) and
+    `eve.batch3-validation-test` (2): the bodies that write in place, use atomics, or are about the slab's own
+    machinery run inside a `swap!`.
+  - JVM `eve.jvm-conformance-test`, `eve.jvm-fuzz-test`, `eve.jvm-vec-test`, `eve.digest-cache-test` (the
+    persistent kind's suites): each test runs with a heap domain of its own bound. `eve.identity-test` runs each
+    test in both places. `eve.jvm-atom-test`'s foreign-domain row builds its foreign value in a second domain, and
+    gains the row that a value made outside every transaction goes in.
+  - `eve.tensor-test/mget-mset-test` wrote, in a second `swap!`, the value a first one had answered; it now writes
+    inside the swap that builds the tensor.
 
 - A deftype value constructed outside a `swap!`, or read out of an atom, is `Type__View` where it was `Type__Flat`.
   Field reads, protocol methods, `=`, `hash`, `pack`, the wire codec, `thaw`, a store and the generated `Type?`
@@ -109,16 +158,33 @@ this box's.
 | Glojure, its runner's namespaces | the first 10 of 29 names (the `glj_main` list, cut the same way), five to a process | 45 tests, 558 passes, 0 failures | the same | nothing (the next five load on neither tree: `eve/rrb_vector.cljc`, "reserved defrecord field: __hash") |
 | downstream: `eve.db.ds` `c11fdbc`, JVM | its suite and its read workload over each eve tree | 36 namespaces, 180 tests, 997 passes, 40 failures, 92 errors; read workload correct | the same, namespace for namespace; correct | nothing |
 
-ClojureScript's full suite is not green on this box on either tree, and the difference between the two counts above
-is this run's setup, not code: the `main` checkout had no built mmap addon ("mmap_cas native addon not found"), which
-is its 6 extra errors (5 keyring tests, one record reopen). What both trees share, read from the branch's log: 54
-errors "Eve data must be constructed inside a swap!" and 28 "eve array: a flat array is a value; write it inside
-swap!" — the `.cljs` unit tests of the collections (`eve.map-test`, `set-test`, `list-test`, `obj-test`,
-`array-test`) construct outside a swap, and `eve.map/empty-hash-map` -> `alloc/current-sio` throws there by the
-construction law, on any box; 4 `TypeError: a.call is not a function` and 2 more not read; and 12 assertion failures
-(array meta / equality / atomic ops, `sqrt` NaN equality, a float64 range read back as 0 in `array-hosts-test`, JS
-BigInt round-trips, `tensor?`, printing 2^63-1). `README.md` lists `all` as green at 482 tests; here `main` runs 504
-and is not. None of it is the view's, and none was changed here.
+**After the collections change** (the working tree of the second push, same box, same day; `main`'s columns are the
+runs above):
+
+| host | what ran | this branch | `main` | fails only on this branch |
+| --- | --- | --- | --- | --- |
+| JVM | every namespace under `test/` (125), eight to a fresh JVM — on the tree before its last two edits (a values view told by its cell; the sorted arm's host gate), which the next two rows ran | 814 tests, 31,878 assertions, 18 failures, 6 errors | 798 tests, 29,665 assertions, 29 failures, 115 errors | nothing; 74 tests that fail on `main` pass |
+| JVM, the changed code again on the final tree | the 19 namespaces the change touches (the law, the views, the persistent kind's suites, sorted, record, sister) | 264 tests, 3,697 assertions, 0 failures, 0 errors | | nothing |
+| ClojureScript, Node | `node target/eve-test/all.js all` | 507 tests, 35,427 assertions, 7 failures, 0 errors | 504 tests, 31,556 assertions, 12 failures, 94 errors (88 with the addon built) | nothing |
+
+What the ClojureScript suite showed at the first push, and what it was. 54 errors "Eve data must be constructed
+inside a swap!" and 28 "eve array: a flat array is a value; write it inside swap!", in the `.cljs` unit tests of the
+collections (`eve.map-test`, `set-test`, `list-test`, `obj-test`, `array-test`) and two `batch` validation files.
+The first note here called that the construction law at work. It was the reverse: tests written for a process-wide
+slab meeting a throw that the flat and view kinds had made obsolete (the operator's correction, above). `main`'s 6
+extra errors in that run were this box's setup: its checkout had no built mmap addon.
+
+What ClojureScript still fails, the same on `main`, none of it about kinds — four tests, 7 assertions:
+
+- `eve.array-hosts-test/ranges-through-an-atom`: a `:float64` array holding -1e300 and 1e300 reads back 0 and 0
+  through an atom (every other subtype's range survives). Read, not probed: the flat chunk's ClojureScript
+  `plain-integer?` (`src/eve/flat/chunk.cljc`) answers true for any finite integral JS number, so these two are
+  written as integers although they are past int64.
+- `eve.portable-surface-test/exact-sqrt`: `(= (math/sqrt -1.0) (math/sqrt -1.0))` is true there (NaN equal to NaN).
+- `eve.numeric-tags-test/js-bigint-round-trips`: a `js/BigInt` past int64 reads back as eve's own big integer.
+- `eve.numeric-test/print-and-read-clojure-tokens`: 9223372036854775807 prints as 9223372036854776000.
+
+`README.md` lists the ClojureScript `all` suite as green at 482 tests; it is not, on `main` or here.
 
 The JVM's own whole-suite command (`clojure -M:jvm-test`) is not usable on this box: it runs out of heap at namespace
 61 of 125 on both trees, so its failure count says nothing about what never ran. Each host's default task without

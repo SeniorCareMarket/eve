@@ -31,6 +31,13 @@
         (a/atom-domain {}))
   (sab/get-env a/*global-atom-instance*))
 
+;; The maps and sets these tests build are the slab's — the persistent kind — so they are built where that kind is
+;; built: inside a swap! (John, 2026-12-01). With no transaction a constructor answers a view over the values given,
+;; which never reaches the slab these fixes are about; before the flat and view kinds it built in a process-wide slab.
+(defn- in-swap [body]
+  (let [at (a/atom nil)]
+    (is (= :done (swap! at (fn [_] (body) :done))))))
+
 ;;-----------------------------------------------------------------------------
 ;; Commit 18: core.clj macro fix — cached wasm-mem views
 ;;
@@ -92,21 +99,27 @@
   (testing "reset-pools! clears sab-map pool state (commit 19)"
     ;; Build some entries to populate the pool
     (fresh-env)
-    (let [m1 (into (sm/hash-map) {:a 1 :b 2 :c 3 :d 4 :e 5})]
-      (is (= 5 (count m1)) "Should build initial map"))
+    (in-swap
+     (fn []
+       (let [m1 (into (sm/hash-map) {:a 1 :b 2 :c 3 :d 4 :e 5})]
+         (is (= 5 (count m1)) "Should build initial map"))))
     ;; After reset + fresh env, building again should work
     (fresh-env) ;; fresh-env calls reset-pools! internally
-    (let [m2 (into (sm/hash-map) {:x 10 :y 20 :z 30})]
-      (is (= 3 (count m2))
-          "Building hash-map after reset-pools! + fresh-env should succeed")
-      (is (= 10 (get m2 :x)) "Values should be correct after pool reset")))
+    (in-swap
+     (fn []
+       (let [m2 (into (sm/hash-map) {:x 10 :y 20 :z 30})]
+         (is (= 3 (count m2))
+             "Building hash-map after reset-pools! + fresh-env should succeed")
+         (is (= 10 (get m2 :x)) "Values should be correct after pool reset")))))
 
   (testing "into-hash-set works with fresh env (commit 19)"
     (fresh-env)
-    (let [s (into (ss/hash-set) [:a :b :c :d :e])]
-      (is (= 5 (count s)) "Should build set with 5 elements")
-      (is (contains? s :a) "Should contain :a")
-      (is (contains? s :e) "Should contain :e"))))
+    (in-swap
+     (fn []
+       (let [s (into (ss/hash-set) [:a :b :c :d :e])]
+         (is (= 5 (count s)) "Should build set with 5 elements")
+         (is (contains? s :a) "Should contain :a")
+         (is (contains? s :e) "Should contain :e"))))))
 
 (deftest multiple-fresh-envs-no-oom-test
   (testing "Creating multiple fresh envs with reset-pools! doesn't OOM (commit 19)"
@@ -114,14 +127,16 @@
     ;; fresh environments (as perf benchmarks do)
     (dotimes [i 3]
       (fresh-env)
-      (let [m (into (sm/hash-map) {:alpha 1 :beta 2 :gamma 3 :delta 4 :epsilon 5
-                                 :zeta 6 :eta 7 :theta 8 :iota 9 :kappa 10})]
-        (is (= 10 (count m))
-            (str "Iteration " i ": should build 10-entry map without OOM"))
-        (is (= 1 (get m :alpha))
-            (str "Iteration " i ": values should be correct"))
-        (is (= 10 (get m :kappa))
-            (str "Iteration " i ": last value should be correct"))))))
+      (in-swap
+       (fn []
+         (let [m (into (sm/hash-map) {:alpha 1 :beta 2 :gamma 3 :delta 4 :epsilon 5
+                                      :zeta 6 :eta 7 :theta 8 :iota 9 :kappa 10})]
+           (is (= 10 (count m))
+               (str "Iteration " i ": should build 10-entry map without OOM"))
+           (is (= 1 (get m :alpha))
+               (str "Iteration " i ": values should be correct"))
+           (is (= 10 (get m :kappa))
+               (str "Iteration " i ": last value should be correct"))))))))
 
 ;;-----------------------------------------------------------------------------
 ;; Commit 22: worker swap! fix — init-worker-cache! exists and works

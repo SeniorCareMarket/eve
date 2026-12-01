@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Changed: a built-in collection's constructor outside a transaction answers its view; it no longer throws.**
+  `e/hash-map`, `e/empty-hash-map`, `e/hash-set`, `e/empty-hash-set`, `eve.map/into-hash-map`, `eve.vec/eve-vec`,
+  `eve.vec/empty-vec` and (on hosts that read `:clj` or `:cljs`) `eve.sorted`'s `sorted-map(-by)` / `sorted-set(-by)` with no domain bound threw
+  `:eve.alloc/error :no-domain-context` (the 2026-11-11 construction law's remnant). They now answer the
+  collection's view over the values given — `eve.view`'s `ViewMap` / `ViewVec` / `ViewSet`, nothing pinned, nothing
+  packed; a store builds the persistent kind from it. Inside a `swap!`, with `d/*domain-sio*` bound, or given an sio,
+  they build the persistent kind as before. `eve.list`'s constructors answer a host list there. Typed arrays,
+  datasets, tensors and `eve.obj` are unchanged (no view type yet). `eve.tensor/tensor?` answers for a tensor's
+  view and flat kind. **A test of the persistent kind must bind a domain**; `eve.construction-law-test` and the
+  tests written for the old rule are updated ([doc/view-kind-STATUS.md](doc/view-kind-STATUS.md) lists them).
 - **Added: the view — an `eve-deftype`'s third kind, what a value is between an atom and an IO edge.** One
   expansion now generates the persistent kind, the flat sister and `Type__View`. A constructor outside a `swap!`
   answers the view over the values it was given (before: it packed the flat sister on the spot); a read out of an

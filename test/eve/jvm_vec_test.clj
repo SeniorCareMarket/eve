@@ -1,15 +1,26 @@
 (ns eve.jvm-vec-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [eve.deftype-proto.alloc :as alloc]
+            [eve.deftype-proto.data :as d]
             [eve.codec :as codec]
             [eve.map  :as eve-map]
             [eve.vec  :as eve-vec]
             [eve.set  :as eve-set]
             [eve.list :as eve-list]))
 
+;; Every test here is the PERSISTENT kind's, so each runs with a heap domain of its own bound: a constructor given no
+;; sio builds in it. With no domain bound a constructor answers the collection's view (John, 2026-12-01), whose own
+;; law is eve.construction-law-test — these tests would then pass or fail on the view, not on what they are about.
+(use-fixtures :each (fn [f] (binding [d/*domain-sio* (alloc/heap-domain-sio! {})] (f))))
+
+;; These are the PERSISTENT kind's tests, so each body runs with its slab bound as the domain: a constructor given no
+;; sio then builds in it. (Before the flat and view kinds such a constructor built in a process-wide slab, and the
+;; body's sio went unused by it; with no domain bound it now answers the collection's view — John, 2026-12-01 —
+;; whose own law is eve.construction-law-test.)
 (defmacro with-heap-slab [& body]
-  `(let [~'sio (alloc/make-jvm-heap-slab-ctx {})]
-     ~@body))
+  `(let [~'sio (alloc/heap-domain-sio! {})]
+     (binding [d/*domain-sio* ~'sio]
+       ~@body)))
 
 ;;; Recursive collection factory — dispatches on SAB tag to the correct constructor.
 ;;; Passed as coll-factory when reading back nested collections.

@@ -4,7 +4,9 @@
    of Eve values answer as they do of the host's own collections; two sets with a by-reference member compare equal,
    and a hash set and a sorted set of the same members, both ways (B-SET, B-SET-X); an Eve vector is a [k v] entry to
    a map, hash and sorted (B-VEC-ENTRY); compare reaches a type's own comparison (B-COMPARE)."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [eve.deftype-proto.alloc :as alloc]
+            [eve.deftype-proto.data :as d]
             [eve.host :refer [field]]
             [eve.deftype :as edt]
             [eve.core :as e]
@@ -13,6 +15,14 @@
             [eve.vec :as v]
             [eve.list :as l]
             [eve.sorted :as so]))
+
+;; An Eve value answers these questions whichever kind it is, so each test runs in both places (John, 2026-12-01):
+;; with no domain bound, where a constructor answers the view, and with a heap domain of its own bound, where it
+;; builds the persistent kind. (Before the flat and view kinds a constructor given no sio built in a process-wide
+;; slab; then it threw, and most of this file did not run.)
+(use-fixtures :each (fn [f]
+                      (f)
+                      (binding [d/*domain-sio* (alloc/heap-domain-sio! {})] (f))))
 
 ;; The stock predicates and stock compare are the host's own on babashka, whose Eve values are sci types (the audit's
 ;; §E bb column): there they are not Eve's to answer. Every other row runs on every host.
