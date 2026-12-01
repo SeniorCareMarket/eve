@@ -145,6 +145,28 @@ wrapped as its view (the factory reads its two cached fields) 2,008 -> 352 bytes
 vector's own element read (`slab/read-bytes` copies each element's bytes before `codec/decode`): the next allocation
 to take out, in the codec, on every host's reads inside a swap as well.
 
+**The closing receipt: `d9e7d25` (the handoff tip) -> `14d697a` (this pass's tip)**, the whole `perf-view` table, JVM,
+6:33-6:40 PM ET, load 0.02-1.5 (one job), three fresh JVMs a side interleaved, `-Xmx4g`, budget 1,000 ms, bytes/op over
+1,000 ops by the thread's allocation counter (`pv-jvm.sh`: `eve.perf-view/run!` with `:alloc-fn`). Median ns/op (range):
+
+| workload | `d9e7d25` | `14d697a` | bytes `d9e7d25` | bytes `14d697a` |
+| --- | --- | --- | --- | --- |
+| deftype-construct-outside-swap | 91 (83-93) | 87 (73-99) | 144 | 144 |
+| deftype-construct-nested-outside-swap | 108 (98-127) | 125 (124-136) | 152 | 152 |
+| deftype-primitive / serialized / reference / field-of-reference read | 4 / 4 / 16 / 16 | 3 / 4 / 16 / 16 | 0 | 0 |
+| deftype-store-and-read | 26,275 (24,993-27,450) | 23,864 (23,254-26,000) | 38,921 | 34,978 |
+| view-vec-reduce | 1,581,054 (1,424,804-1,581,054) | 95,336 (85,021-106,384) | 2,732,835 | 287,501 |
+| view-vec-transduce | 1,306,640 (1,291,992-1,490,234) | 108,093 (100,036-114,746) | 2,741,522 | 296,717 |
+| view-vec-reduced-first | 1,354,492 (1,266,601-1,367,187) | 3,480 (2,643-3,730) | 2,462,789 | 1,568 |
+| view-map-reduce-kv | 3,134,765 (2,882,812-3,390,625) | 141,113 (131,347-159,667) | 6,055,665 | 359,736 |
+| view-map-into | 3,140,625 (3,027,343-3,515,625) | 184,082 (179,443-212,158) | 6,057,479 | 394,221 |
+| view-store-read-deftype | 34,408 (31,951-38,391) | 12,168 (11,268-12,374) | 49,805 | 16,624 |
+| view-store-read-map | 10,945,312 (10,718,750-11,187,500) | 17,669 (17,318-19,027) | 19,437,279 | 38,796 |
+| view-vec-deftype-reduce | 1,230,468 (1,204,101-1,406,250) | 121,582 (119,384-135,009) | 1,610,484 | 71,344 |
+
+The deftype construction and field-read rows' ranges overlap: no difference is shown either way. Every collection
+and store row's ranges are disjoint.
+
 **The fleet on the tip** (`8d7e574`, or as noted; reds compared against `d9e7d25` and `main` on this box):
 
 | host | what ran | result | against the base |
