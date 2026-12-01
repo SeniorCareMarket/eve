@@ -109,6 +109,17 @@ this box's.
 | Glojure, its runner's namespaces | the first 10 of 29 names (the `glj_main` list, cut the same way), five to a process | 45 tests, 558 passes, 0 failures | the same | nothing (the next five load on neither tree: `eve/rrb_vector.cljc`, "reserved defrecord field: __hash") |
 | downstream: `eve.db.ds` `c11fdbc`, JVM | its suite and its read workload over each eve tree | 36 namespaces, 180 tests, 997 passes, 40 failures, 92 errors; read workload correct | the same, namespace for namespace; correct | nothing |
 
+ClojureScript's full suite is not green on this box on either tree, and the difference between the two counts above
+is this run's setup, not code: the `main` checkout had no built mmap addon ("mmap_cas native addon not found"), which
+is its 6 extra errors (5 keyring tests, one record reopen). What both trees share, read from the branch's log: 54
+errors "Eve data must be constructed inside a swap!" and 28 "eve array: a flat array is a value; write it inside
+swap!" — the `.cljs` unit tests of the collections (`eve.map-test`, `set-test`, `list-test`, `obj-test`,
+`array-test`) construct outside a swap, and `eve.map/empty-hash-map` -> `alloc/current-sio` throws there by the
+construction law, on any box; 4 `TypeError: a.call is not a function` and 2 more not read; and 12 assertion failures
+(array meta / equality / atomic ops, `sqrt` NaN equality, a float64 range read back as 0 in `array-hosts-test`, JS
+BigInt round-trips, `tensor?`, printing 2^63-1). `README.md` lists `all` as green at 482 tests; here `main` runs 504
+and is not. None of it is the view's, and none was changed here.
+
 The JVM's own whole-suite command (`clojure -M:jvm-test`) is not usable on this box: it runs out of heap at namespace
 61 of 125 on both trees, so its failure count says nothing about what never ran. Each host's default task without
 namespaces (`bb test:bb`, `bb test:jolt`) stops at a namespace this box cannot load, on both trees; the runs above
