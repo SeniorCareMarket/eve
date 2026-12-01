@@ -160,7 +160,7 @@ to take out, in the codec, on every host's reads inside a swap as well.
 | Basilisp 0.5.1 | view-kind, construction-law | 19 tests, 126 passes, 0 failures, 0 errors (`c97d6d9`) | before `c97d6d9`: 1 failure, 3 errors, identical on `d9e7d25` with the same test file — open item 9, fixed |
 | jank | view-kind, construction-law | 19 tests, 130 passes, 0 failures, 2 errors (`c97d6d9`) | the two errors are open item 8 (MEASURED on `d9e7d25`); the reduce deftest took 103 s there |
 | Glojure | view-kind, construction-law | 19 tests, 128 passes, 1 failure, 3 errors (`c97d6d9`) | the `(vec x)` row as on `main`; the two store rows: open item 8 |
-| ClojureCLR | `bb test:cljr eve.view-kind-test` (Perf-C's box, it has dotnet) | `d9e7d25`, `a9aec23`, `8f64f52` pass (33, 52, 58); `b7416bf` and after HANG (300 s) | open item 10: one deftest a process, the two rows that store an element of a read into ANOTHER atom hang; `storing-a-read-shares-what-it-reads` passes (34 s) |
+| ClojureCLR | `bb test:cljr` view-kind, construction-law, flat.sister, record (Perf-C's box, it has dotnet; `timeout 300`) | `efb49fc`: 10/72/0/0, 9/73/0/0, 4/29/1/0, 9/77/0/0 | `d9e7d25`: 6/33/0/0, 9/73/0/0, 4/29/1/0, 9/77/0/0 — the one failure `sister-fingerprint-mismatch` on both (and `main`). From `b7416bf` to `c97d6d9` view-kind HUNG: open item 10, fixed |
 
 **Downstream, `eve.db.ds`** (`c11fdbc`, its suite `clojure -M:ds-suite -m contract.ds-suite` with eve overridden by
 `:local/root`), over `d9e7d25` and over `60d14aa`: 36 namespaces, 180 tests, 997 passes, 40 failures, 94 errors on
@@ -214,14 +214,13 @@ flat sister everywhere).
    let-go and jank, never checked `reduced`; Basilisp's flat map handles (`IPersistentMap`, so Python `Mapping`s)
    iterated their entries, where a `Mapping` iterates its keys (basilisp's own `PersistentMap` does), so the mixin's
    `items()` indexed the map with an entry (the plain packer's `to_ir`).
-10. **ClojureCLR hang — root cause found, fix `efb49fc` UNVERIFIED (no dotnet here).** Perf-C's staged probes on its
-    box: the two rows that store an element of a read into another atom hang; pack and store return, the READ BACK
-    hangs; a packer-made `{:a 1 :b [1 2]}` stored with `swap!` — no views — hangs the same way. Its chain walk: the
-    stored header reads tag 0, total 0, first segment 0, and segment 0 -> 18 -> 0 cycles. Producer: ClojureCLR's
-    `eve.encoding/typed-aset!` was a stub ("Never reached here") that wrote nothing, and `eve.flat.freeze`'s
-    `put-u8!`/`put-i32!` build every frozen chain's header and segment words through it — so on the CLR every flat
-    value stored in an atom was written as zeros and read back as a cycle. `main`'s. `efb49fc` gives the CLR the
-    JVM adapter's subtype table; Perf-C is verifying it.
+10. FIXED in `efb49fc` (VERIFIED by Perf-C on ClojureCLR) — **every flat value stored in an atom on the CLR was
+    written as zeros, and reading it back hung.** ClojureCLR's `eve.encoding/typed-aset!` was a stub ("Never reached
+    here") that wrote nothing; `eve.flat.freeze`'s `put-u8!`/`put-i32!` build every frozen chain's header and segment
+    words through it. The stored header read tag 0, total 0, first segment 0, and the chain read cycled 0 -> 18 -> 0.
+    `main`'s: the same zeros and hang on `6f52953` with a packer-made `{:a 1 :b [1 2]}` stored, no views. Found
+    because this branch's rows were the first CLR test to store a flat value and read it back (the hang Perf-C bisected
+    to `b7416bf`). After `efb49fc`: header tag 32, total 120, one segment ending at -1, `eve->clj` answers the value.
 11. **babashka: a stored flat value answers `nil` to `get` and keywords.** It reads back as `eve.flat.freeze`'s
     `FrozenValue`, which answers `eve.core`'s protocols, not `clojure.lang.ILookup` (sci admits that on a map-mode
     type only). MEASURED on `main` and `d9e7d25` with a packer-made `{:a 1 :b [1 2]}` stored: `(:a x)` nil,

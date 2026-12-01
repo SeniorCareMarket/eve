@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Fixed: a packed element of a read, stored into another atom, is that element.** `chunk/root-handle?` read a batch
   row as its chunk's root, so the store embedded the whole batch: an element of `(seq (get @a :maps))` swap!'d into
   another atom read back as the whole vector (on `main` too, every host).
+- **Fixed (ClojureCLR): a flat value stored in an atom is stored.** `eve.encoding/typed-aset!` was a stub on ClojureCLR,
+  so `eve.flat.freeze` wrote every frozen chain's header and segments as zeros and reading the value back hung (a
+  cycle in the chain read) — on `main` too, for any flat value stored in an atom. It is now the JVM adapter's subtype
+  table (verified on ClojureCLR: the stored value reads back).
+- **Fixed (babashka, Basilisp, Glojure, let-go, jank): a reduce over a flat collection honors `reduced`** (it ran to
+  the end and answered the `Reduced` box). **Fixed (Basilisp):** a flat map iterates its keys as a Python `Mapping`
+  does, so storing one into an atom no longer raises `KeyError`.
 - **Fixed (babashka): a nested collection read through a view is eve's type**, a child view, not a host collection
   holding another domain's raw values that a store into any other atom refused.
   [doc/view-kind-STATUS.md](doc/view-kind-STATUS.md) §"The goose pass" has the receipts and the open items found on
