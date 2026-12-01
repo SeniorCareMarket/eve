@@ -36,7 +36,9 @@ constructed inside a swap!": "Those rules applied before we just added these two
   the values given (`eve.deftype-proto.data/values-view`, which `eve.view` registers). Nothing is pinned and nothing
   is packed; `assoc`, `conj`, `dissoc`, `disj`, `pop`, `with-meta` and `empty` on it answer a view again; a store
   writes it as the plain collection it reads; the IO edge packs it. Where no view layer is loaded (Basilisp) the
-  constructor answers the values given, as a host collection. The sorted constructors' view reads the host's own
+  constructor answers the values given, as a host collection, and so it does on Glojure, whose reads out of an atom
+  answer its own vectors and sets rather than these view types (MEASURED 2026-12-01 on `main`; there `ViewVec`
+  answered `nth` with a field entry and neither `contains?` nor `conj`). The sorted constructors' view reads the host's own
   sorted map or set, and is on for hosts that read `:clj` or `:cljs` (the JVM, babashka, jolt; ClojureScript, nbb):
   every other host's sorted constructors are as on `main`, so no host this box cannot run meets a new core name.
 - `eve.list/eve-list` and `empty-list` with no domain bound answer the values given as a host list: a list has no
@@ -185,6 +187,26 @@ What ClojureScript still fails, the same on `main`, none of it about kinds — f
 - `eve.numeric-test/print-and-read-clojure-tokens`: 9223372036854775807 prints as 9223372036854776000.
 
 `README.md` lists the ClojureScript `all` suite as green at 482 tests; it is not, on `main` or here.
+
+`eve.construction-law-test` and the view tests on the other hosts, 2026-12-01 4:40-5:05 PM ET (the tree of this
+note's second push; the last store change — a nested collection view is written as the persistent kind, never
+embedded flat — was rerun on the JVM, ClojureCLR and Basilisp only):
+
+| host | `eve.construction-law-test` | `eve.view-kind-test` | `eve.flat.sister-test` |
+| --- | --- | --- | --- |
+| babashka | 73 passes, 0 failures | 33, 0 | 45, 0 |
+| jolt | 73, 0 | 33, 0 | 45, 0 |
+| nbb | 73, 0 | 33, 0 | 29, 1 (`sister-fingerprint-mismatch`, as on `main`) |
+| Glojure | 72, 1 failure + 1 error: the explicit-domain `(vec x)` row, which `main`'s test fails there too | 28, 0 | does not load (as on `main`) |
+| jank | 73, 0 | 29, 0 | does not load (as on `main`) |
+| ClojureCLR | 73, 0 (after the store change; before it, `eve->clj` of a stored nested view errored there) | 33, 0 | 29, 1 (as on `main`) |
+| Basilisp | 73, 0 | 20, 0 + 1 error (`outside-a-swap-a-read-answers-the-view`: "eve->clj: a persistent Eve value of no kind eve->clj knows", `VKWidget`) in a run that overlapped the last edits; 25, 0 on the first push's tree; rerun pending | |
+
+Two host facts the law's test states rather than hides, both MEASURED on `main` with plain data stored: on jank and
+Glojure a nested collection read inside a `swap!` is the host's own, not the persistent kind (`(persistent? (get
+cur :v))` is false there on `main` too), so the stored-kind row asks for "not the view it was" on those two. And on
+Glojure `(= [1 2 3] (vec (v/eve-vec [1 2 3])))` with a domain bound fails, the same assertion `main`'s version of the
+test fails there.
 
 The JVM's own whole-suite command (`clojure -M:jvm-test`) is not usable on this box: it runs out of heap at namespace
 61 of 125 on both trees, so its failure count says nothing about what never ran. Each host's default task without

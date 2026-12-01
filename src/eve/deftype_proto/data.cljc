@@ -615,6 +615,23 @@
   [f]
   (reset! values-view-hook f))
 
+(defonce ^:private values-view-pred
+  ;; eve.view registers it with values-view: is x a view over the values given
+  (atom (fn [_] false)))
+
+(defn register-values-view-pred!
+  "The view layer's registration of (pred x): x is a collection's view over
+   the values given (what values-view answers)."
+  [pred]
+  (reset! values-view-pred pred))
+
+(defn values-view?
+  "x is a built-in collection's view over the values given. A store writes
+   one as the persistent kind of those values; it is never embedded as flat
+   bytes (it carries none of its own)."
+  [x]
+  (@values-view-pred x))
+
 (defn values-view
   "What a built-in collection's constructor answers with no domain bound
    (John, 2026-12-01: outside a transaction a constructor answers the view,

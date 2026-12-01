@@ -23,13 +23,26 @@
             [eve.set :as s]
             [eve.list :as l]
             ;; the view layer, where the host has one (basilisp does not load it)
-            #?@(:lpy [] :default [[eve.view :as view]])))
+            #?@(:lpy [] :default [[eve.view :as view] [eve.flat.freeze :as freeze]])))
 
 (defn- view?
-  "x is a view, on a host that loads the view layer; true where none does
-   (there a constructor outside a context answers the values given, plain)."
+  "x is a view where the host's reads answer eve's collection views. Where they
+   do not — Basilisp loads no view layer; glj read host collections out of an
+   atom — a constructor outside a context answers the values given as the host
+   collection, as a read does there, and the rows below test that value."
   [x]
-  #?(:lpy true :default (view/view? x)))
+  #?(:lpy true :glj true :default (view/view? x)))
+
+(defn- stored?
+  "x, a collection read inside a swap! out of the stored value, is the stored kind: the persistent kind; on jank and
+   Glojure, whose reads inside a swap! answer a nested collection as the host's own (MEASURED 2026-12-01 on main with
+   plain data stored: (persistent? (get cur :v)) false on both), the host's collection — never the view it was."
+  [x]
+  #?(:jank (and (coll? x) (not (a/persistent? x)) (not (view/view? x)))
+     :glj (and (coll? x) (not (a/persistent? x)) (not (view/view? x)))
+     ;; persistent, and not a flat chunk embedded by reference (which persistent? also answers true for)
+     :lpy (a/persistent? x)
+     :default (and (a/persistent? x) (not (freeze/frozen? x)))))
 
 (deftest construction-outside-a-context-answers-the-view
   (doseq [[label thunk plain] [["eve-vec"        #(v/eve-vec [1 2 3])       [1 2 3]]
@@ -88,7 +101,7 @@
         made-outside (m/hash-map :a 1 :v (v/eve-vec [1 2 3]) :s (s/hash-set 1 2))]
     (is (not (a/persistent? made-outside)))
     (swap! ea (fn [_] made-outside))
-    (swap! ea (fn [cur] (reset! seen [(a/persistent? cur) (a/persistent? (get cur :v))]) cur))
+    (swap! ea (fn [cur] (reset! seen [(a/persistent? cur) (stored? (get cur :v))]) cur))
     (is (= [true true] @seen) "inside a swap the stored value is the persistent kind, nested values too")
     (is (= {:a 1 :v [1 2 3] :s #{1 2}} (a/eve->clj @ea)))))
 

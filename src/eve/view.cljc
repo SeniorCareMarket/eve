@@ -144,7 +144,8 @@
 
 (defprotocol IView
   (-raw [v] "the persistent value this view reads")
-  (-flat [v] "this view's subtree as flat data (packed once)"))
+  (-flat [v] "this view's subtree as flat data (packed once)")
+  (-values? [v] "this view reads the values given (a constructor's, no domain bound), not a pinned version"))
 
 (defn- consume [raw fl cell]
   (or @fl (vreset! fl (in cell (fn [] (freeze/deliver-flat raw))))))
@@ -225,7 +226,8 @@
   (-source-bytes [_] (chunk/bytes-of (consume raw fl cell)))
   IView
   (-raw [_] raw)
-  (-flat [_] (consume raw fl cell)))
+  (-flat [_] (consume raw fl cell))
+  (-values? [_] false))
 
 (defn- sister-desc
   "x's sister descriptor when it has a flat sister to view it through (an
@@ -256,6 +258,7 @@
   IView
   (-raw [_] raw)
   (-flat [_] (consume raw fl cell))
+  (-values? [_] (values? cell))
   chunk/IFlatHandle
   (-rep [_] (in cell (fn [] (chunk/to-rep raw))))
   (-chunk-bytes [_] (chunk/bytes-of (edge-flat raw fl cell)))
@@ -323,6 +326,7 @@
   IView
   (-raw [_] raw)
   (-flat [_] (consume raw fl cell))
+  (-values? [_] (values? cell))
   chunk/IFlatHandle
   (-rep [_] (in cell (fn [] (chunk/to-rep raw))))
   (-chunk-bytes [_] (chunk/bytes-of (edge-flat raw fl cell)))
@@ -384,6 +388,7 @@
   IView
   (-raw [_] raw)
   (-flat [_] (consume raw fl cell))
+  (-values? [_] (values? cell))
   chunk/IFlatHandle
   (-rep [_] (in cell (fn [] (chunk/to-rep raw))))
   (-chunk-bytes [_] (chunk/bytes-of (edge-flat raw fl cell)))
@@ -454,7 +459,15 @@
     :set (ViewSet. coll values-cell (volatile! coll))
     coll))
 
-(d/register-values-view! values-view)
+;; On a host whose reads out of an atom answer host collections, not these view
+;; types, a constructor answers the values given as the host collection too, so
+;; the two agree (MEASURED 2026-12-01 on Glojure: a vector and a set read out of
+;; an atom are its own Vector and Set; ViewVec there answered nth with a field
+;; entry, and neither contains? nor conj).
+(d/register-values-view! #?(:glj (fn [_ coll] coll) :default values-view))
+
+;; what d/values-view? answers for a store: a view of these types, over the values given
+(d/register-values-view-pred! (fn [x] (and (view? x) (-values? x))))
 
 ;; ---------------------------------------------------------------------------
 ;; wrap: a value read under cell's pin, as what a read answers

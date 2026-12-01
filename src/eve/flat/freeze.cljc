@@ -1886,6 +1886,12 @@
 ;; the predicates answer false, the same splice deliver-flat's
 ;; FrozenValue arm already makes inline.
 (defn- frozen-value? [v] #?(:cljs false :default (instance? FrozenValue v)))
+
+(defn frozen?
+  "v is a frozen value: a flat chunk embedded by reference in an atom's
+   value, as a read inside the atom answers it (not the persistent kind)."
+  [v]
+  (frozen-value? v))
 (defn- concat-batch? [v] #?(:cljs false :default (instance? ConcatBatch v)))
 (defn- based-value? [v] #?(:cljs false :default (instance? BasedValue v)))
 
@@ -1960,10 +1966,15 @@
   ;; multi-chunk delivery fell through to the codec's vector
   ;; walk and re-embedded a chunk per element until the domain
   ;; OOMed (probe_embed, 2026-11-14).
+  ;; a collection's view over the values given (John, 2026-12-01) answers
+  ;; the handle protocol for the IO edge, but it holds values, not bytes:
+  ;; stored, it is written as the persistent kind of those values (the
+  ;; codec's collection arms), never embedded flat
   (when (and (or (chunk/flat-handle? v)
                  (concat-batch? v)
                  (based-value? v))
-             (not (frozen-value? v)))
+             (not (frozen-value? v))
+             (not (d/values-view? v)))
     (let [h (cond (based-value? v) (deliver-flat (plain-of v))
                   ;; a node nested in a larger value's chunk (a lookup into a
                   ;; delivered flat value): its own chunk, never the whole
