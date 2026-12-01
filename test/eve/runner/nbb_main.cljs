@@ -104,5 +104,8 @@
     "perf"  (run (fn [] (.then (require 'eve.perf-suite)
                                (fn [_] ((resolve 'eve.perf-suite/run!) {:budget-ms (some-> (first args) read-string)})
                                  (js/process.exit 0)))))
+    "perf-view"  (run (fn [] (.then (require 'eve.perf-view)
+                               (fn [_] ((resolve 'eve.perf-view/run!) {:budget-ms (some-> (first args) read-string)})
+                                 (js/process.exit 0)))))
     (do (println "usage: -m eve.runner.nbb-main test [ns ...] | bench [name n mode]")
         (js/process.exit 2))))

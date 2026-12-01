@@ -87,6 +87,7 @@
    [eve.columnar-bench :as columnar-bench]
    [eve.perf-audit :as perf-audit]
    [eve.perf-suite :as perf-suite]
+   [eve.perf-view :as perf-view]
    [eve.repro-test :as repro-test]
    [eve.slab-leak-test :as slab-leak-test]
    ;; the network atom's portable core (eve/doc/network-atoms/IMPL-PLAN.md §6; eve.http's Node adapter)
@@ -326,6 +327,12 @@
   (perf-suite/run! {})
   (exit! 0))
 
+;; the view's workloads (test/eve/perf_view.cljc), in the suite's form
+(defn- run-perf-view! []
+  (load-native-addon!)
+  (perf-view/run! {:budget-ms 500})
+  (exit! 0))
+
 (defn- run-repro! []
   (load-native-addon!)
   (repro-test/run-repro!))
@@ -444,6 +451,7 @@
    "columnar-one"   run-columnar-one!
    "perf-audit"     run-perf-audit!
    "perf"           run-perf-suite!
+   "perf-view"      run-perf-view!
    "perf-growable"  run-perf-suite!
    "repro"          run-repro!
    "slab-leak"      run-slab-leak!
@@ -470,7 +478,7 @@
    "deftype" "sorted-migration" "batch2" "batch3" "batch4" "validation"
    "typed-array" "mem" "mmap" "mmap-slab" "mmap-atom" "mmap-atom-e2e"
    "mmap-domain" "conformance" "fuzz" "fixtures" "char-key" "em5" "hamt-util" "lustre" "lustre-bench"
-   "dataset" "array-hosts" "tensor" "rrb-vector" "columnar-bench" "perf-audit" "perf" "perf-growable" "slab-leak" "net"
+   "dataset" "array-hosts" "tensor" "rrb-vector" "columnar-bench" "perf-audit" "perf" "perf-view" "perf-growable" "slab-leak" "net"
    "thread-host" "thread" "thread-meta" "thread-domain" "thread-fold" "thread-fold-group"])
 
 ;; Summary reporter

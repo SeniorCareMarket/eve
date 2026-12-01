@@ -64,6 +64,9 @@
     "perf" (do (require 'eve.perf-suite)
                ((resolve 'eve.perf-suite/run!) {:budget-ms (some-> (first args) read-string)})
                (proc/exit! 0))
+    "perf-view" (do (require 'eve.perf-view)
+               ((resolve 'eve.perf-view/run!) {:budget-ms (some-> (first args) read-string)})
+               (proc/exit! 0))
     ;; a program by its module name on the module path, the completion loaded first (jank has no load-file: load
     ;; takes a module name), then a form if one is given: examples/in_memory.cljc is `-- run in-memory` with
     ;; examples on the module path; `-- run disk-domain "(disk-domain/run! \"db\" 200)"` runs that example's fn

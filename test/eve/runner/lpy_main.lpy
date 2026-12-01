@@ -138,6 +138,10 @@
     (do (require 'eve.perf-suite)
         ((resolve 'eve.perf-suite/run!) {:budget-ms (some-> (first args) read-string)})
         (sys/exit 0))
+    "perf-view"
+    (do (require 'eve.perf-view)
+        ((resolve 'eve.perf-view/run!) {:budget-ms (some-> (first args) read-string)})
+        (sys/exit 0))
     (do (println "usage: -n eve.runner.lpy-main test [ns ...] | perf [budget-ms]")
         (sys/exit 2))))
 

@@ -26,5 +26,8 @@
     "perf" (do (require 'eve.perf-suite)
                ((resolve 'eve.perf-suite/run!) {:budget-ms (some-> (first args) read-string)})
                (Environment/Exit 0))
+    "perf-view" (do (require 'eve.perf-view)
+               ((resolve 'eve.perf-view/run!) {:budget-ms (some-> (first args) read-string)})
+               (Environment/Exit 0))
     (do (println "usage: -m eve.runner.cljr-main test [ns ...]")
         (Environment/Exit 2))))

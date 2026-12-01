@@ -62,5 +62,9 @@
     "perf"  (do (require 'eve.perf-suite)
                 ((resolve 'eve.perf-suite/run!) {:budget-ms (some-> (first args) read-string)})
                 (System/exit 0))
+    ;; the view's workloads (test/eve/perf_view.cljc), in the suite's form
+    "perf-view"  (do (require 'eve.perf-view)
+                ((resolve 'eve.perf-view/run!) {:budget-ms (some-> (first args) read-string)})
+                (System/exit 0))
     (do (println "usage: -m eve.runner.bb-main test [ns ...] | smoke [ns ...] | bench [name n mode]")
         (System/exit 2))))

@@ -47,5 +47,8 @@
     "perf" (do (require 'eve.perf-suite)
                ((resolve 'eve.perf-suite/run!) {:budget-ms (some-> (first args) read-string)})
                (os.Exit 0))
+    "perf-view" (do (require 'eve.perf-view)
+               ((resolve 'eve.perf-view/run!) {:budget-ms (some-> (first args) read-string)})
+               (os.Exit 0))
     (do (println "usage: -main test [ns ...]")
         (os.Exit 2))))
