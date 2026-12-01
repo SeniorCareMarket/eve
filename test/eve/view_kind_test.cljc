@@ -13,6 +13,8 @@
             [eve.flat.source :as src]
             [eve.host :refer [swap! reset!]]
             [eve.deftype-proto.data :as d]
+            [eve.atom :as ea]
+            [eve.tally :as tally]
             #?@(:lpy [] :default [[eve.view :as vw]])))
 
 (defprotocol IVK
@@ -206,6 +208,25 @@
              :default (when (and (src/view-kind? r) (= :gc (vw/read-end-mode)))
                         (let [block (fn [v] (d/-root-header-off (vw/-shared (src/-view-source v))))]
                           (is (= (block r) (block x)) "the stored root is the block the read pinned")))))))
+    (testing "a root read whose block is superseded and parked on the zero queue, then stored back by its pointer"
+      ;; the interleaving the tally must hold: read at epoch E (the read's pin), superseded (the slot drops it to 0:
+      ;; parked, queued, kept from the flush by that pin), then re-stored by pointer (a parked 0 taken back to 1)
+      (reset! a (widget))
+      (let [r @a]
+        (reset! a {:other 1})
+        #?(:lpy nil
+           :default (when (and (src/view-kind? r) (= :gc (vw/read-end-mode)))
+                      (let [sio (ea/atom-sio a)
+                            off (d/-root-header-off (vw/-shared (src/-view-source r)))]
+                        (is (= 0 (tally/count-of sio off)) "superseded: parked at 0, kept by the read's pin")
+                        (reset! a r)
+                        (is (= 1 (tally/count-of sio off)) "stored back by its pointer: taken back, the slot holds it"))))
+        (reset! a r)
+        (dotimes [i 20] (reset! a {:i i :junk (vec (range 50))}))
+        (reset! a r)
+        (let [x @a]
+          (is (= [1 "one" 10 "g1"] [(vk-n x) (vk-label x) (vk-n (vk-part x)) (vk-label (vk-part x))])
+              "what the store holds answers the read's fields"))))
     (testing "a collection read, stored as the root"
       (reset! a {:m (into {} (map (fn [k] [k (str "v" k)])) (range 40)) :v [1 2 3]})
       (let [m (get @a :m)]
@@ -215,3 +236,25 @@
           (dotimes [i 20] (reset! a {:i i :junk (vec (range 50))}))
           (is (= "v7" (get m 7)) "the first read stays readable after both versions are superseded")
           (is (= 40 (count (into {} m2))) "and so does the read of what the store shared"))))))
+
+(deftest the-elements-a-reduce-hands-out-store-into-another-atom
+  ;; under read-end B a reduce over a read hands out child views (above); each stored into ANOTHER atom (another
+  ;; domain) inside a swap! takes that atom's own path for a view of a foreign read — what it answers back is the
+  ;; element, field for field, and eve->clj of the result is the plain value (Perf-C, 2026-12-01: the store's embed
+  ;; keys on IFlatHandle, which these views carry)
+  (let [src-a (e/atom ::vk-red-src nil)
+        dst (e/atom ::vk-red-dst [])
+        stored [{:a 1 :b [1 2]} {:a 2 :b [3 4]}]
+        gs (mapv (fn [i] (->VKGadget i (str "g" i))) (range 3))]
+    (reset! src-a {:maps stored :gadgets gs})
+    (let [r @src-a]
+      (reduce (fn [_ m] (swap! dst conj m)) nil (get r :maps))
+      (reduce (fn [_ g] (swap! dst conj g)) nil (get r :gadgets)))
+    (let [out @dst]
+      (is (= 5 (count out)))
+      (is (= [1 2] (mapv :a (take 2 out))))
+      (is (= [[1 2] [3 4]] (mapv (comp vec :b) (take 2 out))))
+      (is (= [0 1 2] (mapv vk-n (drop 2 out))))
+      (is (= ["g0" "g1" "g2"] (mapv vk-label (drop 2 out))))
+      #?(:lpy nil
+         :default (is (= stored (vec (take 2 (d/eve->clj out)))) "eve->clj of what was stored is the plain value")))))
