@@ -51,6 +51,9 @@ for the wire and for dataframe-shaped payloads. `eve/deftype` generates the flat
 with the persistent kind, so your own types get one with no extra code. Flat values are not persistent — no
 structural sharing, no interior edits — they are the form a value takes when it leaves an atom domain, read
 in place on arrival, and placed back by a zip copy when it enters one. [doc/flat/FLAT.md](doc/flat/FLAT.md)
+Between an atom and an IO edge a value of your own type is its **view**, the third kind `eve/deftype` generates:
+it owns no Eve memory, reads its fields in place, becomes persistent when it is stored and flat when it is
+packed ([doc/data-structures.md](doc/data-structures.md)).
 
 ## Quick start
 

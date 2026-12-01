@@ -23,7 +23,7 @@ collection in the atom's domain; every thread of the process, and on disk every 
 Most user code needs only `eve.alpha`. Atoms and domains in depth — disk domains, member atoms, meta-atoms, `$` — are
 `doc/atom-domains.md`.
 
-## Two forms of every value: persistent and flat
+## Two forms of every value: persistent and flat (and a deftype's view between them)
 
 Every Eve type exists in two mirror forms. The **persistent** form lives inside an atom domain: a tree of slab
 blocks, structurally shared, updated by path-copying — the form for data at rest in an atom, and the form that
@@ -33,11 +33,42 @@ definition: write the type once and its flat sister is generated alongside it, s
 over the flat bytes, with a generated `freeze`/`thaw` pair converting between the forms. Eve's built-in
 collections and types have flat forms the same way.
 
-The two forms convert where values cross boundaries. Constructing an Eve type outside a transaction produces
-the flat form automatically; swapping a value that contains flat parts into an atom embeds those parts by
-reference at their positions; reading out of an atom delivers a value's flat parts whole. Inside an atom, a
-subtree can be frozen into its flat form in place, and editing it upgrades just that subtree back toward
-persistent — the edit lives in a persistent overlay over the flat base, at the cost of the edit, not the value.
+The two forms convert where values cross boundaries: swapping a value that contains flat parts into an atom
+embeds those parts by reference at their positions; reading out of an atom delivers a value's flat parts whole.
+Inside an atom, a subtree can be frozen into its flat form in place, and editing it upgrades just that subtree
+back toward persistent — the edit lives in a persistent overlay over the flat base, at the cost of the edit, not
+the value.
+
+### The view: what an `eve-deftype` value is between an atom and an IO edge
+
+`eve-deftype` generates a third kind from the same definition, the type's **view** (`Type__View`). A view owns
+no Eve memory and is never stored: it answers the type's protocols and reads its fields through a field source —
+the values it was constructed from, or a block of the version a read pinned. Which kind a value is depends only
+on where it is, decided by the check the constructor already makes:
+
+| where                                         | kind       | what happens                                                                 |
+| --------------------------------------------- | ---------- | ---------------------------------------------------------------------------- |
+| inside a `swap!` (a domain bound)             | persistent | the constructor allocates in the swap's domain, as before                    |
+| outside a `swap!`: a constructor              | view       | the view over the values given; nothing is packed, no Eve memory is claimed  |
+| outside a `swap!`: a read out of an atom      | view       | the view over the pinned block; a field is read in place and kept once read  |
+| storing into an atom (`swap!` / `reset!`)     | persistent | a view — as the root or nested in the new value — is built in that domain    |
+| the IO and disk edge (the packer, the reader) | flat       | a view packs as its type's flat form; what is read back is the flat kind     |
+
+A view and the flat kind of the same value are equal, both ways, and field for field the value that was stored.
+Before this, a constructor outside a transaction packed the flat sister on the spot (and before that it threw);
+the flat kind is now the edge's alone.
+
+A host takes part by giving its `eve.types` a `view-type`. Hosts with one: the JVM, babashka, ClojureScript,
+nbb, jolt, Glojure, jank, ClojureCLR and Basilisp (on Basilisp a constructor and a store take the view; a read
+still answers the flat kind — see `eve.atom`'s `view-read-fn`). A host without one keeps the flat sister
+everywhere, exactly as before. `test/eve/view_kind_test.cljc` is the portable test of the table above;
+`test/eve/perf_view.cljc` (each runner's `perf-view` command) times what it changes.
+
+Code that needs a delivered value's fields without caring which value-only kind it holds asks
+`eve.flat.source/field-source` (the view's or the sister's field source) and `eve.flat.source/type-key-of`; a
+consuming read of a collection still packs its subtree once, so a deftype reached through a `seq` or inside a list
+is the flat sister, equal to the view of the same value. [view-kind-STATUS.md](view-kind-STATUS.md) lists what is
+open.
 
 Flat is the ideal form for everything a value has to travel through: **storage** (one linear buffer instead of
 a scattered block tree), **wire transfer** (self-describing bytes, identical on every host, with a content

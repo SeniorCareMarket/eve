@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Added: the view — an `eve-deftype`'s third kind, what a value is between an atom and an IO edge.** One
+  expansion now generates the persistent kind, the flat sister and `Type__View`. A constructor outside a `swap!`
+  answers the view over the values it was given (before: it packed the flat sister on the spot); a read out of an
+  atom answers the view over the pinned block, one field read in place and kept once read; storing a view — as the
+  root or nested — builds the persistent kind in the swap's domain; the packer writes a view as its type's flat
+  form. A view and the flat kind of the same value are equal, both ways. Hosts with a `view-type` in their
+  `eve.types`: jvm, bb, js (ClojureScript), nbb, jolt (the jvm adapter), glojure, jank, clr and basilisp (constructor
+  and store; its read still answers the flat kind — one of three full runs of the view's workloads hung at a
+  reference-field read with the read enabled). Hosts without one (beam, dart, letgo, squint, vs) are unchanged: the
+  flat sister everywhere. **Changed:** code that tested `(instance? Type__Flat x)` on a value constructed outside a
+  transaction, or read out of an atom, now meets `Type__View` on those hosts (`Type?`, the generated predicate,
+  answers true for all three kinds on the JVM); `eve.flat.source/field-source` and `type-key-of` read either
+  value-only kind where code called `-sister-source` / `-sister-type-key`. `thaw` answers the same field map for a
+  view as for the flat kind. `test/eve/view_kind_test.cljc`, `test/eve/perf_view.cljc`,
+  [doc/data-structures.md](doc/data-structures.md), [doc/view-kind-STATUS.md](doc/view-kind-STATUS.md).
+
 - **Added (clojerl): EveBigInt, so 123N stays distinct from 123.** Clojerl integers are already unbounded, but the
   typetag and print must stay distinct (`pr-number` / `host-pr-number` spell `123N` or `#eve/N "123"`), as basilisp's
   wrapper does; `(= 5 5N)` holds through equiv. `as-double` unwraps before `float`, else `mod'` `:badarg`. Other hosts'
