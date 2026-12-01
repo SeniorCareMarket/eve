@@ -2711,6 +2711,7 @@
 ;; --- handle plumbing ----------------------------------------------------
 
 (defprotocol IHandlePos (-hctx [h]) (-hoff [h]))
+(defprotocol IRowHandle (-row-index [h]))
 (defn handle-ctx [h] (-hctx h))
 (defn handle-off [h] (-hoff h))
 (defn root-handle?
@@ -2718,6 +2719,13 @@
    nested inside a larger value's chunk."
   [h]
   (cond
+    ;; a batch row (FlatRow, every host's) is one row of the batch at its
+    ;; offset, never the root: its position is the BATCH's, which is the root
+    ;; when the batch is (a packed vector of maps). Read as the root, the store's
+    ;; embed wrote the whole batch where the row was stored (MEASURED 2026-12-01
+    ;; on main 6f52953, JVM: an element of (seq (get @a :maps)) swap!'d into
+    ;; another atom read back as the whole vector of maps).
+    (satisfies? IRowHandle h) false
     (satisfies? IHandlePos h) (== (-hoff h) (.-root ^Ctx (-hctx h)))
     ;; a sister reads through its field source: a record node is the root
     ;; only at its chunk's root; a batch row never is
@@ -2733,7 +2741,6 @@
 
 (defprotocol IRecordInfo (-tkey [h]) (-fp [h]))
 
-(defprotocol IRowHandle (-row-index [h]))
 
 (defprotocol IGenericRecord)
 

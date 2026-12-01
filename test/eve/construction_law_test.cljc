@@ -34,11 +34,14 @@
   #?(:lpy true :glj true :default (view/view? x)))
 
 (defn- stored?
-  "x, a collection read inside a swap! out of the stored value, is the stored kind: the persistent kind; on jank and
-   Glojure, whose reads inside a swap! answer a nested collection as the host's own (MEASURED 2026-12-01 on main with
-   plain data stored: (persistent? (get cur :v)) false on both), the host's collection — never the view it was."
+  "x, a collection read inside a swap! out of the stored value, is the stored kind: the persistent kind; on jank,
+   Glojure and babashka, whose reads inside a swap! answer a nested collection as the host's own (MEASURED 2026-12-01
+   on main with plain data stored: (persistent? (get cur :v)) false on all three — babashka's is a
+   clojure.lang.PersistentVector, its reader-of answering the host's collection), the host's collection — never the
+   view it was."
   [x]
-  #?(:jank (and (coll? x) (not (a/persistent? x)) (not (view/view? x)))
+  #?(:bb (and (coll? x) (not (a/persistent? x)) (not (view/view? x)))
+     :jank (and (coll? x) (not (a/persistent? x)) (not (view/view? x)))
      :glj (and (coll? x) (not (a/persistent? x)) (not (view/view? x)))
      ;; persistent, and not a flat chunk embedded by reference (which persistent? also answers true for)
      :lpy (a/persistent? x)

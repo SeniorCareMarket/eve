@@ -258,3 +258,23 @@
       (is (= ["g0" "g1" "g2"] (mapv vk-label (drop 2 out))))
       #?(:lpy nil
          :default (is (= stored (vec (take 2 (d/eve->clj out)))) "eve->clj of what was stored is the plain value")))))
+
+(deftest a-packed-element-of-a-read-stores-as-itself
+  ;; a consuming read (seq, and so first, doseq, map) of a collection view packs its subtree once and hands out its
+  ;; elements as flat handles — a vector of maps packs as a batch, each element one ROW of it. Stored into another atom,
+  ;; such an element is embedded as its own flat value. It was embedded as the whole batch (chunk/root-handle? read a
+  ;; row of a root batch as the root): the store answered the whole vector where one map was stored (MEASURED
+  ;; 2026-12-01 on main 6f52953, JVM).
+  (let [src-a (e/atom ::vk-row-src nil)
+        dst (e/atom ::vk-row-dst [])
+        stored [{:a 1 :b [1 2]} {:a 2 :b [3 4]}]]
+    (reset! src-a {:maps stored})
+    (let [r @src-a]
+      (swap! dst conj (first (seq (get r :maps))))
+      (doseq [m (get r :maps)] (swap! dst conj m)))
+    (let [out @dst]
+      (is (= 3 (count out)))
+      (is (= [1 1 2] (mapv :a out)) "each stored element is that element")
+      (is (= [[1 2] [1 2] [3 4]] (mapv (comp vec :b) out)))
+      #?(:lpy nil
+         :default (is (= [(first stored) (first stored) (second stored)] (vec (d/eve->clj out))))))))

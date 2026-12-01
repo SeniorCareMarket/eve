@@ -122,6 +122,28 @@
   (throw (ex-info "eve view: used after its read ended (its $ exited, or — read-end :commit — its domain committed since)"
                   {:type :eve/read-ended})))
 
+;; babashka: a read under a view decodes a nested collection with
+;; record-context/*slab-values* bound, so its reader-of (adapters/types/bb)
+;; answers eve's type — which wrap answers as a child view — not the host's own
+;; collection. Unbound, a nested vector read through a view was a host
+;; PersistentVector holding the source domain's raw eve maps: not views, not
+;; flat, and refused by a store into any other atom (MEASURED 2026-12-01 on main
+;; 6f52953 and d9e7d25: "An Eve value allocated in a different slab domain cannot
+;; be put in this one"). Every other host's reads answer eve's type unbound
+;; (Glojure's answer its own collections by design and are left so).
+(defn- slab-read [f]
+  #?(:bb (binding [record-context/*slab-values* true] (f))
+     :default (f)))
+
+;; a reducing fn handed elements from inside a read runs with the caller's
+;; *slab-values*, not the read's: on babashka a swap! inside it reads as any
+;; other swap! does
+(defn- caller-rf [f]
+  #?(:bb (let [outer record-context/*slab-values*]
+           (fn ([acc x] (binding [record-context/*slab-values* outer] (f acc x)))
+             ([acc k v] (binding [record-context/*slab-values* outer] (f acc k v)))))
+     :default f))
+
 (defn- in
   "(f), which reads the persistent value under cell, while the read is open:
    refused once it ended. read-end :commit (C): the read holds no pin of its
@@ -134,10 +156,10 @@
       (try
         (when (or (not @(.-open? cell)) (not= now (:epoch acc)))
           (ended! cell))
-        (f)
+        (slab-read f)
         (finally ((:exit acc)))))
     (do (when-not @(.-open? cell) (ended! cell))
-        (f))))
+        (slab-read f))))
 
 ;; ---------------------------------------------------------------------------
 ;; consuming: the subtree packed once, flat (under the read's pin)
@@ -208,7 +230,7 @@
   [raw fl cell f init]
   (cond
     (values? cell) (reduce f init raw)
-    (own-pin? cell) (in cell (fn [] (reduce (fn [acc x] (f acc (wrap x cell))) init raw)))
+    (own-pin? cell) (let [f (caller-rf f)] (in cell (fn [] (reduce (fn [acc x] (f acc (wrap x cell))) init raw))))
     :else (reduce f init (consume raw fl cell))))
 
 (defn- reduce-map-view
@@ -219,11 +241,12 @@
   (cond
     (values? cell) (reduce f init raw)
     (own-pin? cell)
-    (in cell (fn []
+    (let [f (caller-rf f)]
+     (in cell (fn []
                (reduce (fn [acc e]
                          (let [k (key e) v (val e) k' (wrap k cell) v' (wrap v cell)]
                            (f acc (if (and (identical? k k') (identical? v v')) e (enc/map-entry k' v')))))
-                       init raw)))
+                       init raw))))
     :else (reduce f init (consume raw fl cell))))
 
 (defn- kvreduce-view
@@ -231,7 +254,7 @@
   [raw fl cell f init]
   (cond
     (values? cell) (reduce-kv f init raw)
-    (own-pin? cell) (in cell (fn [] (reduce-kv (fn [acc k v] (f acc (wrap k cell) (wrap v cell))) init raw)))
+    (own-pin? cell) (let [f (caller-rf f)] (in cell (fn [] (reduce-kv (fn [acc k v] (f acc (wrap k cell) (wrap v cell))) init raw))))
     :else (reduce-kv f init (consume raw fl cell))))
 
 ;; reduce with no init (Clojure's: no element (f); one element, itself; else f
@@ -265,13 +288,12 @@
 ;; it, and the binding was most of what a field read cost (MEASURED 2026-12-01,
 ;; JVM: 776 bytes and 453 ns of a first read's ~1,000 bytes).
 (defn- slab-field [desc raw kw]
-  #?(:bb (binding [record-context/*slab-values* true] (sister/field-value desc raw kw))
-     :glj (binding [record-context/*slab-values* true] (sister/field-value desc raw kw))
+  ;; babashka's binding is the read's own (slab-read, in `in`)
+  #?(:glj (binding [record-context/*slab-values* true] (sister/field-value desc raw kw))
      :default (sister/field-value desc raw kw)))
 
 (defn- slab-field-values [desc raw]
-  #?(:bb (binding [record-context/*slab-values* true] (sister/field-values desc raw))
-     :glj (binding [record-context/*slab-values* true] (sister/field-values desc raw))
+  #?(:glj (binding [record-context/*slab-values* true] (sister/field-values desc raw))
      :default (sister/field-values desc raw)))
 
 (deftype SlabSource [raw desc cell fl fc]
