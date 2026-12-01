@@ -3950,10 +3950,18 @@
   "reduce over a node seq by first/next walking: the host's own
    reduce may not dispatch over the seq types the node walks
    answer (glojure's coll-reduce has no ChunkedCons dispatch,
-   measured in the flat smoke's handle row)."
+   measured in the flat smoke's handle row). `reduced` stops the
+   walk and is unwrapped, as clojure.core/reduce does: it was not
+   checked, so a flat collection's reduce on bb, Basilisp, Glojure,
+   let-go and jank ran to the end and answered the Reduced box
+   (MEASURED 2026-12-01 on Basilisp, main's code: Reduced(value=4)
+   for (reduce (fn [_ x] (reduced x)) nil v) over [0 1 2 3 4])."
   ([f s] (if-let [s (seq s)] (pg-reduce f (first s) (next s)) (f)))
   ([f init s] (loop [s (seq s) acc init]
-                (if (nil? s) acc (recur (next s) (f acc (first s)))))))
+                (if (nil? s)
+                  acc
+                  (let [acc (f acc (first s))]
+                    (if (reduced? acc) (deref acc) (recur (next s) acc)))))))
 
 
 
@@ -4896,7 +4904,12 @@
                        (if (identical? ::absent v)
                          (throw (python/KeyError k))
                          v)))
-  (__iter__ [_] (python/iter (pg-entries-seq (entries-of-node ctx off))))
+  ;; a Python Mapping iterates its KEYS (basilisp's own PersistentMap does:
+  ;; iter(self._inner)); the Mapping mixin's items()/values() index self with
+  ;; what __iter__ yields. It yielded entries, so items() raised KeyError(entry)
+  ;; (the plain packer's to_ir: a nested flat map stored into an atom, MEASURED
+  ;; 2026-12-01 on Basilisp, main's code). seq still answers the entries.
+  (__iter__ [_] (python/iter (map first (entries-of-node ctx off))))
   (__eq__ [_ other] (entries-equiv (entries-of-node ctx off) other))
   (__hash__ [_] (entries-hasheq-of (entries-of-node ctx off)))
   (__str__ [_] (pr-str (-rep _))))
@@ -4952,7 +4965,12 @@
                        (if (identical? ::absent v)
                          (throw (python/KeyError k))
                          v)))
-  (__iter__ [_] (python/iter (pg-entries-seq (entries-of-node ctx off))))
+  ;; a Python Mapping iterates its KEYS (basilisp's own PersistentMap does:
+  ;; iter(self._inner)); the Mapping mixin's items()/values() index self with
+  ;; what __iter__ yields. It yielded entries, so items() raised KeyError(entry)
+  ;; (the plain packer's to_ir: a nested flat map stored into an atom, MEASURED
+  ;; 2026-12-01 on Basilisp, main's code). seq still answers the entries.
+  (__iter__ [_] (python/iter (map first (entries-of-node ctx off))))
   (__eq__ [_ other] (entries-equiv (entries-of-node ctx off) other))
   (__hash__ [_] (entries-hasheq-of (entries-of-node ctx off)))
   (__str__ [_] (pr-str (-rep _))))
@@ -5008,7 +5026,12 @@
                        (if (identical? ::absent v)
                          (throw (python/KeyError k))
                          v)))
-  (__iter__ [_] (python/iter (pg-entries-seq (entries-of-node ctx off))))
+  ;; a Python Mapping iterates its KEYS (basilisp's own PersistentMap does:
+  ;; iter(self._inner)); the Mapping mixin's items()/values() index self with
+  ;; what __iter__ yields. It yielded entries, so items() raised KeyError(entry)
+  ;; (the plain packer's to_ir: a nested flat map stored into an atom, MEASURED
+  ;; 2026-12-01 on Basilisp, main's code). seq still answers the entries.
+  (__iter__ [_] (python/iter (map first (entries-of-node ctx off))))
   (__eq__ [_ other] (entries-equiv (entries-of-node ctx off) other))
   (__hash__ [_] (entries-hasheq-of (entries-of-node ctx off)))
   (__str__ [_] (pr-str (-rep _))))
@@ -5061,7 +5084,7 @@
                        (if (identical? ::absent v)
                          (throw (python/KeyError k))
                          v)))
-  (__iter__ [_] (python/iter (pg-entries-seq (row-entries ctx off row))))
+  (__iter__ [_] (python/iter (map first (row-entries ctx off row))))
   (__eq__ [_ other] (entries-equiv (row-entries ctx off row) other))
   (__hash__ [_] (entries-hasheq-of (row-entries ctx off row)))
   (__str__ [_] (pr-str (-rep _))))
