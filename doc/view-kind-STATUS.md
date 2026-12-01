@@ -162,6 +162,11 @@ to take out, in the codec, on every host's reads inside a swap as well.
 | Glojure | view-kind, construction-law | 19 tests, 128 passes, 1 failure, 3 errors (`c97d6d9`) | the `(vec x)` row as on `main`; the two store rows: open item 8 |
 | ClojureCLR | `bb test:cljr eve.view-kind-test` (Perf-C's box, it has dotnet) | `d9e7d25`, `a9aec23`, `8f64f52` pass (33, 52, 58); `b7416bf` and after HANG (300 s) | open item 10: one deftest a process, the two rows that store an element of a read into ANOTHER atom hang; `storing-a-read-shares-what-it-reads` passes (34 s) |
 
+**Downstream, `eve.db.ds`** (`c11fdbc`, its suite `clojure -M:ds-suite -m contract.ds-suite` with eve overridden by
+`:local/root`), over `d9e7d25` and over `60d14aa`: 36 namespaces, 180 tests, 997 passes, 40 failures, 94 errors on
+both, IDENTICAL namespace for namespace (36 result lines diffed). (The handoff's run had 92 errors on both trees; this
+box answers 94 on both.)
+
 jank needed the `en_US.UTF-8` locale on this box (`localedef -i en_US -f UTF-8 en_US.UTF-8`); without it jank aborts
 at start. let-go is not run: it has no test task and no `flat-type`/`view-type` in its `eve.types` (unchanged, the
 flat sister everywhere).
@@ -209,11 +214,14 @@ flat sister everywhere).
    let-go and jank, never checked `reduced`; Basilisp's flat map handles (`IPersistentMap`, so Python `Mapping`s)
    iterated their entries, where a `Mapping` iterates its keys (basilisp's own `PersistentMap` does), so the mixin's
    `items()` indexed the map with an entry (the plain packer's `to_ir`).
-10. **ClojureCLR hang: storing an element of a read into ANOTHER atom** (the cross-domain store of something carrying
-    `IFlatHandle` — a packed row or a child view). Perf-C's runs, one deftest a process: the two rows that do it hang
-    (`timeout 150`, nothing printed); every other row passes, the parked take-back included. The reduce and store
-    code of `a9aec23`/`8f64f52` pass there; the rows are what first exercised the path on the CLR. A staged probe
-    (pack, then the store's chain write) is with Perf-C to name the call; this box has no dotnet.
+10. **ClojureCLR hang — root cause found, fix `efb49fc` UNVERIFIED (no dotnet here).** Perf-C's staged probes on its
+    box: the two rows that store an element of a read into another atom hang; pack and store return, the READ BACK
+    hangs; a packer-made `{:a 1 :b [1 2]}` stored with `swap!` — no views — hangs the same way. Its chain walk: the
+    stored header reads tag 0, total 0, first segment 0, and segment 0 -> 18 -> 0 cycles. Producer: ClojureCLR's
+    `eve.encoding/typed-aset!` was a stub ("Never reached here") that wrote nothing, and `eve.flat.freeze`'s
+    `put-u8!`/`put-i32!` build every frozen chain's header and segment words through it — so on the CLR every flat
+    value stored in an atom was written as zeros and read back as a cycle. `main`'s. `efb49fc` gives the CLR the
+    JVM adapter's subtype table; Perf-C is verifying it.
 11. **babashka: a stored flat value answers `nil` to `get` and keywords.** It reads back as `eve.flat.freeze`'s
     `FrozenValue`, which answers `eve.core`'s protocols, not `clojure.lang.ILookup` (sci admits that on a map-mode
     type only). MEASURED on `main` and `d9e7d25` with a packer-made `{:a 1 :b [1 2]}` stored: `(:a x)` nil,
