@@ -52,7 +52,11 @@ everywhere: beam (clojerl), dart, letgo, squint, vs.
   differs: a Datom built outside a swap is `Datom__View` where it was `Datom__Flat` (one read out of an index through
   a `seq` is `Datom__Flat` on both). By reading, not by a failing run: its `print-method` registrations and its
   API-surface test's class-name set name the `__Flat` classes only, and will want the `__View` twins when it moves to
-  this line. Its timing against this branch on a quiet box is still owed (one loaded run each: no conclusion).
+  this line. Its read workload timed on a quiet box, three fresh processes a tree, interleaved (median ms, lowest-
+  highest; `main` -> this branch): build 1,999 (1,661-2,002) -> 1,845 (1,771-1,900); create 85 (79-87) -> 87 (87-94);
+  tx-single-100 253 (239-280) -> 245 (207-263); pull-1000 168 (145-175) -> 163 (145-168); find-1000 187 (178-223) ->
+  172 (171-193); query-7 151 (136-154) -> 146 (143-161); seq 56 (55-64) -> 61 (51-63). Every row's two ranges
+  overlap: no difference is shown either way.
 
 ## Known open items
 
@@ -77,8 +81,10 @@ everywhere: beam (clojerl), dart, letgo, squint, vs.
    `eve.view`'s `SlabSource` (a fifth field).
 7. Cost on values that are NOT deftypes. The view's handler at the IO edge is a nominal converter, so it is asked
    about every value a pack converts; it and the store's root test are one `instanceof` on the JVM. They were a raw
-   `satisfies?` until this branch's last fix (a miss walks the class's supers), which the downstream read workload
-   showed; re-measure any host whose `satisfies?` is slow.
+   `satisfies?` until this branch's last fix (a miss walks the class's supers). Before that fix, one run each on a
+   loaded box had the downstream `pull-1000` at 218 ms on `main` and 622 ms here; after it, on a quiet box, 168 and
+   163 (above). The tree before the fix was never timed on a quiet box, so what the fix bought is not measured.
+   Re-measure any host whose `satisfies?` is slow.
 
 ## What was run
 
@@ -96,8 +102,11 @@ this box's.
 | nbb | `bb test:nbb` the same two | 33, 0 · 29 passes, 1 failure (`sister-fingerprint-mismatch`) | · 29 passes, the same 1 failure | nothing |
 | Glojure | `bb test:glj eve.view-kind-test` | 28 passes, 0 failures (its `=` does not reach an eve type: those rows are skipped there; the sister test loads on neither tree) | | nothing |
 | jank | `bb test:jank eve.view-kind-test` | 29 passes, 0 failures (as Glojure) | | nothing |
-| ClojureCLR | `bb test:cljr eve.view-kind-test` | 33 passes, 0 failures | | nothing |
+| ClojureCLR | `bb test:cljr eve.view-kind-test` · `eve.flat.sister-test` · `eve.record-test` | 33 passes, 0 failures · 29 passes, 1 failure (`sister-fingerprint-mismatch`) · 77, 0 | · 29 passes, the same 1 failure · (not run) | nothing |
 | Basilisp 0.5.1 | `bb test:lpy eve.view-kind-test` | 25 passes, 0 failures (its read door is off and `eve.flat.freeze` is not loaded there, so the read and thaw rows are not asked) | | nothing |
+| babashka, its runner's namespaces | the first 30 of 47 names (the `bb_main` list without crypto, net and aegis, plus the sister and view tests), five to a process | 132 tests, 3,003 passes, 1 failure, 26 errors | the same, group for group | nothing |
+| babashka, the next five | `eve.reference-tag-test` `eve.rrb-vector-test` `eve.sorted-coll-test` `eve.sorted-migration-test` `eve.tally-test` | 73 tests, 633 passes, 0 failures, 2 errors (`test-assoc`, `test-assoc!` of the rrb-vector test) | stopped inside the rrb-vector test, the same `test-assoc` error already printed | nothing seen; `main`'s side is incomplete |
+| Glojure, its runner's namespaces | the first 10 of 29 names (the `glj_main` list, cut the same way), five to a process | 45 tests, 558 passes, 0 failures | the same | nothing (the next five load on neither tree: `eve/rrb_vector.cljc`, "reserved defrecord field: __hash") |
 | downstream: `eve.db.ds` `c11fdbc`, JVM | its suite and its read workload over each eve tree | 36 namespaces, 180 tests, 997 passes, 40 failures, 92 errors; read workload correct | the same, namespace for namespace; correct | nothing |
 
 The JVM's own whole-suite command (`clojure -M:jvm-test`) is not usable on this box: it runs out of heap at namespace
@@ -107,6 +116,11 @@ name their namespaces.
 
 Not run here (no toolchain on this box): clojerl, ClojureDart, squint, let-go, scittle, cherry, the browser builds,
 ValueScript.
+
+Left for the fleet pass: each host's own runner namespaces beyond the view and sister tests were only started — the
+rest of babashka's (12 names) and Glojure's (14), and all of jolt's, nbb's, jank's, ClojureCLR's and Basilisp's. The
+two lanes that ran were stopped at the rows above (Glojure's fourth group of five was still running after 23
+minutes on this box).
 
 ## Measured (ns an operation, base -> view; `eve.perf-view/run!`, three processes a side unless said)
 
