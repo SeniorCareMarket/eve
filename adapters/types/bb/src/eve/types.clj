@@ -536,6 +536,15 @@
   (let [{:keys [build] :as hs} (hooks)]
     (sio/flat-type ctx (assoc hs :build (fn [type-name fields _new-name args]
                                           (build type-name fields (symbol (str "->" (name type-name))) args))))))
+(defn view-type
+  "An eve-deftype's generated VIEW on babashka (John, 2026-12-01: what a
+   value of the type is outside a swap!): the shared generator
+   (eve.deftype-proto.sio/view-type) with the steps the flat sister takes
+   here — an instance built by the deftype's own ->T factory."
+  [ctx]
+  (let [{:keys [build] :as hs} (hooks)]
+    (sio/view-type ctx (assoc hs :build (fn [type-name fields _new-name args]
+                                          (build type-name fields (symbol (str "->" (name type-name))) args))))))
 (defn extend-eve-type "eve-extend-type." [ctx] (sio/extend-eve-type ctx))
 
 (defn existing-def

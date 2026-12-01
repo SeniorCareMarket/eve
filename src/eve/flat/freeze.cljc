@@ -291,6 +291,13 @@
     (satisfies? source/ISister x)
     (into {} (map (fn [[k v]] [k (plain-of v)]))
           (source/-field-map (source/-sister-source x)))
+    ;; a view — what a deftype value is between an atom and an IO edge —
+    ;; materializes the same way: its field structure, field by field
+    ;; (thaw of a value constructed outside a swap!, or read out of an
+    ;; atom, answered the view itself until this arm)
+    (source/view-kind? x)
+    (into {} (map (fn [[k v]] [k (plain-of v)]))
+          (source/-field-map (source/-view-source x)))
     :else x))
 
 ;; The three frozen types are not built on the ClojureScript face:

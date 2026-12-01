@@ -492,7 +492,11 @@
                ([~@ctor-args]
                 (if eve.deftype-proto.data/*domain-sio*
                   (~ctor-name eve.deftype-proto.data/*domain-sio* ~@ctor-args)
-                  (eve.flat.sister/construct-flat
+                  ;; John, 2026-12-01: outside a transaction the constructor
+                  ;; answers the VIEW (nothing packed); the flat kind is the IO
+                  ;; edge's. construct-view keeps the flat path where no view
+                  ;; class is registered.
+                  (eve.flat.sister/construct-view
                    ~type-key
                    [~@(map (fn [f] (symbol (:name f))) slab-fields)])))
                ([~'sio__ ~@ctor-args]
@@ -600,7 +604,7 @@
    type's records and batch rows. Equality and hash by type key and
    fields (a flat copy is = its twin); printed #eve.flat/Type {...}."
   [{:keys [type-name inst-fields live-fields field-map parsed-protos type-key
-           provides? flat-name sister-name]}
+           provides? flat-name sister-name view]}
    & [{:keys [translate] :or {translate identity}}]]
   (let [parsed-protos (translate (js-translate-protos (v/cljs-own-calls parsed-protos)))
         ;; a synthesized toString of (pr-str this) recurses on a sister
@@ -631,15 +635,30 @@
          (when-not (provides? parsed-protos 'eve.deftype-proto.data/ISabpType 'd/ISabpType)
            ['eve.deftype-proto.data/ISabpType
             (list 'eve.deftype-proto.data/-sabp-type-key ['_] type-key)])
-         ;; what the packed machinery knows a sister by
-         ['eve.flat.source/ISister
-          (list 'eve.flat.source/-sister-source ['_] 'src__)
-          (list 'eve.flat.source/-sister-type-key ['_] type-key)]
-         ;; a sister is a flat handle: it stands on the chunk's bytes,
-         ;; and re-packs as its type's typed rep
-         ['eve.flat.chunk/IFlatHandle
-          (list 'eve.flat.chunk/-rep ['this] (list 'eve.flat.sister/instance->typed-rep 'this))
-          (list 'eve.flat.chunk/-chunk-bytes ['_] (list 'eve.flat.source/-source-bytes 'src__))]
+         (if view
+           ;; the VIEW kind (view-type; John, 2026-12-01): no flat handle, no
+           ;; chunk, never packed or stored by reference. -own builds the
+           ;; persistent kind from its fields in the domain bound at the call
+           ['eve.flat.source/IView
+            (list 'eve.flat.source/-view-source ['_] 'src__)
+            (list 'eve.flat.source/-view-type-key ['_] type-key)
+            (list 'eve.flat.source/-own ['_]
+                  (list* (:ctor-name view)
+                         (map (fn [a]
+                                (when (some #(= (name a) (name (:name %))) (:slab-fields view))
+                                  (list 'eve.flat.source/own-field
+                                        (list 'eve.flat.source/-field 'src__ (keyword (name a))))))
+                              (:ctor-args view))))]
+           (concat
+            ;; what the packed machinery knows a sister by
+            ['eve.flat.source/ISister
+             (list 'eve.flat.source/-sister-source ['_] 'src__)
+             (list 'eve.flat.source/-sister-type-key ['_] type-key)]
+            ;; a sister is a flat handle: it stands on the chunk's bytes,
+            ;; and re-packs as its type's typed rep
+            ['eve.flat.chunk/IFlatHandle
+             (list 'eve.flat.chunk/-rep ['this] (list 'eve.flat.sister/instance->typed-rep 'this))
+             (list 'eve.flat.chunk/-chunk-bytes ['_] (list 'eve.flat.source/-source-bytes 'src__))]))
          (when-not (provides? parsed-protos 'IHash)
            ['IHash
             (list '-hash ['_]
@@ -649,16 +668,19 @@
          (when-not (provides? parsed-protos 'IEquiv)
            ['IEquiv
             (list '-equiv ['_ 'other]
-                  (list 'and
-                        (list 'instance? flat-name 'other)
+                  ;; its own kind by the class; the type's other kind outside a
+                  ;; swap! (a view against a flat sister) by the type key
+                  (list 'if (list 'instance? flat-name 'other)
                         (list '= field-map-expr
                               (list 'eve.flat.source/-field-map
-                                    (list 'eve.flat.source/-sister-source 'other)))))])
+                                    (list (if view 'eve.flat.source/-view-source 'eve.flat.source/-sister-source) 'other)))
+                        (list 'let ['m__ (list 'eve.flat.source/twin-field-map type-key 'other)]
+                              (list 'if (list 'nil? 'm__) false (list '= field-map-expr 'm__)))))])
          (when-not (provides? parsed-protos 'IPrintWithWriter)
            ['IPrintWithWriter
             (list '-pr-writer ['_ 'writer '_opts]
                   (list '-write 'writer
-                        (list 'str "#eve.flat/" (name type-name) " " (list 'pr-str field-map-expr))))]))
+                        (list 'str (if view "#eve.view/" "#eve.flat/") (name type-name) " " (list 'pr-str field-map-expr))))]))
         ctor (symbol (str "->" (name flat-name)))]
     `(do
        ;; methods may build sisters: the factory, declared first
@@ -677,6 +699,20 @@
                              inst-fields)
                       ~'src__ nil))
        ~flat-name)))
+
+(defn view-type
+  "An eve-deftype's generated VIEW on ClojureScript — the third kind the
+   expansion generates (John, 2026-12-01): what the type's constructor
+   answers outside a swap!, and what a value of the type is between an atom
+   and an IO edge. The flat sister's generation over a field source, with
+   no flat handle: it owns no Eve memory, carries no chunk and is never
+   packed or stored by reference; storing one builds the persistent kind
+   (eve.flat.source/-own). Its factory, Type__view, is
+   (fn [field-source] -> view)."
+  [{:keys [view-name view-factory-name ctor-name ctor-args slab-fields] :as ctx} & [opts]]
+  (flat-type (assoc ctx :flat-name view-name :sister-name view-factory-name
+                    :view {:ctor-name ctor-name :ctor-args ctor-args :slab-fields slab-fields})
+             opts))
 
 (defn extend-eve-type
   "eve-extend-type on ClojureScript."

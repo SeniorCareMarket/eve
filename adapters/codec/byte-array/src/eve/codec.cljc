@@ -19,6 +19,7 @@
    [eve.deftype-proto.serialize :as ser]
    [eve.encoding :as enc]
    [eve.fast-proto :as fp]
+   [eve.flat.source :as vsource]
    #?(:jolt [jolt.scheme :as scheme])))
 
 (defn encode-sab-pointer
@@ -753,6 +754,12 @@
           (keyword? v) (symbol? v) (enc/host-char? v)
           (uuid? v) (enc/date? v) (enc/ratio? v) (enc/bigdec? v))
       (value->eve-bytes v)
+
+      ;; A view (eve.flat.source/IView; John, 2026-12-01): the in-flight
+      ;; kind is never stored. Storing one builds the type's persistent
+      ;; kind from its fields in this domain, and that is what is written.
+      (fp/fast-satisfies? vsource/IView v)
+      (value+sio->eve-bytes sio (binding [d/*domain-sio* sio] (vsource/-own v)))
 
       ;; A host value presenting an Eve value (babashka's map entry, a
       ;; clojure.lang.MapEntry there: eve.types/present-map-entry) is

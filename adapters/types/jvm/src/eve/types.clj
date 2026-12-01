@@ -85,6 +85,13 @@
   [ctx]
   (if (cljs? (:env ctx)) (js/flat-type ctx) (sio/flat-type ctx (hooks))))
 
+(defn view-type
+  "An eve-deftype's generated view (eve.deftype.macros/eve-deftype*; John,
+   2026-12-01): the JVM's from the shared eve.deftype-proto.sio/view-type.
+   A ClojureScript compile's is eve.types-js/view-type."
+  [ctx]
+  (if (cljs? (:env ctx)) (js/view-type ctx) (sio/view-type ctx (hooks))))
+
 (defn extend-eve-type
   "eve-extend-type."
   [ctx]

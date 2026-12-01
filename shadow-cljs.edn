@@ -43,6 +43,12 @@
    :output-to "target/flat-sister-test/main.js"
    :ns-regexp "eve.flat.sister-test$"}
 
+  ;; the three kinds of an eve-deftype by where a value is (test/eve/view_kind_test.cljc)
+  :view-kind-test
+  {:target :node-test
+   :output-to "target/view-kind-test/main.js"
+   :ns-regexp "eve.view-kind-test$"}
+
   ;; flat-all-hosts lane: the flat-abilities smoke on Node
   ;; (see test/eve/runner/flat_smoke_main.cljs)
   :flat-smoke-test

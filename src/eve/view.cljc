@@ -165,13 +165,30 @@
 ;; a deftype's view: its sister over a field source reading the pinned block
 ;; ---------------------------------------------------------------------------
 
-(deftype SlabSource [raw desc cell fl]
+(deftype SlabSource [raw desc cell fl fc]
   source/IFieldSource
   ;; *slab-values* so serialized fields stay eve collections and wrap can
   ;; answer a view / IFlatHandle (glojure's reader-of otherwise materializes
   ;; a host set, and (field p :extra) failed satisfies? IFlatHandle).
-  (-field [_ kw] (wrap (get (in cell (fn [] (binding [record-context/*slab-values* true]
-                                              (sister/field-values desc raw)))) kw) cell))
+  ;; ONE field, read in place (John, 2026-12-01): a field read no longer
+  ;; reads every field of the block into a map to pick one.
+  ;; and read ONCE a view: the version is pinned and immutable, so the field's
+  ;; value — a child view for a reference field — is kept in fc (MEASURED before,
+  ;; JVM: a reference field read built a new child view each time, 1,655-1,748 ns
+  ;; and about 3,100 bytes a read). A race fills the same value twice.
+  (-field [_ kw]
+    ;; contains?, not a sentinel compared by identical?: a keyword sentinel is
+    ;; not one object on ClojureScript (MEASURED 2026-12-01, Node: the read
+    ;; answered the sentinel itself)
+    (let [c @fc]
+      (if (contains? c kw)
+        (get c kw)
+        (let [x (wrap (in cell (fn [] (binding [record-context/*slab-values* true]
+                                        (sister/field-value desc raw kw)))) cell)]
+          ;; vreset! over the deref, as this file writes every volatile (a host
+          ;; whose volatiles are eve.host's refers volatile! alone here)
+          (vreset! fc (assoc @fc kw x))
+          x))))
   (-field-map [_]
     (into (array-map) (map (fn [[k x]] [k (wrap x cell)]))
           (in cell (fn [] (binding [record-context/*slab-values* true]
@@ -190,8 +207,12 @@
     (let [desc (sister/descriptor (d/-sabp-type-key x))]
       (when (:factory desc) desc))))
 
+;; the type's generated VIEW where the host realizes one (John, 2026-12-01:
+;; between an atom and an IO edge a value is its view); its flat sister on a
+;; host that does not
 (defn- deftype-view [raw desc cell]
-  ((:factory desc) (SlabSource. raw desc cell (volatile! nil))))
+  ((or (sister/view-factory (:type-key desc)) (:factory desc))
+   (SlabSource. raw desc cell (volatile! nil) (volatile! {}))))
 
 ;; ---------------------------------------------------------------------------
 ;; collection views
@@ -427,7 +448,7 @@
   [raw ctx]
   (let [[cell release-now] (cell-for ctx)
         v (wrap raw cell)]
-    (when-not (or (view? v) (satisfies? source/ISister v))
+    (when-not (or (view? v) (source/sister-kind? v) (source/view-kind? v))
       (release-now))
     v))
 

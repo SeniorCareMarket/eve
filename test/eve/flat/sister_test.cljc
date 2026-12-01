@@ -240,9 +240,13 @@
           w (widget-in (ea/atom-sio a))]
       (swap! a (fn [_] w))
       (st/transfer! b a)
-      ;; the value model: outside an atom a deftype is flat — B's deref
-      ;; delivers a Widget's flat sister, which answers Widget's protocols
-      (is (instance? Widget__Flat @b) "what arrived in B is not a Widget")
+      ;; the value model (John, 2026-12-01: "now, we don't want to use flat
+      ;; types outside of atoms ... Between io and atoms ... we always use
+      ;; the view type"): outside an atom a deftype is its VIEW — B's deref
+      ;; delivers Widget's view, which answers Widget's protocols. A host
+      ;; that realizes no view class yet still delivers the flat sister.
+      (is (instance? #?(:clj Widget__View :default Widget__Flat) @b)
+          "what arrived in B is not a Widget")
       (is (= (field-map w) (field-map @b)))
       (is (= (reach-count a) (reach-count b))
           "the copy in B is not self-contained: blocks it reads were left behind in A")))
@@ -253,7 +257,7 @@
       (swap! a (fn [_] {:w w}))
       (ea/set-foreign-policy! b :zip)
       (swap! b (fn [_] (ea/read-pinned a (fn [v] v))))
-      (is (instance? Widget__Flat (:w @b)))
+      (is (instance? #?(:clj Widget__View :default Widget__Flat) (:w @b)))
       (is (= (field-map w) (field-map (:w @b))))))
   (testing "leaving the domain as a flat: the sister registration is the conversion"
     (let [desc (sister/descriptor widget-key)]

@@ -148,6 +148,18 @@
                       :field-map field-map :parsed-protos parsed-protos
                       :type-key type-key :provides? provides?
                       :flat-name flat-name :sister-name sister-name})
+        ;; the VIEW (John, 2026-12-01): the third kind, what the
+        ;; constructor answers outside a swap! — its generation, where
+        ;; the host realizes one (its eve.types has view-type)
+        view-name (symbol (str (name type-name) "__View"))
+        view-factory-name (symbol (str (name type-name) "__view"))
+        view-forms (emission/view-forms
+                     {:env env :type-name type-name :inst-fields inst-fields
+                      :live-fields live-fields :slab-fields slab-fields
+                      :field-map field-map :parsed-protos parsed-protos
+                      :type-key type-key :provides? provides?
+                      :view-name view-name :view-factory-name view-factory-name
+                      :ctor-name ctor-name :ctor-args ctor-args})
         ;; the generated predicate: both forms answer to the type's
         ;; name. Library authors wrap it under their own predicate
         ;; name as they choose (eve.dataset/dataset? wraps Dataset?).
@@ -155,7 +167,7 @@
         ;; ClojureScript compile, whose macros run here too): each form one instance? test
         pred-form (emission/pred-form type-name type-key "eve-deftype"
                                       (when #?(:bb false :jank false :glj false :clj true :default false)
-                                        (cond-> [type-name] flat-forms (conj flat-name))))]
+                                        (cond-> [type-name] flat-forms (conj flat-name) view-forms (conj view-name))))]
 
     (apply list 'do
           (t/eve-type {:env env :type-name type-name :inst-fields inst-fields :live-fields live-fields
@@ -201,6 +213,10 @@
           (concat (when flat-forms [flat-forms])
                   [(emission/register-sister-form type-key sister-fields
                          (when flat-forms sister-name))]
+                  ;; the view's factory, where the host realized the class
+                  (when view-forms
+                    [view-forms
+                     (list 'eve.flat.sister/register-view! type-key view-factory-name)])
                   ;; the generated freeze/thaw methods
                   ;; (eve.flat.sister/IFreezeThaw): the pair is
                   ;; TOTAL on both kinds — -freeze on the

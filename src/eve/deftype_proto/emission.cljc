@@ -164,3 +164,12 @@
   [ctx]
   (when-let [st (resolve 'eve.types/flat-type)]
     (st ctx)))
+
+(defn view-forms
+  "The view class generation, where the host realizes one (its
+   eve.types has view-type): the shared generator called with the
+   macro's ctx. nil on a host that has none — there the constructor
+   outside a swap! answers the flat kind as before."
+  [ctx]
+  (when-let [st (resolve 'eve.types/view-type)]
+    (st ctx)))

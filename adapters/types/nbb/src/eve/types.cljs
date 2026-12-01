@@ -213,6 +213,11 @@
    the main type's (js/flat-type's optional twist): groups this seat
    cannot host (clojure.data/Diff & friends) are dropped here too."
   [ctx] (js/flat-type ctx twist))
+(defn view-type
+  "An eve-deftype's generated VIEW on this seat (John, 2026-12-01: what a
+   value of the type is outside a swap!): the JS realization's generator
+   with the seat's twist, as its flat sister's."
+  [ctx] (js/view-type ctx twist))
 (defn extend-eve-type "eve-extend-type." [ctx] (js/extend-eve-type ctx))
 (defn rename-fields "No field name is reserved." [_env fields body] [fields body])
 

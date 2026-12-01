@@ -31,6 +31,8 @@
    [eve.host :refer [aget alength long class volatile!
                      vswap! locking transient persistent! conj! bytes token]]
    [eve.encoding :as enc]
+   ;; the view kind's protocol (a leaf namespace): resolve-new-ptr owns a view at the store
+   [eve.flat.source]
    ;; Load order: host-deftype's expansion ends in a top-level
    ;; eve.type-readers/register! call, which needs the registry first
    ;; in the RUNTIME graph (a macro ns's require is macro-side only).
@@ -1427,8 +1429,9 @@
 (defn- view-read-fn
   "The registered view read, loading eve.view (which registers it) the first
    time a read needs it — a program that reads an atom need not have required
-   eve.view (or eve.alpha) first. ::none caches its absence (a host with no
-   flat layer yet: basilisp)."
+   eve.view (or eve.alpha) first. ::none caches its absence (a host where
+   eve.view does not load, or where the view on reads is not enabled yet:
+   basilisp)."
   []
   (let [h @view-read-hook]
     (cond
@@ -1436,6 +1439,11 @@
       (= ::none h) nil
       :else #?(:cljs nil
                :clje nil
+               ;; basilisp: a read answers the flat kind, as before. With eve.view loaded a read there IS the view
+               ;; (MEASURED 2026-12-01, basilisp 0.5.1: PerfWidget__View over eve.view.SlabSource; the three-kinds
+               ;; test passes; a reference-field read 197,509 -> 8,056 ns) — but one of three full runs of the view's
+               ;; workloads HUNG at the reference-field read until its 40-minute limit (five isolated runs of that
+               ;; workload did not). Not enabled until that hang is understood; the constructor's view is unaffected.
                :lpy (do (reset! view-read-hook ::none) nil)
                :default (do (try (requiring-resolve 'eve.view/wrap)
                                  (catch #?(:cljd dynamic :cljr Exception :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))
@@ -1639,6 +1647,11 @@
            (throw (ex-info "swap!: Eve value was allocated in a different slab domain; construct it with the atom's domain sio (eve.atom/atom-sio)"
                            {:value-type (str (type new-val))})))
          (d/-root-header-off new-val)))
+
+     ;; a view (John, 2026-12-01) is never stored: the type's persistent
+     ;; kind, built from its fields in this domain, is the root
+     (eve.flat.source/view-kind? new-val)
+     (resolve-new-ptr sio (binding [d/*domain-sio* sio] (eve.flat.source/-own new-val)) foreign-policy)
 
      :else
      (or (write-typed-root! sio new-val)

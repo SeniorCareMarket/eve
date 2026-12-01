@@ -270,18 +270,20 @@
 
        ;; Constructor — the same fields as on CLJS. Inside a swap!
        ;; (a domain bound) it allocates in that domain. With NO
-       ;; domain bound it takes the flat path: the type's generated
-       ;; flat sister is constructed from the slab-field values
-       ;; instead (John, Nov 14 2026 — instantiating an eve type
-       ;; outside a transaction produces its flat variant; the
-       ;; no-domain throw survives only for direct current-sio
-       ;; callers with no flat form). The arity with a leading sio
-       ;; allocates in that one.
+       ;; domain bound it answers the type's VIEW over the values
+       ;; it was given — nothing packed, no Eve memory claimed
+       ;; (John, 2026-12-01: the same check, and outside a
+       ;; transaction always the view; the flat kind is the IO
+       ;; edge's. Before: Nov 11 2026 it threw; Nov 14 2026 it
+       ;; built the flat sister). A host that realizes no view
+       ;; class keeps the flat path (construct-view's own
+       ;; fallback). The arity with a leading sio allocates in
+       ;; that one.
        (~'defn ~ctor-name
                ([~@ctor-args]
                 (if eve.deftype-proto.data/*domain-sio*
                   (~ctor-name eve.deftype-proto.data/*domain-sio* ~@ctor-args)
-                  (eve.flat.sister/construct-flat
+                  (eve.flat.sister/construct-view
                    ~type-key
                    [~@(map (fn [f] (symbol (:name f))) slab-fields)])))
                ([~'sio__ ~@ctor-args]
@@ -339,9 +341,11 @@
    bodies are expanded against it, their live fields read from the
    source. Its factory, Type__sister, is (fn [field-source] → sister):
    the packed reader calls it for the type's records and batch rows."
-  [{:keys [type-name inst-fields live-fields field-map parsed-protos type-key
+  ([ctx hooks] (flat-type ctx hooks nil))
+  ([{:keys [type-name inst-fields live-fields field-map parsed-protos type-key
            provides? flat-name sister-name]}
-   {:keys [normalize define build]}]
+   {:keys [normalize define build]}
+   view]
   (let [inst-syms (mapv #(v/instance-field-sym % {:unsynchronized-mutable true}) inst-fields)
         {:keys [impls]} (normalize parsed-protos)
 
@@ -396,18 +400,35 @@
            ['eve.deftype-proto.data/ISabpType
             (list 'eve.deftype-proto.data/-sabp-type-key ['_] type-key)])
 
-         ;; ISister — what the packed machinery knows a sister by
-         ['eve.flat.source/ISister
-          (list 'eve.flat.source/-sister-source ['_] 'src__)
-          (list 'eve.flat.source/-sister-type-key ['_] type-key)]
+         (if view
+           ;; IView — the view kind (view-type): no flat handle, no
+           ;; chunk, never packed or stored by reference. -own builds
+           ;; the persistent kind from its fields in the domain bound
+           ;; at the call: the constructor's own arguments, a slab
+           ;; field read from the source, a host-local one nil
+           ['eve.flat.source/IView
+            (list 'eve.flat.source/-view-source ['_] 'src__)
+            (list 'eve.flat.source/-view-type-key ['_] type-key)
+            (list 'eve.flat.source/-own ['_]
+                  (list* (:ctor-name view)
+                         (map (fn [a]
+                                (when (some #(= (name a) (name (:name %))) (:slab-fields view))
+                                  (list 'eve.flat.source/own-field
+                                        (list 'eve.flat.source/-field 'src__ (keyword (name a))))))
+                              (:ctor-args view))))]
+           (concat
+            ;; ISister — what the packed machinery knows a sister by
+            ['eve.flat.source/ISister
+             (list 'eve.flat.source/-sister-source ['_] 'src__)
+             (list 'eve.flat.source/-sister-type-key ['_] type-key)]
 
-         ;; IFlatHandle — a sister is a flat handle: it stands on
-         ;; the chunk's bytes, and re-packs as its type's typed rep
-         ['eve.flat.chunk/IFlatHandle
-          (list 'eve.flat.chunk/-rep ['this]
-                (list 'eve.flat.sister/instance->typed-rep 'this))
-          (list 'eve.flat.chunk/-chunk-bytes ['_]
-                (list 'eve.flat.source/-source-bytes 'src__))]
+            ;; IFlatHandle — a sister is a flat handle: it stands on
+            ;; the chunk's bytes, and re-packs as its type's typed rep
+            ['eve.flat.chunk/IFlatHandle
+             (list 'eve.flat.chunk/-rep ['this]
+                   (list 'eve.flat.sister/instance->typed-rep 'this))
+             (list 'eve.flat.chunk/-chunk-bytes ['_]
+                   (list 'eve.flat.source/-source-bytes 'src__))]))
 
          ;; IHashEq — by type key and fields (the flat side of fork
          ;; F2's (a): a flat copy is = its twin; the slab kind's
@@ -428,18 +449,22 @@
            (into ['java.lang.Object]
                  (concat
                   (when-not (contains? obj-have 'equals)
+                    ;; its own kind by the class; the type's OTHER kind outside a
+                    ;; swap! (a view against a flat sister, John 2026-12-01) by
+                    ;; the type key — the same value in two kinds is equal
                     [(list 'equals ['this 'other]
-                           (list 'and
-                                 (list 'instance? flat-name 'other)
+                           (list 'if (list 'instance? flat-name 'other)
                                  (list '= field-map-expr
                                        (list 'eve.flat.source/-field-map
-                                             (list 'eve.flat.source/-sister-source
-                                                   (with-meta 'other {:tag flat-name}))))))])
+                                             (list (if view 'eve.flat.source/-view-source 'eve.flat.source/-sister-source)
+                                                   (with-meta 'other {:tag flat-name}))))
+                                 (list 'let ['m__ (list 'eve.flat.source/twin-field-map type-key 'other)]
+                                       (list 'if (list 'nil? 'm__) false (list '= field-map-expr 'm__)))))])
                   (when-not (contains? obj-have 'hashCode)
                     [(list 'hashCode ['this] (list '.hasheq 'this))])
                   (when-not (contains? obj-have 'toString)
                     [(list 'toString ['this]
-                           (list 'str "#eve.flat/" (name type-name) " "
+                           (list 'str (if view "#eve.view/" "#eve.flat/") (name type-name) " "
                                  (list 'pr-str field-map-expr)))])))))
 
         all-syms (into (vec inst-syms)
@@ -472,7 +497,25 @@
                                          inst-fields)
                                     ['src__ nil])))
 
-       ~flat-name)))
+       ~flat-name))))
+
+(defn view-type
+  "An eve-deftype's generated VIEW — the third kind the same expansion
+   generates (John, 2026-12-01): what the type's constructor answers
+   outside a swap!, and what reads the type's fields from bytes that
+   already exist, between an IO edge and an atom.
+
+   A host deftype shaped as the flat sister is — the user's protocol
+   bodies expanded against a field source, [src__ sister-hash__] — that
+   is NO flat handle: it owns no Eve memory, carries no chunk and is
+   never packed or stored by reference. Storing one into an atom builds
+   the persistent kind from its fields in the swap's domain
+   (eve.flat.source/-own). Its factory, Type__view, is
+   (fn [field-source] → view)."
+  [{:keys [view-name view-factory-name ctor-name ctor-args slab-fields] :as ctx} hooks]
+  (flat-type (assoc ctx :flat-name view-name :sister-name view-factory-name)
+             hooks
+             {:ctor-name ctor-name :ctor-args ctor-args :slab-fields slab-fields}))
 
 ;;-----------------------------------------------------------------------------
 ;; deftype (a plain type) and eve-extend-type

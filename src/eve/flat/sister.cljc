@@ -258,6 +258,27 @@
              :generated-by (or generated-by :eve-deftype)}
       (seq cached-derivations) (assoc :cached-derivations cached-derivations)))))
 
+;; The views' factories (John, 2026-12-01): type key → the generated
+;; Type__view fn, on a host whose eve.types realizes the view class.
+(defonce ^:private view-factories (atom {}))
+
+(defn register-view!
+  "What eve-deftype's expansion calls for a type whose host realizes a
+   view class: the type key and the generated Type__view factory."
+  [type-key factory]
+  ;; the type's field keywords, in declaration order, prepared once here
+  ;; (the layout is registered just before this call): a construction
+  ;; outside a swap! then looks nothing else up
+  (swap! view-factories assoc type-key
+         {:factory factory
+          :kws (mapv :keyword (:fields (descriptor type-key)))})
+  nil)
+
+(defn view-factory
+  "The generated Type__view factory registered for type-key, or nil."
+  [type-key]
+  (:factory (get @view-factories type-key)))
+
 (defn deregister!
   "Remove a type's sister registration (the descriptor only; the packed
    reader's factory table is keyed by fingerprint and is left — a chunk
@@ -386,6 +407,15 @@
     :serialized (slab-runtime/slab-read-serialized sio off (:offset f))
     nil))
 
+(defn field-value
+  "ONE field of a slab-backed instance of a registered type, read in
+   place (the view's read, John 2026-12-01): field keyword kw's value —
+   a primitive's number, a reference field's instance, a serialized
+   field's stored value. nil for a keyword the type does not hold."
+  [desc inst kw]
+  (when-let [f (some (fn [f] (when (= kw (:keyword f)) f)) (:fields desc))]
+    (read-field (d/-eve-sio inst) (d/-root-header-off inst) f)))
+
 (defn field-values
   "The field values of a slab-backed instance of a registered type, as
    an array-map of field keyword → value in declaration order: a
@@ -480,6 +510,14 @@
            (typed-rep-of tkey (:fingerprint desc)
                          (source/-field-map (source/-sister-source v)))))
 
+       ;; a view (John, 2026-12-01): the in-flight kind reaching the
+       ;; IO edge packs as its type, its fields read through its source
+       (source/view-kind? v)
+       (let [tkey (source/-view-type-key v)]
+         (when-let [desc (descriptor tkey)]
+           (typed-rep-of tkey (:fingerprint desc)
+                         (source/-field-map (source/-view-source v)))))
+
        (and (satisfies? d/ISabpType v)
             (satisfies? d/IEveSio v)
             (satisfies? d/IEveRoot v))
@@ -571,13 +609,31 @@
              desc (descriptor tkey)]
          (typed-rep-of tkey (:fingerprint desc) (field-values desc v)))))
 
+(defn view->typed-rep
+     "A view (eve.flat.source/IView) as the chunk writer's typed rep:
+      the IO edge's handler for the in-flight kind (John, 2026-12-01 —
+      the flat kind answers at the boundary). The view's fields, read
+      through its source, are written as the type's flat form; a
+      nested view is claimed the same way where the writer meets it.
+      Nil otherwise."
+     [v]
+     ;; view-kind?, not a raw satisfies?: a nominal converter runs for every
+     ;; value a pack converts — each scalar field of everything packed — and a
+     ;; satisfies? miss walks the class's supers each time on the JVM
+     (when (source/view-kind? v)
+       (let [tkey (source/-view-type-key v)
+             desc (descriptor tkey)]
+         (typed-rep-of tkey (:fingerprint desc)
+                       (source/-field-map (source/-view-source v))))))
+
 #?(:clje nil :default
 (defonce ^:private converter-registered
      (delay (when-let [register! (chunk-var 'register-rep-converter!)]
               (register! instance->typed-rep)
               (when-let [register-nominal! (chunk-var 'register-nominal-rep-converter!)]
                 (register-nominal! record->typed-rep)
-                (register-nominal! own-type->typed-rep))
+                (register-nominal! own-type->typed-rep)
+                (register-nominal! view->typed-rep))
               true))))
 ;; clojerl: a top-level def's value compiles in as a literal, so there is no
 ;; delay to hold; the same registration runs once behind a flag instead
@@ -589,7 +645,8 @@
                (register! instance->typed-rep)
                (when-let [register-nominal! (chunk-var 'register-nominal-rep-converter!)]
                  (register-nominal! record->typed-rep)
-                 (register-nominal! own-type->typed-rep))))
+                 (register-nominal! own-type->typed-rep)
+                (register-nominal! view->typed-rep))))
            true))
 
 (defn construct-flat
@@ -627,3 +684,24 @@
                            {:eve.flat/error :no-flat-path :type-key type-key}))))
        (throw (ex-info "construct-flat: the type has no flat sister registered"
                        {:eve.flat/error :no-sister :type-key type-key}))))
+
+(defn construct-view
+  "Build type-key's VIEW from its slab-field values, in declaration
+   order — the construction path when no Eve domain is bound (John,
+   2026-12-01: outside a transaction a constructor always answers the
+   view; the flat kind is the IO edge's). Nothing is packed and no Eve
+   memory is claimed: the view reads the values it was given. On a
+   host that realizes no view class the flat path stands
+   (construct-flat)."
+  [type-key field-vals]
+  (if-let [e (get @view-factories type-key)]
+    (let [kws (:kws e)]
+      (if (= (count kws) (count field-vals))
+        ((:factory e) (source/values-source kws field-vals))
+        ;; the layout was registered after the view (or changed since): its
+        ;; keywords read now
+        (if-let [desc (descriptor type-key)]
+          ((:factory e) (source/values-source (mapv :keyword (:fields desc)) field-vals))
+          (throw (ex-info "construct-view: the type has no layout registered"
+                          {:eve.view/error :no-descriptor :type-key type-key})))))
+    (construct-flat type-key field-vals)))

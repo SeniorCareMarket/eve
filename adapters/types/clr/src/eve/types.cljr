@@ -241,6 +241,13 @@
    lane H5): from the shared eve.deftype-proto.sio/flat-type."
   [ctx]
   (sio/flat-type ctx (hooks)))
+
+(defn view-type
+  "An eve-deftype's generated VIEW (eve.deftype.macros/eve-deftype*; John,
+   2026-12-01): from the shared eve.deftype-proto.sio/view-type (eve.view-kind-test
+   on ClojureCLR 1.12, 2026-12-01: 5 tests, 26 assertions, 0 failures)."
+  [ctx]
+  (sio/view-type ctx (hooks)))
 (defn extend-eve-type "eve-extend-type." [ctx] (sio/extend-eve-type ctx))
 
 (defn existing-def

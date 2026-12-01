@@ -10,6 +10,7 @@
   (:require [eve.hamt-util :as hu]
             [eve.numeric :as num]
             [eve.deftype-proto.data :as d]
+            [eve.flat.source :as vsource]
             [eve.deftype-proto.serialize :as ser
              :refer [FAST_TAG_CHAR FAST_TAG_DATE FAST_TAG_EVE_ARRAY FAST_TAG_FALSE
                      FAST_TAG_FLAT_MAP FAST_TAG_FLAT_SET FAST_TAG_FLAT_VEC FAST_TAG_FLOAT64
@@ -626,6 +627,18 @@
     (throw (js/Error. (str "eve: symbol segment longer than 255 bytes has no encoding: " elem))))
   n)
 
+(defn- own-view
+  "A view on its way into a domain (John, 2026-12-01: a view is never
+   stored): the type's persistent kind, built from its fields in the domain
+   being written."
+  [elem]
+  (let [p (if d/*domain-sio*
+            (vsource/-own elem)
+            (binding [d/*domain-sio* encoding-sio] (vsource/-own elem)))]
+    (if (satisfies? vsource/IView p)
+      (throw (js/Error. "eve.codec: a view cannot be stored outside an Eve domain"))
+      p)))
+
 (defn- serialize-value-a
   "Serialize an element as a VALUE using scratch buffer A: scalars inline,
    collections as slab pointers (an eve type's own pointer, a CLJS map through
@@ -639,6 +652,13 @@
         (serialize-char elem)
         ;; Variable-size types
         (cond
+          ;; A view (eve.flat.source/IView; John, 2026-12-01) is never stored:
+          ;; storing one builds the type's persistent kind from its fields in
+          ;; the domain being written, and that is what is encoded (as
+          ;; eve.codec's byte-array twin does, value+sio->eve-bytes).
+          (satisfies? vsource/IView elem)
+          (serialize-value-a (own-view elem))
+
           ;; SAB types — already in shared memory, encode as pointer
           (satisfies? d/ISabStorable elem)
           (d/-sab-encode elem nil)
@@ -770,6 +790,10 @@
         (serialize-char elem)
         ;; Variable-size types - same as serialize-key but uses scratch B
         (cond
+          ;; a view is never stored: its persistent kind (own-view)
+          (satisfies? vsource/IView elem)
+          (serialize-val (own-view elem))
+
           ;; Eve types — already in shared memory, encode as SAB pointer
           ;; Must check before map? since EveHashMap satisfies map?
           (satisfies? d/ISabStorable elem)

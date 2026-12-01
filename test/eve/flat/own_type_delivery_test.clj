@@ -4,9 +4,10 @@
    through the type-id registry (eve.deftype.registry). A user deftype
    SET (set-shaped: the plain set branch of the chunk writer used to
    drop its type) and a user deftype ELEMENT held in its field, stored
-   in a persistent atom, deref back as their type's flat sisters (the
-   value model: outside an atom a deftype is flat), type key and fields
-   intact — never as a plain flat set that drops the type.
+   in a persistent atom, deref back typed — as their type's views (John,
+   2026-12-01: between an atom and an IO edge a deftype is its view; until
+   then, its flat sister) — type key and fields intact, never as a plain
+   flat set that drops the type.
    The eve.db.ds case behind it: DB -> BTSet (an IPersistentSet with a
    comparator field) -> Datom."
   (:refer-clojure :exclude [swap!])
@@ -57,31 +58,45 @@
 (def ^:private elem-key "eve.flat.own-type-delivery-test/Elem")
 
 (defn- fm
-  "A delivered deftype's field values: it is its type's flat sister (the
-   value model, docs/ds-in-eve/EVE-FIX-PLAN.md §0 — outside an atom a
-   deftype is flat, value-only; the atom confers identity)."
+  "A delivered deftype's field values, read through its field source. What
+   a read out of an atom delivers is the type's VIEW (John, 2026-12-01:
+   \"Between io and atoms ... we always use the view type\"; the flat kind is
+   the IO edge's). Until then it was the type's flat sister (the value model,
+   docs/ds-in-eve/EVE-FIX-PLAN.md §0); a value read back from a packed chunk
+   still is, so both kinds are read here."
   [x]
-  (source/-field-map (source/-sister-source x)))
+  (source/-field-map (source/field-source x)))
 
-(defn- flat-of-type? [k x]
+(defn- view-of-type?
+  "x is type k's VIEW, its type key intact: what a deftype is where it is
+   read in place out of an atom — the root, a field, a map value, a vector
+   element."
+  [k x]
+  (and (satisfies? source/IView x) (= k (source/-view-type-key x))))
+
+(defn- flat-of-type?
+  "x is type k's flat sister, its type key intact: what a deftype is inside
+   a subtree a consuming operation packed (a list has no in-place view, so
+   reading it packs it once; eve.view) and what a chunk read back holds."
+  [k x]
   (and (satisfies? source/ISister x) (= k (source/-sister-type-key x))))
 
-(deftest deftype-set-and-element-deref-as-flat-sisters
+(deftest deftype-set-and-element-deref-as-their-views
   ;; the eve.db.ds shape: a root deftype (DB) holding a deftype set
   ;; (BTSet) holding a deftype element (Datom). Each derefs as its type's
-  ;; flat sister — its type key and its fields intact (was: as its own class
-  ;; in a private heap domain, the Nov 15 design call the value model
-  ;; replaces)
+  ;; VIEW — its type key and its fields intact (John, 2026-12-01; until then
+  ;; as its flat sister, and before the value model as its own class in a
+  ;; private heap domain)
   (let [[d x] (fresh-atom)]
     (try
       (swap! x (fn [_] (->Holder (->OneSet (->Elem 7 "seven") "the-set") "h")))
       (let [h @x
             s (:s (fm h))
             e (:elem (fm s))]
-        (is (flat-of-type? holder-key h) "the deftype root did not deref as its flat sister")
-        (is (flat-of-type? set-key s) "the deftype set did not deref as its flat sister")
+        (is (view-of-type? holder-key h) "the deftype root did not deref as its view")
+        (is (view-of-type? set-key s) "the deftype set did not deref as its view")
         (is (= "the-set" (:label (fm s))))
-        (is (flat-of-type? elem-key e) "the deftype element did not deref as its flat sister")
+        (is (view-of-type? elem-key e) "the deftype element did not deref as its view")
         (is (= 7 (:k (fm e))))
         (is (= "seven" (:tag (fm e)))))
       (testing "the delivery owns its memory: it reads after the domain closes"
@@ -104,9 +119,11 @@
       (finally
         (a/close-atom-domain! d)))))
 
-(deftest nested-deftypes-in-plain-collections-deref-as-flat-sisters
-  ;; {:db DB}: deftypes nested in a plain map / vector / list deref as
-  ;; their flat sisters too, not only a root. (Not in a set: a set element
+(deftest nested-deftypes-in-plain-collections-deref-typed
+  ;; {:db DB}: deftypes nested in a plain map / vector / list deref typed
+  ;; too, not only a root: as their VIEWS where they are read in place (a
+  ;; map value, a vector element), as their flat sisters inside the list
+  ;; (reading a list packs it once: it has no in-place view). (Not in a set: a set element
   ;; is keyed by its eve key bytes, and a deftype instance has none — the
   ;; store refuses it.)
   (let [[d x] (fresh-atom)]
@@ -118,11 +135,11 @@
             h (:db m)]
         (is (map? m))
         (is (= 1 (:n m)))
-        (is (flat-of-type? holder-key h) "a deftype nested in a map did not deref as its flat sister")
-        (is (flat-of-type? set-key (:s (fm h))))
+        (is (view-of-type? holder-key h) "a deftype nested in a map did not deref as its view")
+        (is (view-of-type? set-key (:s (fm h))))
         (is (= "three" (:tag (fm (:elem (fm (:s (fm h))))))))
         (let [[e4 {:keys [deep]}] (:more m)]
-          (is (flat-of-type? elem-key e4) "a deftype nested in a vector did not deref as its flat sister")
+          (is (view-of-type? elem-key e4) "a deftype nested in a vector did not deref as its view")
           (is (= 4 (:k (fm e4))))
           (is (every? #(flat-of-type? elem-key %) deep) "a deftype nested in a list did not deref as its flat sister")
           (is (= [5] (map #(:k (fm %)) deep)))))

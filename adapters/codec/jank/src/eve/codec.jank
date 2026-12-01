@@ -20,6 +20,7 @@
                      const-objects]]
    [eve.deftype-proto.data :as d]
    [eve.deftype-proto.serialize :as ser]
+   [eve.flat.source :as vsource]
    [eve.encoding :as enc]))
 
 ;; --- the byte primitives, in C++ over jank's byte arrays (obj::array<T>: every element type lays
@@ -683,6 +684,13 @@ namespace eve_codec {
           (keyword? v) (symbol? v) (enc/host-char? v)
           (uuid? v) (enc/date? v) (enc/ratio? v) (enc/bigdec? v))
       (value->eve-bytes v)
+
+      ;; A view (eve.flat.source/IView; John, 2026-12-01): the in-flight
+      ;; kind is never stored. Storing one builds the type's persistent
+      ;; kind from its fields in this domain, and that is what is written
+      ;; (as eve.codec's byte-array twin does).
+      (satisfies? vsource/IView v)
+      (value+sio->eve-bytes sio (binding [d/*domain-sio* sio] (vsource/-own v)))
 
       ;; Already slab-backed Eve type — return pointer to existing header.
       ;; The tag is the header's own type-id byte, so nested eve-deftype

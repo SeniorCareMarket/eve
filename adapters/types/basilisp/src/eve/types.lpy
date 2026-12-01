@@ -943,6 +943,13 @@
    (new Datom__Flat ...) — the factory-name recursion bb's and
    jank's overrides answer cannot occur."
   [ctx] (sio/flat-type ctx (hooks)))
+
+(defn view-type
+  "An eve-deftype's generated VIEW on basilisp (John, 2026-12-01: what a value of
+   the type is outside a swap!): the shared generator
+   (eve.deftype-proto.sio/view-type) with the steps this host's flat sister
+   takes."
+  [ctx] (sio/view-type ctx (hooks)))
 (defn extend-eve-type "eve-extend-type." [ctx] (sio/extend-eve-type ctx))
 
 (defn existing-def
