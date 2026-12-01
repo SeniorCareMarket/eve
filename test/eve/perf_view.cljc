@@ -20,7 +20,10 @@
    :view-vec-reduced-first                  (reduce (fn [_ x] (reduced x)) nil v): early termination, the same v
    :view-map-reduce-kv                      (reduce-kv (fn [a k x] (+ a x)) 0 m), m a 1,000-entry long->long map
    :view-map-into                           (into {} (filter (fn [e] (even? (key e)))) m), the same m
-   :view-vec-deftype-reduce                 the sum of a primitive field over a 100-PerfGadget vector read out of an atom"
+   :view-vec-deftype-reduce                 the sum of a primitive field over a 100-PerfGadget vector read out of an atom
+   :view-store-read-deftype                 (reset! a @a), a's root a PerfWidget holding a PerfGadget: a read stored back
+                                            into its own domain
+   :view-store-read-map                     (reset! a @a), a's root a 1,000-entry long->long map"
   (:refer-clojure :exclude [swap! reset! run!])
   (:require [eve.alpha :as e]
             [eve.deftype :as edt]
@@ -100,6 +103,12 @@
      [:view-map-into
       (fn [] (held-coll ::pv-map-into (into {} (map (fn [k] [k k])) (range 1000))))
       (fn [a] (into {} (filter (fn [en] (even? (key en)))) @a))]
+     [:view-store-read-deftype
+      (fn [] (let [a (e/atom ::pv-store-read nil)] (reset! a (->PerfWidget 3 4 "three" (->PerfGadget 10 "g1"))) a))
+      (fn [a] (reset! a @a))]
+     [:view-store-read-map
+      (fn [] (held-coll ::pv-store-read-map (into {} (map (fn [k] [k k])) (range 1000))))
+      (fn [a] (reset! a @a))]
      [:view-vec-deftype-reduce
       (fn [] (held-coll ::pv-vec-dt (mapv (fn [i] (->PerfGadget i "g")) (range 100))))
       (fn [a] (reduce (fn [acc g] (+ acc (pv-n g))) 0 @a))]]))

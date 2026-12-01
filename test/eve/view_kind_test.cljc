@@ -12,6 +12,7 @@
             [eve.flat.sister :as sister]
             [eve.flat.source :as src]
             [eve.host :refer [swap! reset!]]
+            [eve.deftype-proto.data :as d]
             #?@(:lpy [] :default [[eve.view :as vw]])))
 
 (defprotocol IVK
@@ -178,3 +179,39 @@
             r (read-of gs)]
         (is (= 45 (reduce (fn [acc g] (+ acc (vk-n g))) 0 r)))
         (is (= (repeat 10 "g") (into [] (map vk-label) r)))))))
+
+(deftest storing-a-read-shares-what-it-reads
+  ;; a view of a pinned version stored into the same domain is held by its pointer (eve.deftype-proto.data/shared-value:
+  ;; one count, nothing built). What the store answers is what was read, and it stays readable after the version it was
+  ;; read from is superseded and dropped — the count keeps it, the tally frees nothing a holder holds.
+  (let [a (e/atom ::vk-share nil)
+        w (widget)]
+    (testing "an eve-deftype read, stored as the root"
+      (reset! a {:w w :n 1})
+      (let [r (get @a :w)]
+        (reset! a r)
+        ;; supersede and drop the version r was read from, and the one that shared it, many times over
+        (dotimes [i 20] (reset! a {:i i :junk (vec (range 50))}))
+        (reset! a r)
+        (dotimes [i 20] (reset! a {:i i}))
+        (is (= [1 "one" 10 "g1"] [(vk-n r) (vk-label r) (vk-n (vk-part r)) (vk-label (vk-part r))])
+            "the read is still what was stored")
+        (reset! a r)
+        (let [x @a]
+          (is (= [1 "one" 10 "g1"] [(vk-n x) (vk-label x) (vk-n (vk-part x)) (vk-label (vk-part x))])
+              "a read of what the store shared answers the same fields")
+          ;; where the read holds a pin of its own (read-end B) the store held the read's own block: the root a read
+          ;; answers now is that block, not a copy of it
+          #?(:lpy nil
+             :default (when (and (src/view-kind? r) (= :gc (vw/read-end-mode)))
+                        (let [block (fn [v] (d/-root-header-off (vw/-shared (src/-view-source v))))]
+                          (is (= (block r) (block x)) "the stored root is the block the read pinned")))))))
+    (testing "a collection read, stored as the root"
+      (reset! a {:m (into {} (map (fn [k] [k (str "v" k)])) (range 40)) :v [1 2 3]})
+      (let [m (get @a :m)]
+        (reset! a m)
+        (is (= (into {} (map (fn [k] [k (str "v" k)])) (range 40)) (into {} @a)) "the store answers what was read")
+        (let [m2 @a]
+          (dotimes [i 20] (reset! a {:i i :junk (vec (range 50))}))
+          (is (= "v7" (get m 7)) "the first read stays readable after both versions are superseded")
+          (is (= 40 (count (into {} m2))) "and so does the read of what the store shared"))))))

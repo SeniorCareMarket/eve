@@ -146,7 +146,9 @@
 (defprotocol IView
   (-raw [v] "the persistent value this view reads")
   (-flat [v] "this view's subtree as flat data (packed once)")
-  (-values? [v] "this view reads the values given (a constructor's, no domain bound), not a pinned version"))
+  (-values? [v] "this view reads the values given (a constructor's, no domain bound), not a pinned version")
+  (-shared [v] "the persistent value this view reads when its read holds a pin of its own (a store may hold it by its
+                pointer), else nil"))
 
 (defn- consume [raw fl cell]
   (or @fl (vreset! fl (in cell (fn [] (freeze/deliver-flat raw))))))
@@ -288,7 +290,8 @@
   IView
   (-raw [_] raw)
   (-flat [_] (consume raw fl cell))
-  (-values? [_] false))
+  (-values? [_] false)
+  (-shared [_] (when (own-pin? cell) raw)))
 
 (defn- sister-desc
   "x's sister descriptor when it has a flat sister to view it through (an
@@ -320,6 +323,7 @@
   (-raw [_] raw)
   (-flat [_] (consume raw fl cell))
   (-values? [_] (values? cell))
+  (-shared [_] (when (and (not (values? cell)) (own-pin? cell)) raw))
   chunk/IFlatHandle
   (-rep [_] (in cell (fn [] (chunk/to-rep raw))))
   (-chunk-bytes [_] (chunk/bytes-of (edge-flat raw fl cell)))
@@ -388,6 +392,7 @@
   (-raw [_] raw)
   (-flat [_] (consume raw fl cell))
   (-values? [_] (values? cell))
+  (-shared [_] (when (and (not (values? cell)) (own-pin? cell)) raw))
   chunk/IFlatHandle
   (-rep [_] (in cell (fn [] (chunk/to-rep raw))))
   (-chunk-bytes [_] (chunk/bytes-of (edge-flat raw fl cell)))
@@ -450,6 +455,7 @@
   (-raw [_] raw)
   (-flat [_] (consume raw fl cell))
   (-values? [_] (values? cell))
+  (-shared [_] (when (and (not (values? cell)) (own-pin? cell)) raw))
   chunk/IFlatHandle
   (-rep [_] (in cell (fn [] (chunk/to-rep raw))))
   (-chunk-bytes [_] (chunk/bytes-of (edge-flat raw fl cell)))
@@ -529,6 +535,14 @@
 
 ;; what d/values-view? answers for a store: a view of these types, over the values given
 (d/register-values-view-pred! (fn [x] (and (view? x) (-values? x))))
+
+;; what a store may hold by its pointer: a collection view's, or a deftype view's
+;; over the pinned block (its SlabSource's)
+(d/register-shared!
+ (fn [x]
+   (cond (view? x) (-shared x)
+         (source/view-kind? x) (let [s (source/-view-source x)] (when (view? s) (-shared s)))
+         :else nil)))
 
 ;; ---------------------------------------------------------------------------
 ;; wrap: a value read under cell's pin, as what a read answers
