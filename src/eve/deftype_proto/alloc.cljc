@@ -1911,22 +1911,31 @@
       (-sio-read-bytes sio slab-off field-off len)
       (mem/-read-bytes (node-region ctx slab-off) (node-at ctx slab-off field-off) len))))
 
+(defn- class-region
+  "The region of the class of the block at slab-off in ctx (a GrownRegion for a class grown in place)."
+  [^JvmSlabCtx ctx ^long slab-off]
+  (aget ^objects (field ctx regions) (int (unsigned-bit-shift-right (bit-and slab-off 0xFFFFFFFF) BLOCK_IDX_BITS))))
+
 (defn node-u8
   "The unsigned byte at slab-off + field-off of a published node."
    ^long [sio ^long slab-off ^long field-off]
-  (let [ctx (if (instance? JvmSlabCtx sio) sio (node-ctx* sio))
-        arr (when ctx (node-heap-bytes ctx slab-off))]
-    (if (nil? arr)
-      ;; no heap array (a mapped region, another backing): a PLAIN load of
-      ;; the region (eve.mem/IPlainLoad) — the node's bytes are published
-      ;; and never change; the atomic -sio-read-u8 path cost ~100x per step
-      ;; on the JVM seat (cleanup-sweep item 9b). A non-JvmSlabCtx sio
-      ;; keeps its own op.
-      (if ctx
-        (long (mem/-plain-load-u8 (node-region ctx slab-off)
-                                  (node-at ctx slab-off field-off)))
-        (long (-sio-read-u8 sio slab-off field-off)))
-      (bit-and (long (aget ^bytes arr (int (node-at ctx slab-off field-off)))) 0xFF))))
+  (let [ctx (if (instance? JvmSlabCtx sio) sio (node-ctx* sio))]
+    (if (nil? ctx)
+      (long (-sio-read-u8 sio slab-off field-off))
+      ;; a heap array: an aget; no heap array (a mapped region, another backing): a PLAIN load of the region
+      ;; (eve.mem/IPlainLoad) — the node's bytes are published and never change; the atomic -sio-read-u8 path cost
+      ;; ~100x per step on the JVM seat (cleanup-sweep item 9b). A class grown in place: the part holding the block.
+      (let [r (class-region ctx slab-off)
+            o (+ (node-block-off ctx slab-off) field-off)]
+        (if (instance? GrownRegion r)
+          (let [^ints st (field ^GrownRegion r starts)
+                i (part-at st o)
+                part (aget ^objects (field ^GrownRegion r parts) (int i))
+                lo (- o (aget st (int i)))
+                arr (mem/-heap-bytes part)]
+            (if (nil? arr) (long (mem/-plain-load-u8 part lo)) (bit-and (long (aget ^bytes arr (int lo))) 0xFF)))
+          (let [arr (mem/-heap-bytes r)]
+            (if (nil? arr) (long (mem/-plain-load-u8 r o)) (bit-and (long (aget ^bytes arr (int o))) 0xFF))))))))
 
 (defn node-i32
   "The little-endian i32 at slab-off + field-off (any alignment) of a published node."
@@ -1938,14 +1947,20 @@
   ;; the same bytes, any alignment. Other hosts keep the heap-array path.
   #?(:jolt (long (fast-read-i32 sio slab-off field-off))
      :default
-     (let [ctx (if (instance? JvmSlabCtx sio) sio (node-ctx* sio))
-           arr (when ctx (node-heap-bytes ctx slab-off))]
-       (if (nil? arr)
-         (if ctx
-           (long (mem/-plain-load-i32 (node-region ctx slab-off)
-                                      (node-at ctx slab-off field-off)))
-           (long (-sio-read-i32 sio slab-off field-off)))
-         (bytes-i32 arr (node-at ctx slab-off field-off))))))
+     (let [ctx (if (instance? JvmSlabCtx sio) sio (node-ctx* sio))]
+       (if (nil? ctx)
+         (long (-sio-read-i32 sio slab-off field-off))
+         (let [r (class-region ctx slab-off)
+               o (+ (node-block-off ctx slab-off) field-off)]
+           (if (instance? GrownRegion r)
+             (let [^ints st (field ^GrownRegion r starts)
+                   i (part-at st o)
+                   part (aget ^objects (field ^GrownRegion r parts) (int i))
+                   lo (- o (aget st (int i)))
+                   arr (mem/-heap-bytes part)]
+               (if (nil? arr) (long (mem/-plain-load-i32 part lo)) (bytes-i32 arr lo)))
+             (let [arr (mem/-heap-bytes r)]
+               (if (nil? arr) (long (mem/-plain-load-i32 r o)) (bytes-i32 arr o)))))))))
 
 ;; IWrappedSio is defined before node-bytes-equal? (not after it, as the JVM's
 ;; load order allowed): the jank slab-io adapter's bytes-equal-at? is a macro
@@ -1972,7 +1987,6 @@
                 (== (aget a (int (+ i0 j))) (aget b (int j))) (recur (inc j))
                 :else false))))))
 
-
 ;; ---------------------------------------------------------------------------
 ;; A published node, resolved once: [arr region base] — arr the region's
 ;; heap byte array when the block's region is heap-backed (nil otherwise),
@@ -1988,13 +2002,19 @@
 (defn node-view
   "Resolve the published node at slab-off to its view, or nil when sio
    is not a JvmSlabCtx under its wrappers (a foreign sio: the caller
-   keeps the per-word path)."
+   keeps the per-word path). A class grown in place: the part holding the
+   node, and the node's offset in it."
   [sio ^long slab-off]
   (let [ctx (if (instance? JvmSlabCtx sio) sio (node-ctx* sio))]
     (when ctx
-      [(node-heap-bytes ctx slab-off)
-       (node-region ctx slab-off)
-       (node-at ctx slab-off 0)])))
+      (let [r (class-region ctx slab-off)
+            o (node-block-off ctx slab-off)]
+        (if (instance? GrownRegion r)
+          (let [^ints st (field ^GrownRegion r starts)
+                i (part-at st o)
+                part (aget ^objects (field ^GrownRegion r parts) (int i))]
+            [(mem/-heap-bytes part) part (- o (aget st (int i)))])
+          [(mem/-heap-bytes r) r o])))))
 
 (defn node-viewable?
   "Does node-view resolve nodes in sio (a JvmSlabCtx under its wrappers)? The
