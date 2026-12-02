@@ -3,9 +3,10 @@
    this process lives in — SharedArrayBuffers, or one mmap domain's files on
    Node — read through DataViews, allocated by bitmap (SIMD where wasm is
    ready), with the coalescing overflow class 6, the atom root and the worker
-   registry. CljsSlabIO is its ISlabIO. It registers itself as the process
-   slab (eve.deftype-proto.alloc/register-host-slab!), so eve's openers and
-   default slab I/O answer through it here.
+   registry. CljsSlabIO is its ISlabIO; each in-process domain answers a
+   DomainSlabIO of its own over it (its identity: see below). It registers
+   itself as the process slab (eve.deftype-proto.alloc/register-host-slab!),
+   so eve's openers and default slab I/O answer through it here.
    (Moved from eve.deftype-proto.alloc's ClojureScript arm.)"
   (:refer-clojure :exclude [aget aset alength byte-array short-array int-array float-array
                             double-array object-array into-array unchecked-byte
@@ -957,6 +958,25 @@
 ;; CljsSlabIO — ISlabIO backed by DataView  (CLJS only)
 ;; -----------------------------------------------------------------------
 
+;; The module slab's operations behind its slab I/Os (CljsSlabIO's, and each
+;; in-process domain's DomainSlabIO below), which call them directly.
+(defn- module-cas-i32! [slab-offset field-off expected desired]
+  (if (some? domain-ks)
+    (ks-cas-i32! slab-offset field-off expected desired)
+    (let [[region byte-off] (resolve-slab-mem-region slab-offset field-off)]
+      (mem/-cas-i32! region byte-off expected desired))))
+
+(defn- module-copy-block! [dst-slab-offset dst-field-off src-slab-offset src-field-off len]
+  (if (== (decode-class-idx dst-slab-offset) (decode-class-idx src-slab-offset))
+    (copy-within-slab! dst-slab-offset dst-field-off src-slab-offset src-field-off len)
+    (let [src-bytes (read-bytes src-slab-offset src-field-off len)]
+      (write-bytes! dst-slab-offset dst-field-off src-bytes))))
+
+(defn- module-mem-region [slab-offset field-off]
+  (when (some? domain-ks)
+    (throw (js/Error. "eve: an encrypted domain's blocks are read through its slab I/O, never as a region")))
+  (resolve-slab-mem-region slab-offset field-off))
+
 (deftype CljsSlabIO []
   ISlabIO
   (-sio-read-u8   [_ slab-offset field-off]  (read-u8  slab-offset field-off))
@@ -966,24 +986,15 @@
   (-sio-read-i32  [_ slab-offset field-off]  (read-i32 slab-offset field-off))
   (-sio-write-i32! [_ slab-offset field-off val] (write-i32! slab-offset field-off val))
   (-sio-cas-i32! [_ slab-offset field-off expected desired]
-    (if (some? domain-ks)
-      (ks-cas-i32! slab-offset field-off expected desired)
-      (let [[region byte-off] (resolve-slab-mem-region slab-offset field-off)]
-        (mem/-cas-i32! region byte-off expected desired))))
+    (module-cas-i32! slab-offset field-off expected desired))
   (-sio-read-bytes [_ slab-offset field-off len] (read-bytes slab-offset field-off len))
   (-sio-write-bytes! [_ slab-offset field-off src] (write-bytes! slab-offset field-off src))
   (-sio-alloc!    [_ size-bytes] (alloc-offset size-bytes))
   (-sio-free!     [_ slab-offset] (free! slab-offset))
   (-sio-copy-block! [_ dst-slab-offset dst-field-off src-slab-offset src-field-off len]
-    (if (== (decode-class-idx dst-slab-offset) (decode-class-idx src-slab-offset))
-      (copy-within-slab! dst-slab-offset dst-field-off src-slab-offset src-field-off len)
-      (let [src-bytes (read-bytes src-slab-offset src-field-off len)]
-        (write-bytes! dst-slab-offset dst-field-off src-bytes))))
+    (module-copy-block! dst-slab-offset dst-field-off src-slab-offset src-field-off len))
   ISlabRegion
-  (-sio-mem-region [_ slab-offset field-off]
-    (when (some? domain-ks)
-      (throw (js/Error. "eve: an encrypted domain's blocks are read through its slab I/O, never as a region")))
-    (resolve-slab-mem-region slab-offset field-off))
+  (-sio-mem-region [_ slab-offset field-off] (module-mem-region slab-offset field-off))
   ISlabRunAlloc
   (-sio-alloc-run! [_ class-idx n] (batch-alloc-run class-idx n))
   IFlatDoor
@@ -998,6 +1009,54 @@
   []
   (ensure-init!)
   the-cljs-sio)
+
+;; -----------------------------------------------------------------------
+;; DomainSlabIO — an in-process domain's own slab I/O over the module slab
+;; -----------------------------------------------------------------------
+;; Every in-process domain here lives in the module slab, so the module's one
+;; token cannot say which domain a block is in, and eve.atom tells domains
+;; apart by slab I/O identity (alloc/sio-root): with every domain answering
+;; that token, a value read from domain A and stored into B was shared by
+;; pointer, and A's persistent value was accepted by B inside A's swap — a
+;; block two domains hold, each freeing it by its own zero queue under its own
+;; readers' pins (FORMAT-DECISIONS §13: pointers never leak between domains).
+;; A domain's DomainSlabIO is its identity: alloc/sio-root stops at it (a value
+;; read or built in the domain carries it), and alloc/IWrappedSio names the
+;; module slab, so alloc/domain-root — the tally's descriptor rows, the host's
+;; ops, eve.atom's domain registry — reaches the module slab through it. Its
+;; operations are the module slab's, called directly as CljsSlabIO calls them:
+;; no delegation on the read path.
+(deftype DomainSlabIO []
+  ISlabIO
+  (-sio-read-u8   [_ slab-offset field-off]  (read-u8  slab-offset field-off))
+  (-sio-write-u8!  [_ slab-offset field-off val] (write-u8!  slab-offset field-off val))
+  (-sio-read-u16  [_ slab-offset field-off]  (read-u16 slab-offset field-off))
+  (-sio-write-u16! [_ slab-offset field-off val] (write-u16! slab-offset field-off val))
+  (-sio-read-i32  [_ slab-offset field-off]  (read-i32 slab-offset field-off))
+  (-sio-write-i32! [_ slab-offset field-off val] (write-i32! slab-offset field-off val))
+  (-sio-cas-i32! [_ slab-offset field-off expected desired]
+    (module-cas-i32! slab-offset field-off expected desired))
+  (-sio-read-bytes [_ slab-offset field-off len] (read-bytes slab-offset field-off len))
+  (-sio-write-bytes! [_ slab-offset field-off src] (write-bytes! slab-offset field-off src))
+  (-sio-alloc!    [_ size-bytes] (alloc-offset size-bytes))
+  (-sio-free!     [_ slab-offset] (free! slab-offset))
+  (-sio-copy-block! [_ dst-slab-offset dst-field-off src-slab-offset src-field-off len]
+    (module-copy-block! dst-slab-offset dst-field-off src-slab-offset src-field-off len))
+  ISlabRegion
+  (-sio-mem-region [_ slab-offset field-off] (module-mem-region slab-offset field-off))
+  ISlabRunAlloc
+  (-sio-alloc-run! [_ class-idx n] (batch-alloc-run class-idx n))
+  IFlatDoor
+  (-sio-alloc-flat-block! [_ size-bytes] (alloc-flat-block-offset size-bytes))
+  alloc/IWrappedSio
+  (-wrapped-sio [_] the-cljs-sio))
+
+(defn domain-sio
+  "A fresh in-process domain's slab I/O: its own identity over the module slab
+   (DomainSlabIO)."
+  []
+  (ensure-init!)
+  (DomainSlabIO.))
 
 ;; The default a builder given no slab I/O allocates in is alloc's current-sio — inside a swap!'s f and while the
 ;; swap writes its new value, the attempt's logging sio over the atom's domain; otherwise this module slab (the
@@ -1590,7 +1649,8 @@
   ;; the open domain's blocks under a keystream: the module's own (its DataView readers take it)
   :install-keystream! (fn [sio {:keys [int bytes]}] (set! domain-ks int) (set! domain-ks-bytes bytes) sio)
   :keystream? (fn [_sio] (some? domain-ks))
-  :heap-domain-sio! (fn [_opts] (cljs-sio))
+  ;; each in-process domain its own slab I/O identity over the module slab (DomainSlabIO)
+  :heap-domain-sio! (fn [_opts] (domain-sio))
   :release-domain-sio! release-domain-sio!
   :init-domain-views! init-domain-views!})
 

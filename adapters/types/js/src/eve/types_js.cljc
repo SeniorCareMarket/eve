@@ -118,8 +118,10 @@
 (defn- cljs-emit-field-read
   "Emit a field read expression for CLJS. Uses slab-dv__/slab-base__ for
    primitive/eve-type fields, slab-runtime for serialized fields.
-   For eve-type fields, wraps the raw offset in a constructor call."
-  [field-spec offset-expr]
+   For eve-type fields, wraps the raw offset in a constructor call. sio-expr
+   is the instance's slab I/O (its domain's): a value read out of a field is
+   read through it, so it names the instance's domain too."
+  [field-spec offset-expr sio-expr]
   (case (:type-class field-spec)
     :primitive
     ;; read-fn-for-type above (DataView reads from slab-dv__/slab-base__)
@@ -131,12 +133,12 @@
           type-ctor (symbol (str (name (:type-hint field-spec)) "__from-slab"))]
       (list 'let ['off__eve raw-read]
             (list 'when (list 'not= -1 'off__eve)
-                  (list type-ctor 'off__eve))))
+                  (list type-ctor sio-expr 'off__eve))))
 
     :serialized
     ;; Serialized fields use the runtime helper (resolves separate slab block)
     (list 'eve.deftype.slab-runtime/slab-read-serialized
-          '(eve.process-slab/cljs-sio) offset-expr (:offset field-spec))))
+          sio-expr offset-expr (:offset field-spec))))
 
 (defn- cljs-emit-field-write
   "Emit a field write expression for CLJS constructor/set! context."
@@ -171,10 +173,10 @@
   "Generate let-binding pairs for all declared fields (CLJS).
    Non-serialized fields use slab-dv__/slab-base__ locals.
    Serialized fields use slab-runtime (re-resolves internally)."
-  [fields offset-expr]
+  [fields offset-expr sio-expr]
   (vec (mapcat (fn [f]
                  [(symbol (:name f))
-                  (cljs-emit-field-read f offset-expr)])
+                  (cljs-emit-field-read f offset-expr sio-expr)])
                fields)))
 
 (defn- cljs-rewrite-set!-forms
@@ -261,7 +263,7 @@
 (defn- cljs-transform-method-body
   "Transform method body with slab resolve + field bindings + set!/cas! rewriting.
    Same resolve-dv! pattern as eve-slab-deftype but extended for serialized fields."
-  [body fields field-map offset-expr has-volatile?]
+  [body fields field-map offset-expr sio-expr has-volatile?]
   (let [;; Build resolve bindings: resolve-dv! once, then read cached dv/base
         resolve-bindings
         (vec (concat
@@ -273,7 +275,7 @@
                                    (list '.-buffer 'slab-dv__))])
               ;; Field read bindings (primitive fields use slab-dv__/slab-base__,
               ;; serialized fields use slab-runtime which re-resolves internally)
-              (cljs-field-bindings fields offset-expr)))
+              (cljs-field-bindings fields offset-expr sio-expr)))
 
         ;; Rewrite set!/cas! in body
         rewritten (map #(cljs-rewrite-set!-forms % field-map offset-expr) body)]
@@ -321,6 +323,7 @@
                                              (cljs-transform-method-body
                                               body live-fields field-map
                                               (list '.-offset__ this-sym)
+                                              (list '.-sio__ this-sym)
                                               has-volatile?))]
                                  (list name args (cons 'do tbody))))
                              methods)))
@@ -343,14 +346,14 @@
            ['eve.deftype-proto.data/IEveRoot
             (list 'eve.deftype-proto.data/-root-header-off ['_] off-sym)])
 
-         ;; IEveSio — the domain the instance reads through: on CLJS every
-         ;; eve-deftype lives in the module slab (the open mmap domain once
-         ;; one is open), whose slab I/O is eve.process-slab/cljs-sio — the
-         ;; same token the domain's atoms hold, so eve.atom's foreign-domain
-         ;; check sees this domain (the JVM/bb emission answers its sio__)
+         ;; IEveSio — the slab I/O the instance was read or built through
+         ;; (sio__), as the JVM/bb emission answers it: its domain's. Every
+         ;; in-process domain is the module slab here, so the module's token
+         ;; would name none of them, and eve.atom's foreign-domain check tells
+         ;; domains apart by this identity (eve.process-slab's DomainSlabIO).
          (when-not (provides? parsed-protos 'eve.deftype-proto.data/IEveSio 'd/IEveSio)
            ['eve.deftype-proto.data/IEveSio
-            (list 'eve.deftype-proto.data/-eve-sio ['_] '(eve.process-slab/cljs-sio))])
+            (list 'eve.deftype-proto.data/-eve-sio ['_] 'sio__)])
 
          ;; ISabStorable — for atom serialization/disposal (skipped if user provides)
          (when-not (provides? parsed-protos 'eve.deftype-proto.data/ISabStorable)
@@ -437,8 +440,10 @@
        ;; RSeq, Range) would build cljs.core's type with ->T
        ~@(when declare-type? [`(~'declare ~type-name)])
        (~'def ~(symbol (str (name type-name) "-type-id")) ~type-id)
-       ;; The instance: its cached and host-local fields, and its block's offset
-       (cljs.core/deftype ~type-name [~@inst-syms ~off-sym]
+       ;; The instance: its cached and host-local fields, its block's offset,
+       ;; and the slab I/O it was read or built through (its domain's) — last,
+       ;; so (T. fields... offset) keeps its positions
+       (cljs.core/deftype ~type-name [~@inst-syms ~off-sym ~'sio__]
                   ~@boilerplate
                   ~@transformed-protos)
 
@@ -461,27 +466,32 @@
        ;; Compiled seats intern the var from deftype itself and skip
        ;; this.
        ~@(when-not declare-type?
-           [`(~'def ~type-name (~'type (~new-name ~@(repeat (inc (count inst-syms)) nil))))
+           [`(~'def ~type-name (~'type (~new-name ~@(repeat (+ 2 (count inst-syms)) nil))))
             `(~'eve.deftype-proto.data/register-type-object! ~type-name ~type-key)])
 
-       ;; An instance read from eve memory: its cached fields read once
-       (~'defn ~load-name [~load-off]
-               (let [~'slab-off__ ~load-off
-                     ~'slab-base__ (eve.process-slab/resolve-dv! ~load-off)
-                     ~'slab-dv__ eve.process-slab/resolved-dv]
-                 (~new-name ~@(map (fn [f]
-                                     (when (v/cached? f)
-                                       (cljs-emit-field-read f load-off)))
-                                   inst-fields)
-                            ~load-off)))
+       ;; An instance read from eve memory through slab I/O sio__ (the
+       ;; domain read; the module slab's token where a caller names none):
+       ;; its cached fields read once
+       (~'defn ~load-name
+               ([~load-off] (~load-name nil ~load-off))
+               ([~'sio__ ~load-off]
+                (let [~'sio__ (or ~'sio__ (eve.process-slab/cljs-sio))
+                      ~'slab-off__ ~load-off
+                      ~'slab-base__ (eve.process-slab/resolve-dv! ~load-off)
+                      ~'slab-dv__ eve.process-slab/resolved-dv]
+                  (~new-name ~@(map (fn [f]
+                                      (when (v/cached? f)
+                                        (cljs-emit-field-read f load-off 'sio__)))
+                                    inst-fields)
+                             ~load-off ~'sio__))))
 
        ;; Constructor: allocate, write fields. It allocates through the
        ;; running swap!'s sio (which logs the attempt's allocations, freed
        ;; when its CAS loses), else this process's (alloc/current-sio), as
-       ;; on the JVM; on CLJS every sio is the module slab, which is the
+       ;; on the JVM; on CLJS every sio writes the module slab, which is the
        ;; open mmap domain once one is open, so the fields are written there.
-       ;; A nil sio is the current one (a CLJS instance carries none; its
-       ;; d/-eve-sio answers the module slab's cljs-sio).
+       ;; A nil sio is the current one; the instance carries the sio it was
+       ;; built through (its d/-eve-sio: the domain's identity).
        ;; With no domain bound the constructor takes the flat path, as
        ;; on the JVM and babashka (eve.deftype-proto.sio, John Nov 14
        ;; 2026): the type's generated flat sister, constructed from the
@@ -500,9 +510,8 @@
                    ~type-key
                    [~@(map (fn [f] (symbol (:name f))) slab-fields)])))
                ([~'sio__ ~@ctor-args]
-                (let [~off-ctor-sym (eve.deftype-proto.alloc/-sio-alloc!
-                                     (or ~'sio__ (eve.deftype-proto.alloc/current-sio))
-                                     ~total-size)
+                (let [~'sio__ (or ~'sio__ (eve.deftype-proto.alloc/current-sio))
+                      ~off-ctor-sym (eve.deftype-proto.alloc/-sio-alloc! ~'sio__ ~total-size)
                       ~'slab-off__ ~off-ctor-sym
                       ~'slab-base__ (eve.process-slab/resolve-dv! ~off-ctor-sym)
                       ~'slab-dv__ eve.process-slab/resolved-dv
@@ -521,8 +530,8 @@
                                        name-hash-bytes)))
            ;; Write field values
                   ~@field-writes
-           ;; Return instance
-                  (~new-name ~@inst-vals ~off-ctor-sym))))
+           ;; Return instance: it names the slab I/O it was built through
+                  (~new-name ~@inst-vals ~off-ctor-sym ~'sio__))))
 
        ;; Offset accessor
        (~'defn ~(symbol (str (name type-name) "-offset")) [inst#]
@@ -538,8 +547,8 @@
        ;; Register constructor for deserialization
        (eve.deftype-proto.serialize/register-deftype-constructor!
         ~type-id ~name-hash
-        (fn [_sio# header-off#]
-          (~load-name header-off#)))
+        (fn [sio# header-off#]
+          (~load-name sio# header-off#)))
 
        ~type-name)))
 
@@ -726,6 +735,7 @@
                                      tbody (cljs-transform-method-body
                                             body fields field-map
                                             (list '.-offset__ this-sym)
+                                            (list '.-sio__ this-sym)
                                             has-volatile?)]
                                  (list name args (cons 'do tbody))))
                              methods)))
