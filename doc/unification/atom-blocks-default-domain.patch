@@ -1,0 +1,47 @@
+diff --git a/src/eve/atom.cljc b/src/eve/atom.cljc
+index 7a03639..1b964bf 100644
+--- a/src/eve/atom.cljc
++++ b/src/eve/atom.cljc
+@@ -2928,7 +2928,16 @@
+   (let [{:keys [value opts]} (parse-persistent-atom-args args)]
+     (if (:persistent opts)
+       (apply persistent-atom args)
+-      (lookup-or-create-mmap-atom! (resolve-heap-domain (:id opts)) (atom-name (:id opts)) value))))
++      ;; every in-process atom, named or anonymous, is a slot of the ONE default
++      ;; heap domain: the id names the atom, never a domain (the operator,
++      ;; 2026-12-01: "There's only one 'heap domain' and it stores all the heap
++      ;; atoms in one domain. That way they can share pointers transparently").
++      ;; It was a heap domain per :id (cached by id) on every host whose heap
++      ;; slab is not the process's own, so two named atoms could share nothing:
++      ;; a value read out of one and stored into the other was another domain's
++      ;; (MEASURED on main 6f52953, JVM: (e/atom ::a ..) and (e/atom ::b ..) had
++      ;; different slab roots). A separate in-process domain is atom-domain's.
++      (lookup-or-create-mmap-atom! (resolve-heap-domain nil) (atom-name (:id opts)) value))))
+ 
+ (defn atom-sio
+   "The ISlabIO of an Eve atom's domain: construct values that will be stored
+diff --git a/test/eve/view_kind_test.cljc b/test/eve/view_kind_test.cljc
+index 4da3196..f6214c8 100644
+--- a/test/eve/view_kind_test.cljc
++++ b/test/eve/view_kind_test.cljc
+@@ -297,3 +297,20 @@
+       #?(:bb nil :default (is (= [[1 2] [1 2] [3 4]] (mapv (comp vec :b) out))))
+       #?(:lpy nil
+          :default (is (= [(first stored) (first stored) (second stored)] (vec (d/eve->clj out))))))))
++
++(deftest named-atoms-share-the-default-domain-and-a-read-moves-between-them
++  ;; the operator's case (2026-12-01): "(def a (e/atom ::a {:maps [{:x 1}]})) (def b (e/atom ::b [])) (swap! b conj
++  ;; (first (:maps @a))) — That should be the default domain ... So, that should 'just work' and not throw, on all eve
++  ;; targets." Every in-process atom is a slot of the one default heap domain; a value read out of one and stored into
++  ;; another is that domain's, so the store shares it.
++  (let [a (e/atom ::vk-dd-a nil)
++        b (e/atom ::vk-dd-b nil)]
++    (reset! a {:maps [{:x 1}]})
++    (reset! b [])
++    (is (identical? (ea/atom-sio a) (ea/atom-sio b)) "two named in-process atoms are one domain")
++    (swap! b conj (first (:maps @a)))
++    (is (= 1 (count @b)))
++    (is (= 1 (:x (first @b))))
++    #?(:lpy nil :default (is (= [{:x 1}] (d/eve->clj @b))))
++    (testing "and a's value is unchanged"
++      (is (= 1 (:x (first (:maps @a))))))))
