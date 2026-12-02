@@ -163,7 +163,8 @@
         allocated? (fn [o] (eve.deftype-proto.alloc/allocated? sio o))]
     (try
       (reset! a v)
-      (atom/$ a (fn [m] (swap! c (constantly m)) nil))
+      ;; the read region (eve.alpha/$ expands to eve.atom/$*): inside it @a answers a's stored, slab-backed map
+      (atom/$* (fn [] (let [m @a] (swap! c (constantly m))) nil))
       (let [shared (second (atom/version a))
             blocks (reach c)]
         (testing "one map, two atoms"
