@@ -1589,6 +1589,14 @@
 (alter-var-root #'clojure.core/juxt
                 (fn [_] (fn [& fs]
                           (apply sci-juxt (sci-map presented-fn fs)))))
+;; comp is the same composite: a keyword among its fns was the host's own
+;; invoke, nil on this seat's types ((comp vec :b) over the frozen values a
+;; read answers, eve.view-kind-test — MEASURED 2026-12-02 ET, bb 1.13.229:
+;; (:b x) nil, (get x :b) [1 2])
+(def ^:private sci-comp @#'clojure.core/comp)
+(alter-var-root #'clojure.core/comp
+                (fn [_] (fn [& fs]
+                          (apply sci-comp (sci-map presented-fn fs)))))
 
 (defn- xf-last
   "Like seq-last, but a single argument is the transducer arity
