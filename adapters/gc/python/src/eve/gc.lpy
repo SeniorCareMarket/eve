@@ -1,26 +1,43 @@
 (ns eve.gc
-  "eve's GC hook (feature gc, adapters/README.md) on basilisp: Python's weakref.finalize, which runs a release when its
+  "eve's GC hook (feature gc, adapters/README.md) on basilisp: Python's weakref.finalize, which runs a callback when its
    object is collected (CPython: at once, by reference count; a cycle, at the cycle collector). Measured on a basilisp
    deftype instance, 2026-11-20.
 
-   token answers a fresh object; whatever holds it (eve.view's read cell) is collected with it, and release runs then.
-   release must not reach the token's holder (the finalizer holds the release strongly)."
-  (:import gc weakref))
+   The callback only queues the release; eve runs the queue at sweep! (at every new token, every flush of an atom
+   domain's zero queue, every read of eve.view), as on the hosts whose collections eve sweeps (jolt, jank, Glojure,
+   ClojureCLR). A finalizer runs wherever the collector runs, and the cycle collector runs at any allocation, inside
+   whatever the interrupted code holds: a release run there that made a keyword deadlocked its thread on basilisp's
+   keyword-intern lock, which the interrupted keyword_from_hash held (MEASURED 2026-12-02, basilisp 0.5.1, Python
+   3.13: eve.atom-block-test hung in its counted-reference test; faulthandler's stack: keyword_from_hash > map val_at >
+   Garbage-collecting > weakref.finalize > the atom handle's release > keyword_from_hash). deque.append takes no lock.
+
+   token answers a fresh object; whatever holds it (eve.view's read cell, an anonymous atom's handle) is collected with
+   it, and its release runs at the next sweep. release must not reach the token's holder (the finalizer holds the
+   release strongly)."
+  (:import collections gc weakref))
+
+(defonce ^:private due
+  ;; the releases of the tokens collected since the last sweep
+  (collections/deque))
 
 (defn available? [] true)
 
 (defn sweep!
-  "Nothing to sweep: weakref.finalize runs its releases itself."
+  "Run the releases of the tokens collected since the last sweep."
   []
-  nil)
+  (loop []
+    (when-let [release (try (.popleft due) (catch python/IndexError _ nil))]
+      (release)
+      (recur))))
 
 (deftype Token [])
 
 (defn token
-  "A fresh object whose collection runs (release)."
+  "A fresh object whose collection queues (release) for a later sweep."
   [release]
+  (sweep!)
   (let [t (Token.)]
-    (weakref/finalize t release)
+    (weakref/finalize t (.-append due) release)
     t))
 
 (defn can-collect?
@@ -29,7 +46,9 @@
   true)
 
 (defn collect!
-  "CPython's cycle collector (a reference count reaching zero has already run its finalizer) (tests)."
+  "CPython's cycle collector (a reference count reaching zero has already queued its release), then the releases
+   (tests)."
   []
   (gc/collect)
+  (sweep!)
   nil)

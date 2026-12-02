@@ -433,6 +433,15 @@
    domain is refused, even where the two domains share a slab (ClojureScript's module slab)."
   nil)
 
+(def ^:dynamic *packing*
+  "While a read's flat delivery packs the value (deliver-raw): a volatile counting the atom handles decoded meanwhile,
+   which hold no count of their own (counted-handle). The pack refuses an atom (it does not cross an IO edge), so a
+   handle decoded there is garbage when the refusal returns — and a count it held would be let go only when the host
+   GC collected it: on CPython, whose traceback keeps the refused attempt's frames in a cycle with the exception, at
+   the cycle collector, long after the read (MEASURED 2026-12-02, basilisp: a deref of {:child atom} held the atom's
+   count one too high until a full collection). deliver-raw answers no value made while one was decoded."
+  nil)
+
 (defn- domain-for-sio
   "The domain state an atom reference read through sio names a block of: the domain a read of this namespace is
    materializing, the one the swap running on this thread writes, else the open domain of that slab."
@@ -793,6 +802,9 @@
   force per commit, ~3.9 ms of an add-5 commit's 17.9 on the bench
   box.)"
   [ds]
+  ;; first the host GC's releases already due (eve.gc/sweep!: a no-op where the host runs them itself): a handle the
+  ;; program let go lets its count go before this flush chooses what to free
+  (egc/sweep!)
   (let [root-r (:root-r ds)
         sio (:sio ds)
         retire-q (:retire-q ds)
@@ -1607,13 +1619,20 @@
    DECISIONS §13) is not packed: an atom is a reference into its domain, which the packer refuses to carry off (it
    does not cross an IO edge), so such a value is delivered as host data whose atoms are their handles (d/eve->clj)."
   [deliver raw]
-  (try
-    (deliver raw)
-    (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/Exception :clje _ :glj go/any
-              :jank jank.runtime.object_ref :default Throwable) ex
-      (if (= :eve.flat.chunk/atom-ref (:type (ex-data ex)))
-        (d/eve->clj raw)
-        (throw ex)))))
+  ;; the pack's handles hold no count (*packing*): it refuses them, and a packing that answered after decoding one
+  ;; would answer an uncounted handle, so that answer is not taken either
+  (let [decoded (volatile! 0)
+        refused (volatile! false)
+        r (try
+            (binding [*packing* decoded] (deliver raw))
+            (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/Exception :clje _ :glj go/any
+                      :jank jank.runtime.object_ref :default Throwable) ex
+              (if (= :eve.flat.chunk/atom-ref (:type (ex-data ex)))
+                (do (vreset! refused true) nil)
+                (throw ex))))]
+    (if (or @refused (pos? @decoded))
+      (d/eve->clj raw)
+      r)))
 
 (defn- read-answer
   "The answer a read gives for raw, read now under the caller's pin: a view
@@ -3038,10 +3057,12 @@
 (defn- counted-handle
   "A handle over the atom at loc of domain ds that may outlive the read it was made in (one read out of a value, a
    watch's): an anonymous block atom's holds a count of its own while the host keeps it (handle-token), so the atom is
-   never freed under it; a named atom's block is the registry's for good, and a slot is the root's: those hold none."
+   never freed under it; a named atom's block is the registry's for good, and a slot is the root's: those hold none.
+   One decoded while a read packs its value holds none either (*packing*: the pack refuses it)."
   [ds loc]
+  (when-let [p *packing*] (vswap! p inc))
   (MmapAtom. ds loc
-             (when (and (block-loc? loc) (egc/available?)
+             (when (and (nil? *packing*) (block-loc? loc) (egc/available?)
                         (zero? (slab/read-i32 (:sio ds) (loc-block loc) ATOM_BLOCK_HASH_OFFSET)))
                (let [sio (:sio ds) blk (loc-block loc)]
                  (tally/hold! sio blk :atom)

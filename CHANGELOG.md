@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`doc/jlog-redo-spec.md` §2, which states the one recovery gap a slot does not have); a domain written by this
   release is not readable by an earlier one, nor by ValueScript's `eve_disk.vs` until it reads `0x21`.
 - **Added: `eve.atom/atom-block`, `eve.atom/same-atom?`; `eve.gc/can-collect?`, `eve.gc/collect!`** (tests).
+- **Fixed (basilisp): a host-GC release no longer runs inside the collector.** `eve.gc`'s `weakref.finalize` callback
+  ran the release wherever CPython's cycle collector ran — at any allocation, inside whatever the interrupted code
+  held; a release that made a keyword deadlocked its thread on basilisp's keyword-intern lock (MEASURED: the
+  atom-block test's counted-reference test hung for over an hour; faulthandler's stack showed the collector inside
+  `keyword_from_hash`). The callback now queues the release and eve runs the queue at `sweep!`, as on jolt, jank,
+  Glojure and ClojureCLR; an atom domain's flush sweeps first. A deref's flat attempt (which refuses an atom) no longer
+  decodes counted atom handles: they were garbage the moment it refused, and held their counts until the host GC
+  collected them.
 
 - **Changed: a reduce over a collection a read answered walks it in place; nothing is packed.** `reduce`,
   `reduce-kv` (and so `transduce`, `into`, `run!`) over a `ViewMap` / `ViewVec` / `ViewSet` read out of an atom hand
