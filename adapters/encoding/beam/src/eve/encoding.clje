@@ -349,14 +349,37 @@
 
 (defn typed-array
   "n elements of eve.array subtype code as the host's typed array: none here
-   (a fresh eve array is slab-backed; typed-aget and typed-aset! are never
-   reached)."
+   (a fresh eve array is slab-backed; typed-aget and typed-aset! below answer
+   for the host's own arrays)."
   [_subtype _n]
   nil)
 
-(defn typed-aget "Never reached here (typed-array)." [_a _subtype _i] nil)
+(defn typed-aget
+  "Element i of the host array a of eve.array subtype code (eve.host's arrays: native memory, one element per width),
+   as the JVM's adapter reads it (an unsigned subtype's value from its two's-complement bits). typed-array makes none
+   here, but the host's own arrays reach these two: eve.flat.freeze writes a frozen chain's header and segment words
+   into a make-bytes array through typed-aset! (subtype 1), and eve.array reads a host array through typed-aget. The
+   \"never reached\" stubs that stood here dropped every store, so a chain read back as zeros: its walk never ended
+   (the parent, 5fd292e) or copied past its end (:badarg, 5e28f8a), measured 2026-12-02 — basilisp's adapter had the
+   same defect."
+  [a subtype i]
+  (case subtype
+    (1 3) (bit-and (aget a i) 0xFF)
+    (2 4 6) (aget a i)
+    5 (bit-and (aget a i) 0xFFFF)
+    7 (bit-and (aget a i) 0xFFFFFFFF)
+    (8 9) (erlang/float (aget a i))))
 
-(defn typed-aset! "Never reached here (typed-array)." [_a _subtype _i v] v)
+(defn typed-aset!
+  "Write v as element i of the host array a of eve.array subtype code (an unsigned value as its two's-complement
+   bits: a :uint8 200 is the byte -56), as the JVM's adapter does (see typed-aget). Answers v."
+  [a subtype i v]
+  (case subtype
+    (1 2 3) (aset a i (unchecked-byte v))
+    (4 5) (aset a i (h/unchecked-short v))
+    (6 7) (aset a i (h/unchecked-int v))
+    (8 9) (aset a i (erlang/float v)))
+  v)
 
 (defn code-points->string
   "The string of a sequence of Unicode code points (a clojerl string is UTF-8: one character per code point) — the
