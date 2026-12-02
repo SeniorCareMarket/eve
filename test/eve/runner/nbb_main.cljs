@@ -49,6 +49,10 @@
     ;; the crypto feature's fast-path rows
     eve.net.crypto-fast-path-test])
 
+(def nbb-tests
+  "The test namespaces only nbb runs: a disk domain from this process and from a fresh nbb one (eve.types-js's nbb arm)."
+  '[eve.nbb-disk-domain-test])
+
 (defmethod t/report [:cljs.test/default :end-run-tests] [m]
   (println :summary (select-keys m [:test :pass :fail :error]))
   ;; a worker's start, when the run started one (the thread contract's (driving) :spawn-ms: the last worker's)
@@ -98,7 +102,7 @@
 (defn -main [& [cmd & args]]
   (case cmd
     "test"  (run (fn []
-                   (let [nses (if (seq args) (map symbol args) shared-tests)]
+                   (let [nses (if (seq args) (map symbol args) (concat shared-tests nbb-tests))]
                      ;; load each (nbb's require is asynchronous), one at a time
                      (-> (reduce (fn [p n] (.then p (fn [_] (require n))))
                                  (js/Promise.resolve nil) nses)

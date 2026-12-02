@@ -457,16 +457,26 @@
        ;; registers the type in its :types registry — constructors and
        ;; instance? resolve — but interns no var for the type name, so
        ;; a consumer's (:refer [~type-name]) throws "does not exist".
-       ;; Capture the type object (via type on a factory instance)
-       ;; into a var of the type's name: SCI's instance? discriminates
-       ;; on the type object, so :refer and instance? both work as on
-       ;; compiled seats. (The raw JS constructor off the prototype
-       ;; does NOT work: SCI shares one constructor across all its
-       ;; types, measured — every instance? would answer true.)
+       ;; Capture the type object into a var of the type's name: SCI's
+       ;; instance? discriminates on the type object, so :refer and
+       ;; instance? both work as on compiled seats. The type's name
+       ;; resolves to that object once its deftype has run, so the let
+       ;; reads it before the def interns the var (a bare (def T T)
+       ;; reads the new var, unbound; measured, nbb 1.6.214). Never
+       ;; through an instance: SCI's type calls the instance's meta, and
+       ;; every method of a type with live fields reads them from eve
+       ;; memory at the instance's offset — a factory instance has none,
+       ;; so (type (T__new nil ...)) read block 0 of class 0 on every
+       ;; load: garbage once the module slabs are installed, and the
+       ;; resolve-dv! nil-DataView crash before them (a script requiring
+       ;; eve.sorted before it opens its domain: test/coop's nbb worker).
+       ;; (The raw JS constructor off the prototype does NOT work
+       ;; either: SCI shares one constructor across all its types,
+       ;; measured — every instance? would answer true.)
        ;; Compiled seats intern the var from deftype itself and skip
        ;; this.
        ~@(when-not declare-type?
-           [`(~'def ~type-name (~'type (~new-name ~@(repeat (+ 2 (count inst-syms)) nil))))
+           [`(~'let [type-object# ~type-name] (~'def ~type-name type-object#))
             `(~'eve.deftype-proto.data/register-type-object! ~type-name ~type-key)])
 
        ;; An instance read from eve memory through slab I/O sio__ (the
