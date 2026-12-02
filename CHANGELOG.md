@@ -22,7 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a value holds it; a named atom for good (the registry holds its block). `(e/atom v)` inside a `swap!`'s function
   makes the atom in that swap's domain. Slots 1–255 of a domain written before stay readable and writable; a slot
   atom cannot be stored in a value. On disk, a block atom's commit is a redo commit whose delta is keyed by its block
-  (`doc/jlog-redo-spec.md` §2, which states the one recovery gap a slot does not have); a domain written by this
+  (`doc/jlog-redo-spec.md` §2), and every checkpoint's ANCHOR states each live block atom's root word, which recovery
+  lays down before the prefix replays (a word the slab kept from a commit past the prefix is never trusted; an anchor
+  that states many atoms is a run of slots); a domain written by this
   release is not readable by an earlier one, nor by ValueScript's `eve_disk.vs` until it reads `0x21`.
 - **Added: `eve.atom/atom-block`, `eve.atom/same-atom?`; `eve.gc/can-collect?`, `eve.gc/collect!`** (tests).
 - **Fixed (basilisp): a host-GC release no longer runs inside the collector.** `eve.gc`'s `weakref.finalize` callback

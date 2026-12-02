@@ -52,11 +52,20 @@ slots 0–255). Recovery, in log order, after each record's redo: a block delta 
 whatever the word held, as a slot delta sets its slot in the fold — only after the block's newest making record and
 only where the block still reads as that atom (kind byte `0x21`, its name hash), so a block freed and handed out
 again (as another atom, or as a node a forced commit wrote, whose bytes are not in the log) is never written.
-**The gap a slot does not have:** the table is reinstalled whole from the log, but a block's word is trusted where
-no prefix delta names it — an atom with no acknowledged commit since the anchor keeps the word the slab holds, which a
-commit past the prefix (never acknowledged) may have written; after a power loss that wrote that word's page but not
-its value's, the word would name unwritten blocks. The torn-write fuzz (`eve.jlog-fuzz-test`) passes; closing the gap
-needs the anchor to state those words (open).
+**The anchor states every block atom's word** (closed 2026-12-02; before, a gap a slot does not have). A commit's CAS
+lands before its record is written, so the slab can hold a block's `+4` word from a commit past the prefix, never
+acknowledged — after a power loss that wrote that word's page but not its value's, the word names unwritten blocks
+(MEASURED 2026-12-02 at `1dc9068`: such a word read back after recovery as "mmap-atom: unknown root value type-id").
+An ANCHOR body carries, after the table and the request ids, a statement per block atom — `BLK1`, a count, then
+`[loc root hash]` each: the newest anchor's statements folded with the deltas keyed by block since (a making record
+states its atom with root NIL), less the atoms the tally freed (a block no longer allocated, or no longer reading as
+that atom: its count reached zero only after the commit that let its last holder go was acknowledged, so no state
+recovery restores names it). Recovery lays the anchor's words down (where the block still reads as that atom) before
+the prefix replays over them, so a word no prefix delta names is the anchor's. An anchor that states many atoms is a
+run of slots, read whole or not at all (`read-anchor`); the checkpoint reserves a run as wide as it can be (the
+newest anchor's statements and one per record since at most), and refuses to start past half the ring (a larger
+`:jlog-slots` then: 1024 slots state about 170,000 atoms). `eve.jlog-domain-test`: a planted word recovers to the
+anchor's, a 600-atom anchor spans a run, freed anonymous atoms leave the next anchor.
 
 ## 3. The commit (J1)
 

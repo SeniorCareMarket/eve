@@ -534,18 +534,45 @@
             (do (when (> spins 20) (mem/-wait-i32! (:r log) H_DURABLE d 1))
                 (recur ws (inc spins)))))))))
 
+(declare concat-bodies)
+
+(defn read-anchor
+  "The ANCHOR whose first slot is SEQ, its parts' bodies joined (an anchor that states many block atoms is a run of
+   slots, as a large commit is), with :cnt its slot count; nil when it is not a whole, valid ANCHOR."
+  [log seq]
+  (when-let [rec (read-record log seq)]
+    (when (== K_ANCHOR (:kind rec))
+      (let [part (:part rec)
+            cnt (bit-and part 0xFFFF)]
+        (cond
+          (zero? part) (assoc rec :cnt 1)
+          (or (< cnt 2) (not (== part (part-word 0 cnt)))) nil
+          :else
+          (let [run (mapv (fn [i] (read-record log (i32/i32 (+ seq i)))) (range cnt))]
+            (when (every? (fn [i]
+                            (let [p (nth run i)]
+                              (and p
+                                   (== (:part p) (part-word i cnt))
+                                   (== (:kind p) K_ANCHOR)
+                                   (== (:writer p) (:writer rec))
+                                   (== (:label p) (:label rec)))))
+                          (range cnt))
+              (assoc rec :part 0 :cnt cnt :body (concat-bodies (map :body run))))))))))
+
 (defn recovery-prefix
-  "[anchor & records] — the newest valid ANCHOR in the ring and the records of the consecutive seqs after it (the
-   first missing or invalid seq ends it); nil when no ANCHOR survives."
+  "[anchor & records] — the newest valid ANCHOR in the ring (read-anchor: a whole run) and the records of the
+   consecutive seqs after it (the first missing or invalid seq ends it); nil when no ANCHOR survives."
   [log]
   (let [anchors (keep (fn [i] (let [rec (decode-at log i nil)]
-                                (when (and rec (== K_ANCHOR (:kind rec))) rec)))
+                                (when (and rec (== K_ANCHOR (:kind rec))
+                                           (zero? (bit-and (bit-shift-right (:part rec) 16) 0xFFFF)))
+                                  (read-anchor log (:seq rec)))))
                       (range (:n log)))]
     (when (seq anchors)
       (let [ref (:seq (first anchors))
             a (reduce (fn [best rec] (if (pos? (serial- (serial- (:seq rec) ref) (serial- (:seq best) ref))) rec best))
                       anchors)]
-        (cons a (loop [s (i32/i32 (inc (:seq a)))
+        (cons a (loop [s (i32/i32 (+ (:seq a) (:cnt a)))
                        acc []]
                   (if-let [rec (read-record log s)]
                     (recur (i32/i32 (inc s)) (conj acc rec))
@@ -731,18 +758,66 @@
           (recur (next rs) label))
         [t label]))))
 
+(def ^:const BLK_TAG 0x424C4B31)            ;; "BLK1": an anchor's block-atom statements
+
 (defn encode-anchor-body
   "An ANCHOR body: the whole atom table; with RIDS ({client seq}, at most ANCHOR_RIDS_MAX clients: the highest
-   clients kept), the request-id table after it."
-  ([table] (encode-anchor-body table nil))
-  ([^bytes table rids]
+   clients kept), the request-id table after it; with BLOCKS ([loc root hash] each: an atom block's key, its root
+   pointer, its name hash — FORMAT-DECISIONS §13), the block statements after that, BLK_TAG count then the triples."
+  ([table] (encode-anchor-body table nil nil))
+  ([table rids] (encode-anchor-body table rids nil))
+  ([^bytes table rids blocks]
    (let [rids (when (seq rids) (take ANCHOR_RIDS_MAX (sort-by (comp - key) rids)))
-         [b i32! bytes!] (body-writer (+ (alength table) (if rids (+ 8 (* 8 (count rids))) 0)))]
+         blocks (when (seq blocks) (vec blocks))
+         [b i32! bytes!] (body-writer (+ (alength table)
+                                         (if rids (+ 8 (* 8 (count rids))) 0)
+                                         (if blocks (+ 8 (* 12 (count blocks))) 0)))]
      (bytes! table)
      (when rids
        (i32! RID_TAG) (i32! (count rids))
        (doseq [[c q] rids] (i32! c) (i32! q)))
+     (when blocks
+       (i32! BLK_TAG) (i32! (count blocks))
+       (doseq [[loc root hash] blocks] (i32! loc) (i32! root) (i32! hash)))
      b)))
+
+(defn anchor-max-bytes
+  "The largest ANCHOR body that states N-BLOCKS block atoms (the table, a full request-id table, the statements)."
+  [n-blocks]
+  (+ TABLE_BYTES 8 (* 8 ANCHOR_RIDS_MAX) 8 (* 12 n-blocks)))
+
+(defn parts-for
+  "The slots a body of LEN bytes takes."
+  [len]
+  (max 1 (quot (+ len (dec REC_MAX_BODY)) REC_MAX_BODY)))
+
+(defn anchor-blocks
+  "An ANCHOR record's block statements, [loc root hash] each ([] for none: an anchor written before them)."
+  [anchor]
+  (let [^bytes b (:body anchor)
+        n (if b (alength b) 0)
+        p (if (and (>= n (+ TABLE_BYTES 8)) (== (get-i32 b TABLE_BYTES) (i32/i32 RID_TAG)))
+            (+ TABLE_BYTES 8 (* 8 (get-i32 b (+ TABLE_BYTES 4))))
+            TABLE_BYTES)]
+    (if (and (>= n (+ p 8)) (== (get-i32 b p) (i32/i32 BLK_TAG)))
+      (let [k (min (get-i32 b (+ p 4)) (quot (- n p 8) 12))]
+        (mapv (fn [i] (let [q (+ p 8 (* 12 i))] [(get-i32 b q) (get-i32 b (+ q 4)) (get-i32 b (+ q 8))]))
+              (range k)))
+      [])))
+
+(defn fold-blocks
+  "{loc [root hash]}: ANCHOR's block statements with RECS' (logical records, in log order) deltas keyed by block
+   applied — a making record states the new atom (root NIL), a commit its new root — the newest per block."
+  [anchor recs]
+  (reduce (fn [m rec]
+            (let [^bytes b (:body rec)]
+              (if (and (or (== K_COMMIT (:kind rec)) (== K_NOREDO (:kind rec)))
+                       b (>= (alength b) 16)
+                       (neg? (get-i32 b 0)))
+                (assoc m (get-i32 b 0) [(get-i32 b 8) (get-i32 b 12)])
+                m)))
+          (into {} (map (fn [[loc root hash]] [loc [root hash]])) (anchor-blocks anchor))
+          recs))
 
 (defn anchor-rids
   "An ANCHOR record's request-id table {client seq} ({} for none)."

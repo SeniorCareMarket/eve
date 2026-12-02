@@ -8,11 +8,16 @@
    dead process's leftovers (H5); a log of the wrong magic refused; and the
    legacy <base>.journal migrated."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
+            [eve.alpha :as e]
             [eve.atom :as a]
+            [eve.gc :as egc]
             [eve.jlog :as jlog]
             [eve.process :as proc]
+            [eve.slab-io :as slab]
             [eve.test-scratch :as scratch]
             [eve.tally :as tally]
+            [eve.view :as view]
+            [eve.deftype-proto.alloc :as alloc]
             [eve.deftype-proto.data :as d])
   (:import [java.io File RandomAccessFile]
            [java.nio.file Files StandardCopyOption CopyOption]))
@@ -278,6 +283,99 @@
           y2 (a/lookup-or-create-mmap-atom! dom2 "t/y" 0)]
       (is (= [30 30] [@x2 @y2]) "an anchor folded from the ring, then the prefix after it")
       (a/close-atom-domain! dom2))))
+
+;; A block atom's root word lives in the slab (FORMAT-DECISIONS §13): recovery must not trust it where no delta of the
+;; prefix names the atom (doc/jlog-redo-spec.md §2). A commit's CAS lands before its record is written, so a process
+;; that dies between the two can leave the word naming a root whose blocks never reached the disk; the anchor states
+;; every block atom's word, and recovery lays the anchor's words down before the prefix replays.
+
+(defn- plant-unwritten-root!
+  "X's +4 word as a commit past the prefix leaves it after a power loss: the word's page reached the disk, its value's
+   blocks never did (a block of junk stands for them) and its record was never written."
+  [ds x]
+  (let [sio (:sio ds)
+        junk (slab/alloc! sio 32)]
+    (slab/write-bytes! sio junk 0 (byte-array 32 (byte -1)))
+    (slab/write-i32! sio (#'a/loc-block (a/-atom-slot-idx x)) 4 junk)))
+
+(deftest a-block-word-no-prefix-delta-names-comes-from-the-anchor
+  (let [base (fresh-base)
+        dom (a/persistent-atom-domain base)
+        x (a/lookup-or-create-mmap-atom! dom "t/x" 0)
+        y (a/lookup-or-create-mmap-atom! dom "t/y" 0)
+        ds (#'a/atom-domain-state dom)]
+    (is (neg? (a/-atom-slot-idx x)) "a named atom is a block (FORMAT-DECISIONS §13)")
+    (reset! x {:v [1 2 3] :s "acknowledged"})
+    (#'a/jlog-checkpoint! ds)
+    ;; the prefix after the anchor names y only
+    (swap! y inc)
+    (plant-unwritten-root! ds x)
+    (halt! dom base)
+    (let [dom2 (reopen base)
+          x2 (a/lookup-or-create-mmap-atom! dom2 "t/x" 0)
+          y2 (a/lookup-or-create-mmap-atom! dom2 "t/y" 0)]
+      (is (= {:v [1 2 3] :s "acknowledged"} @x2) "x's word is the anchor's, not the one the slab kept")
+      (is (= 1 @y2) "y's delta in the prefix replays over the anchor")
+      (swap! x2 assoc :after true)
+      (a/close-atom-domain! dom2))
+    (let [dom3 (reopen base)
+          x3 (a/lookup-or-create-mmap-atom! dom3 "t/x" 0)]
+      (is (= {:v [1 2 3] :s "acknowledged" :after true} @x3) "a commit after the recovery lands on the restored root")
+      (a/close-atom-domain! dom3))))
+
+(deftest an-anchor-of-many-block-atoms-spans-a-run-of-slots
+  (let [base (fresh-base)
+        dom (a/persistent-atom-domain base)
+        n 600
+        xs (mapv (fn [i] (a/lookup-or-create-mmap-atom! dom (str "t/a" i) 0)) (range n))
+        ds (#'a/atom-domain-state dom)
+        log (log-of dom)]
+    (doseq [[i x] (map-indexed vector xs)] (reset! x {:i i}))
+    (#'a/jlog-checkpoint! ds)
+    (is (< 1 (bit-and 0xFFFF (:part (jlog/read-record log (jlog/anchor-seq log)))))
+        "the anchor (a table, then a statement per block atom) is a run of slots")
+    (is (= (set (map a/-atom-slot-idx xs))
+           (set (map first (jlog/anchor-blocks (jlog/read-anchor log (jlog/anchor-seq log))))))
+        "the anchor states every block atom of the domain")
+    (doseq [i [0 333 599]] (plant-unwritten-root! ds (nth xs i)))
+    (halt! dom base)
+    (let [dom2 (reopen base)]
+      (is (every? (fn [i] (= {:i i} @(a/lookup-or-create-mmap-atom! dom2 (str "t/a" i) 0))) (range n))
+          "every atom reads its acknowledged value")
+      (a/close-atom-domain! dom2))))
+
+(deftest an-anchor-names-no-atom-the-tally-freed
+  ;; an atom freed by the tally was unreachable in every state recovery can restore (its last holder's commit was in
+  ;; the prefix before its count reached zero), so a checkpoint drops its statement: anchors stay the size of the live
+  ;; atoms, however many anonymous atoms come and go
+  (if-not (and (egc/available?) (egc/can-collect?))
+    (is true "this host cannot force a collection from a test")
+    (let [mode (view/read-end-mode)]
+      (view/set-read-end! :commit)
+      (try
+        (let [base (fresh-base)
+              dom (a/persistent-atom-domain base)
+              x (a/lookup-or-create-mmap-atom! dom "t/x" {})
+              ds (#'a/atom-domain-state dom)
+              log (log-of dom)
+              blks (volatile! [])]
+          (dotimes [i 20]
+            (swap! x (fn [m] (let [h (e/atom [i])] (vswap! blks conj (a/atom-block h)) (assoc m :k h))))
+            (swap! x dissoc :k))
+          (is (loop [i 0]
+                (egc/collect!)
+                (egc/sweep!)
+                (#'a/flush-zero-queue! ds)
+                (cond (not-any? #(alloc/allocated? (:sio ds) %) (distinct @blks)) true
+                      (< i 100) (recur (inc i))
+                      :else false))
+              "the anonymous atoms are freed once the GC collected their handles")
+          (#'a/jlog-checkpoint! ds)
+          (is (= #{(a/-atom-slot-idx x)}
+                 (set (map first (jlog/anchor-blocks (jlog/read-anchor log (jlog/anchor-seq log))))))
+              "the anchor states the live atom only")
+          (a/close-atom-domain! dom))
+        (finally (view/set-read-end! mode))))))
 
 (defn- build-domain!
   "t/x to 41 then 42 on a jlog domain, closed cleanly; answers the root table

@@ -1156,43 +1156,83 @@
                  (jlog/encode-commit-body delta blocks pins))
     (jlog-await! ds seq)))
 
+(defn- reads-as-atom?
+  "Is BLK allocated and does it read as the atom block of name hash HASH (kind byte 0x21, FORMAT-DECISIONS §13)?"
+  [sio blk hash]
+  (and (alloc/allocated? sio blk)
+       (== ser/ATOM_BLOCK_TYPE_ID (slab/read-u8 sio blk 0))
+       (== hash (slab/read-i32 sio blk ATOM_BLOCK_HASH_OFFSET))))
+
+(defn- live-block-statements
+  "The block statements an ANCHOR carries, [loc root hash] each in loc order: BLOCKS ({loc [root hash]},
+   eve.jlog/fold-blocks) less the atoms the tally freed — a block no longer allocated, or no longer reading as that
+   atom. Such an atom is unreachable in every state recovery can restore: its count reached zero only after the
+   commit that let its last holder go was acknowledged, so the prefix holds that commit and no recovered value names
+   the atom (doc/jlog-redo-spec.md §2)."
+  [sio blocks]
+  (into [] (keep (fn [[loc [root hash]]] (when (reads-as-atom? sio (loc-block loc) hash) [loc root hash])))
+        (sort-by key blocks)))
+
 (defn- jlog-checkpoint!
-  "A checkpoint (half the ring past the newest anchor, sync!, close; doc/jlog-redo-spec.md §5): reserve a seq, wait
-   until every seq before it is durable, force the whole domain, then write an ANCHOR there — the newest anchor's
-   table folded with every delta between — wait until it is durable and advance the anchor. A batch's deferred drops
-   go after."
+  "A checkpoint (half the ring past the newest anchor, sync!, close; doc/jlog-redo-spec.md §5): reserve a run of
+   seqs, wait until every seq before it is durable, force the whole domain, then write an ANCHOR there — the newest
+   anchor's table folded with every delta between, and a statement of every live block atom's root word (the newest
+   anchor's statements folded with the deltas keyed by block, less the atoms the tally freed) — wait until it is
+   durable and advance the anchor. The run is as wide as the anchor can be: the statements the newest anchor holds and
+   one per record since at most (the ring's slots). A batch's deferred drops go after."
   [ds]
   (let [log (:log (:journal ds))
-        seq (jlog-reserve! ds true)]
+        bound (+ (count (jlog/anchor-blocks (jlog/read-anchor log (jlog/anchor-seq log)))) (:n log))
+        cnt (jlog/parts-for (jlog/anchor-max-bytes bound))
+        _ (when (> cnt (quot (:n log) 2))
+            (throw (ex-info (str "eve.jlog: an anchor stating this domain's block atoms takes " cnt " slots, past half"
+                                 " the log's " (:n log) ": open the domain with a larger :jlog-slots")
+                            {:slots cnt :log-slots (:n log)})))
+        seq (jlog-reserve! ds true cnt)]
     (jlog-await! ds (i32/i32 (dec seq)))
     (jlog-force-domain! ds)
     (let [a (jlog/anchor-seq log)
-          anchor (jlog/read-record log a)
-          recs (loop [s (i32/i32 (inc a)) acc []]
+          anchor (jlog/read-anchor log a)
+          recs (loop [s (i32/i32 (+ a (or (:cnt anchor) 1))) acc []]
                  (if (== s seq) acc (recur (i32/i32 (inc s)) (conj acc (jlog/read-record log s)))))
           lrecs (jlog/logical (remove nil? recs))
           [table label] (jlog/fold anchor lrecs)
-          rids (merge-with max (jlog/fold-rids anchor lrecs) (some-> (:rids (:journal ds)) deref))]
-      (when (jlog-write! ds seq jlog/K_ANCHOR label (jlog/encode-anchor-body table rids))
-        (jlog-await! ds seq)
+          rids (merge-with max (jlog/fold-rids anchor lrecs) (some-> (:rids (:journal ds)) deref))
+          blocks (live-block-statements (:sio ds) (jlog/fold-blocks anchor lrecs))]
+      (when (jlog-write! ds seq jlog/K_ANCHOR label (jlog/encode-anchor-body table rids blocks) cnt)
+        (jlog-await! ds (i32/i32 (+ seq (dec cnt))))
         (jlog/advance-anchor! log seq)))
     (jlog-drop-pending! ds)))
 
 (defn- jlog-anchor-fresh!
-  "Lay down a fresh ANCHOR of the root's table (and RIDS, the request-id table recovery folded) at the log's tail (a
-   new log, or recovery's end): reserve, write, force, advance. Run with no live writer (create, or under the
-   recovery hold)."
-  ([root-r log] (jlog-anchor-fresh! root-r log nil))
-  ([root-r log rids]
-   (let [{:keys [seq]} (jlog/reserve! log 0 0 (constantly false) d/HEARTBEAT_TIMEOUT_MS)
-         table (mem/-read-bytes root-r d/ATOM_TABLE_START jlog/TABLE_BYTES)]
-     (jlog/claim-seal! log seq 0)
-     (jlog/write-slot! log seq (jlog/encode-record seq jlog/K_ANCHOR (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)
-                                                   (:nonce log) 0 (jlog/encode-anchor-body table rids)))
-     (jlog/release! log seq)
+  "Lay down a fresh ANCHOR of the root's table (and RIDS, the request-id table recovery folded, and BLOCKS, the block
+   statements recovery folded) at the log's tail (a new log, or recovery's end): reserve its run, write, force,
+   advance. Run with no live writer (create, or under the recovery hold)."
+  ([root-r log] (jlog-anchor-fresh! root-r log nil nil))
+  ([root-r log rids blocks]
+   (let [table (mem/-read-bytes root-r d/ATOM_TABLE_START jlog/TABLE_BYTES)
+         body (jlog/encode-anchor-body table rids blocks)
+         cnt (jlog/parts-for (alength ^bytes body))
+         {:keys [seq]} (jlog/reserve-run! log 0 cnt (constantly false) d/HEARTBEAT_TIMEOUT_MS nil)
+         parts (if (> cnt 1) (jlog/split-body body cnt) [body])
+         label (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)]
+     (dotimes [i cnt]
+       (let [s (i32/i32 (+ seq i))]
+         (jlog/claim-seal! log s 0)
+         (jlog/write-slot! log s (jlog/encode-record s jlog/K_ANCHOR label (:nonce log) 0 (nth parts i)
+                                                     (jlog/part-word i cnt)))
+         (jlog/release! log s)))
      (jlog/force-through! log)
      (jlog/advance-anchor! log seq)
      seq)))
+
+(defn- lay-block-word!
+  "Set the root word of the atom block at LOC to ROOT where the block still reads as that atom (HASH): recovery's write
+   of a word the log states."
+  [sio loc root hash]
+  (let [blk (loc-block loc)]
+    (when (reads-as-atom? sio blk hash)
+      (slab/write-i32! sio blk ATOM_BLOCK_PTR_OFFSET root))))
 
 (defn- replay-block-delta!
   "Recovery's replay of one delta keyed by block (FORMAT-DECISIONS §13; doc/jlog-redo-spec.md §2), in log order after
@@ -1205,11 +1245,7 @@
   (when (and (neg? slot)
              (not (== old CLAIMED_SENTINEL))
              (let [b (get born slot)] (or (nil? b) (pos? (i32/i32 (- seq b))))))
-    (let [blk (loc-block slot)]
-      (when (and (alloc/allocated? sio blk)
-                 (== ser/ATOM_BLOCK_TYPE_ID (slab/read-u8 sio blk 0))
-                 (== hash (slab/read-i32 sio blk ATOM_BLOCK_HASH_OFFSET)))
-        (slab/write-i32! sio blk ATOM_BLOCK_PTR_OFFSET new)))))
+    (lay-block-word! sio slot new hash)))
 
 (defn- jlog-replay!
   "Recovery of a log (doc/jlog-redo-spec.md §6), under the recovery hold, no live writer: the newest anchor and
@@ -1231,6 +1267,11 @@
                      {} (jlog/logical recs))]
     (when anchor
       (alloc/refresh! sio)
+      ;; every block atom's root word as the anchor states it, before the prefix replays over it: a word no delta of
+      ;; the prefix names is the anchor's, never one the slab kept from a commit past the prefix (doc/jlog-redo-spec.md
+      ;; §2; a making record's redo in the prefix rewrites its block whole)
+      (doseq [[loc root hash] (jlog/anchor-blocks anchor)]
+        (lay-block-word! sio loc root hash))
       (doseq [rec (jlog/logical recs)
               :when (or (== jlog/K_COMMIT (:kind rec))
                         ;; a delta-only record keyed by block (a forced commit's) is replayed onto its block too
@@ -1260,7 +1301,8 @@
       ;; later recovery would read them as the prefix's continuation
       (jlog/void-from! log next)
       (jlog/rebuild-header! log next)
-      (jlog-anchor-fresh! root-r log (when anchor (jlog/fold-rids anchor (jlog/logical recs))))
+      (jlog-anchor-fresh! root-r log (when anchor (jlog/fold-rids anchor (jlog/logical recs)))
+                          (when anchor (live-block-statements sio (jlog/fold-blocks anchor (jlog/logical recs)))))
       (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET))))
 
 (defn- domain-live?

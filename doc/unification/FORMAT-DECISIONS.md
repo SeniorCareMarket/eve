@@ -465,4 +465,6 @@ fills in what the list above left open:
   keyed by the block (old CLAIMED −2, new NIL) whose redo is the block's 32 bytes, durable before use (on a durable
   domain without a log, the block is forced). Recovery sets a block's `+4` to its delta's new, in log order, only
   after its newest making record and only where the block still reads as that atom (`replay-block-delta!`).
-  `doc/jlog-redo-spec.md` §2 states the one gap a slot does not have (open).
+  Every ANCHOR also states each live block atom's word (`BLK1` after the request ids: `[loc root hash]` each), and
+  recovery lays those words down before the prefix replays, so a word no prefix delta names is the anchor's, never
+  one a commit past the prefix left in the slab (`doc/jlog-redo-spec.md` §2; closed 2026-12-02).
