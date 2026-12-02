@@ -33,3 +33,13 @@ still packs the subtree: a `seq` over a read that walks in place is the next opt
 Basilisp: the handoff tip fails the first probe (`KeyError: ["w0" 2]`, the flat-map `Mapping` bug fixed in `c97d6d9`);
 the release runs all eight. jank: both trees fail the first probe (a pack meeting `nil` in the `seq` read-back:
 `-rep of IFlatHandle … nil`) — jank's, open.
+
+## The seq change, 2026-12-01/02 (US Eastern), release `5fd292e8` → `a3901cab`
+
+`a3901cab`: a `seq` over a read walks it in place (what `first`, `map`, `filter`, `sort-by`, `for`, `doseq`, `keys`,
+`vals` consume). Three fresh processes a side interleaved, 11:50–11:57 PM ET, load 1.2; ns per unit; result hashes
+equal. `snapshot_to_sink` (its read-back is a `sort-by` over the read, then `for`): babashka 9.54 M → 2.48 M (3.85×,
+disjoint), jolt 173,000 → 125,500 (1.38×, disjoint), JVM 77,000 → 47,500 (1.62×, ranges overlap; 85 → 77 KB a unit),
+nbb 1.31 M → 1.15 M (1.14×, overlap). The six IO↔atom workloads: unchanged (they consume through `reduce`/`into`,
+already in place). Every other probe within noise; the two disjoint slowdowns of the full run did not reproduce alone
+(JVM `atom_vec_conj` 93/49/58 → 74/54/52 ms; babashka `events_to_sink` 277/287/271 → 266/314/289 ms).
