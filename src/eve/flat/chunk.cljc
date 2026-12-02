@@ -479,6 +479,10 @@
 (defn to-rep
   "A plain value (or a flat handle) as a rep tree."
   [v]
+  ;; an atom (FORMAT-DECISIONS §13) is a reference into its domain: it does not cross an IO edge
+  (when (d/atom-ref? v)
+    (throw (ex-info "flat chunk: an eve atom is a reference into its domain; it does not cross an IO edge"
+                    {:type ::atom-ref})))
   (let [nom (convert-nominal-rep v)
         rep (cond
               (flat-handle? v) (-rep v)

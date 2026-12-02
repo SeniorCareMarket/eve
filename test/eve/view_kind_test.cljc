@@ -297,3 +297,20 @@
       #?(:bb nil :default (is (= [[1 2] [1 2] [3 4]] (mapv (comp vec :b) out))))
       #?(:lpy nil
          :default (is (= [(first stored) (first stored) (second stored)] (vec (d/eve->clj out))))))))
+
+(deftest named-atoms-share-the-default-domain-and-a-read-moves-between-them
+  ;; the operator's case (2026-12-01): "(def a (e/atom ::a {:maps [{:x 1}]})) (def b (e/atom ::b [])) (swap! b conj
+  ;; (first (:maps @a))) — That should be the default domain ... So, that should 'just work' and not throw, on all eve
+  ;; targets." Every in-process atom is a slot of the one default heap domain; a value read out of one and stored into
+  ;; another is that domain's, so the store shares it.
+  (let [a (e/atom ::vk-dd-a nil)
+        b (e/atom ::vk-dd-b nil)]
+    (reset! a {:maps [{:x 1}]})
+    (reset! b [])
+    (is (identical? (ea/atom-sio a) (ea/atom-sio b)) "two named in-process atoms are one domain")
+    (swap! b conj (first (:maps @a)))
+    (is (= 1 (count @b)))
+    (is (= 1 (:x (first @b))))
+    #?(:lpy nil :default (is (= [{:x 1}] (d/eve->clj @b))))
+    (testing "and a's value is unchanged"
+      (is (= 1 (:x (first (:maps @a))))))))

@@ -44,3 +44,17 @@
                 (swap! registry assoc (java.lang.ref.WeakReference. t queue) release)
                 t)
       :else nil)))
+
+(defn can-collect?
+  "Can a caller force a collection here (tests)?"
+  []
+  (available?))
+
+(defn collect!
+  "Ask the host GC for a full collection, give the Cleaner a moment to run its releases, then sweep (tests: a release
+   runs once its object is collected)."
+  []
+  (System/gc)
+  (Thread/sleep 20)
+  (sweep!)
+  nil)

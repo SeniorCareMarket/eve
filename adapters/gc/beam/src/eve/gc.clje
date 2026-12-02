@@ -30,3 +30,10 @@
     (let [id (swap! counter inc)]
       (swap! registry assoc id release)
       (nif/new-box id))))
+
+(defn can-collect?
+  "Can a caller force a collection here (tests)? Not from this adapter."
+  []
+  false)
+
+(defn collect! [] nil)

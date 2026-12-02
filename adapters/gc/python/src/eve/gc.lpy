@@ -5,7 +5,7 @@
 
    token answers a fresh object; whatever holds it (eve.view's read cell) is collected with it, and release runs then.
    release must not reach the token's holder (the finalizer holds the release strongly)."
-  (:import weakref))
+  (:import gc weakref))
 
 (defn available? [] true)
 
@@ -22,3 +22,14 @@
   (let [t (Token.)]
     (weakref/finalize t release)
     t))
+
+(defn can-collect?
+  "Can a caller force a collection here (tests)?"
+  []
+  true)
+
+(defn collect!
+  "CPython's cycle collector (a reference count reaching zero has already run its finalizer) (tests)."
+  []
+  (gc/collect)
+  nil)

@@ -158,6 +158,9 @@
       0x1D []
       0x1E []
       0x1F (varr-children sio off)
+      ;; an atom (FORMAT-DECISIONS §13) held as a value's whole root: a reference to another atom, whose own value is
+      ;; that atom's (never this value's to reach)
+      0x21 []
       (deftype-children sio off t))))
 
 (defn children

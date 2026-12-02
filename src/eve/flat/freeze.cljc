@@ -1913,6 +1913,8 @@
   ;; deftype delivers as its flat sister, never as a copy placed into a
   ;; private heap domain
   (cond
+    ;; an atom's handle (FORMAT-DECISIONS §13) is a reference into its domain: delivered as itself
+    (d/atom-ref? v) v
     ;; already flat: a frozen subtree delivers as its opened
     ;; handle (whose bytes were copied out of the slab — the
     ;; handle owns them); a heap flat handle delivers as itself.

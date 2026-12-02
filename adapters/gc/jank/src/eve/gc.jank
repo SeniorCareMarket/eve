@@ -70,3 +70,8 @@ namespace eve_gc {
   "Run a full collection and its finalizers (tests)."
   []
   (cpp/eve_gc.collect))
+
+(defn can-collect?
+  "Can a caller force a collection here (tests)?"
+  []
+  true)

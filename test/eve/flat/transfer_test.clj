@@ -56,8 +56,8 @@
   (ea/read-pinned a (fn [v] (get v k))))
 
 (defn- root-ptr [a]
-  (mem/-load-i32 (:root-r (ea/-domain-state a))
-                 (d/atom-slot-offset (ea/-atom-slot-idx a) d/ATOM_SLOT_PTR_OFFSET)))
+  ;; the root pointer where the atom keeps it (a slot's word, or its block's: FORMAT-DECISIONS §13)
+  (second (ea/version a)))
 
 (defn- free-counts
   "Per-class free-block counts of a's domain, classes 0-5."

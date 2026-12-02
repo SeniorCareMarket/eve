@@ -66,7 +66,9 @@
    ;; the array and object types, so their blocks read back in any value
    [eve.array :as arr]
    [eve.obj]
-   [eve.deftype-proto.macros :as eve]))
+   [eve.deftype-proto.macros :as eve]
+   ;; the host GC's hold of an anonymous atom's count (FORMAT-DECISIONS §13)
+   [eve.gc :as egc]))
 
 ;; ---------------------------------------------------------------------------
 ;; Constants
@@ -397,6 +399,51 @@
 
 (declare park-fn)
 
+;; The open domains by slab (FORMAT-DECISIONS §13): an atom reference read
+;; out of a value names a block of the slab it was read from, and its handle
+;; needs that slab's domain state. [[slab-root ds] ...], matched by identity
+;; on the slab's domain root (a host slab context no host's map may be asked
+;; to hash, as eve.tally's parkers). A process whose in-process domains share
+;; one slab (ClojureScript's module slab) answers the first registered: the
+;; default heap domain and a disk domain register at the front.
+
+(defonce ^:private domain-registry (clojure.core/atom []))
+
+(defn- register-domain!
+  "ds answers its slab's atom references (front?: before every domain registered already)."
+  [ds front?]
+  (let [root (alloc/domain-root (:sio ds))]
+    (swap! domain-registry (fn [rs] (let [rs (filterv (fn [[_ x]] (not (identical? x ds))) rs)]
+                                      (if front? (into [[root ds]] rs) (conj rs [root ds])))))
+    nil))
+
+(defn- unregister-domain!
+  [ds]
+  (swap! domain-registry (fn [rs] (filterv (fn [[_ x]] (not (identical? x ds))) rs)))
+  nil)
+
+(def ^:dynamic *reading-domain*
+  "The domain state a read of this namespace is materializing a value of (a deref's delivery, read-pinned's f): an
+   atom reference decoded meanwhile is that domain's. (A process whose in-process domains share one slab —
+   ClojureScript's module slab — cannot tell them apart by the slab a block is in.)"
+  nil)
+
+(def ^:dynamic *store-domain*
+  "The domain state a swap attempt writes (its f and the write of its new value): a store of an atom of another
+   domain is refused, even where the two domains share a slab (ClojureScript's module slab)."
+  nil)
+
+(defn- domain-for-sio
+  "The domain state an atom reference read through sio names a block of: the domain a read of this namespace is
+   materializing, the one the swap running on this thread writes, else the open domain of that slab."
+  [sio]
+  (let [root (alloc/domain-root (or sio (ser/default-sio)))
+        mine? (fn [ds] (and (map? ds) (identical? root (alloc/domain-root (:sio ds)))))]
+    (or (let [r *reading-domain*] (when (mine? r) r))
+        (let [p d/*parent-atom*] (when (mine? p) p))
+        (some (fn [[r ds]] (when (identical? r root) ds)) @domain-registry)
+        (throw (ex-info "eve: an atom reference read from a slab no open domain of this process holds" {})))))
+
 #?(:jolt
    (do
      ;; jolt: a mutable pin table (threads + views) and one publish of the worker-slot
@@ -700,9 +747,13 @@
             ;; PROTOTYPE (step 2): what swap! does with a slab-backed value of ANOTHER domain — :throw (today's
             ;; behaviour), :copy (materialize it under the reader's pin and write it here) or :zip (lane T1:
             ;; detach and place it block for block). set-foreign-policy!
-            :foreign-policy (clojure.core/atom :throw)}]
+            :foreign-policy (clojure.core/atom :throw)
+            ;; the registry's names this process has read (name -> loc), shared by every MmapAtomDomain over ds
+            :names (clojure.core/atom {})}]
     ;; a reference an eve-deftype writes in place into one of this domain's blocks parks what reaches 0 here
     (tally/register-parker! sio (park-fn ds))
+    ;; the atom references read out of this domain's values are its atoms (a disk domain first: it is its slab's)
+    (register-domain! ds (some? base-path))
     ds))
 
 (defn- park-fn
@@ -1450,8 +1501,56 @@
                             (let [h @view-read-hook]
                               (if (fn? h) h (do (reset! view-read-hook ::none) nil))))))))
 
+;; ---------------------------------------------------------------------------
+;; Where an atom's root pointer lives (FORMAT-DECISIONS §13)
+;; ---------------------------------------------------------------------------
+;; An atom is a slot of the root's table (0 the registry; 1-255 the atoms a
+;; domain made before §13) or a block of the domain's slab: one class-0
+;; (32-byte) block, +0 u8 0x21, +4 i32 the root pointer (its CAS word), +8 u32
+;; the FNV-1a hash of its name (0 anonymous), +12 reserved (written 0). An
+;; atom's LOC says which: a slot index >= 0, or a block as (- -1 block) — atom
+;; blocks are class 0, so the slab-qualified offset is below 2^29 and the loc
+;; negative. Every read and CAS of the root pointer goes through ptr-cell,
+;; computed per access: a slab region is replaced when its class grows (a heap
+;; class grows by a copy), so the pair is never kept across calls.
+
+(def ^:const ATOM_BLOCK_BYTES 32)
+(def ^:const ATOM_BLOCK_PTR_OFFSET 4)
+(def ^:const ATOM_BLOCK_HASH_OFFSET 8)
+
+(defn- block-loc? [loc] (neg? loc))
+(defn- loc-block [loc] (- -1 loc))
+(defn- block-loc [block] (- -1 block))
+
+(defn- ptr-cell
+  "[region byte-off]: where the root pointer of the atom at loc lives — a slot's word in the root, or a block's +4 word
+   in its slab region."
+  [ds loc]
+  (if (block-loc? loc)
+    (slab/mem-region (:sio ds) (loc-block loc) ATOM_BLOCK_PTR_OFFSET)
+    [(:root-r ds) (d/atom-slot-offset loc d/ATOM_SLOT_PTR_OFFSET)]))
+
+(defn- load-root-ptr
+  "The root pointer of the atom at loc, loaded now (the region's ordered load)."
+  [ds loc]
+  (let [[r off] (ptr-cell ds loc)]
+    (mem/-load-i32 r off)))
+
+(defn- cas-root-ptr!
+  "CAS the root pointer of the atom at loc from old to new: the word found (it won when that is old)."
+  [ds loc old new]
+  (let [[r off] (ptr-cell ds loc)]
+    (mem/-cas-i32! r off old new)))
+
+(defn- atom-name-hash
+  "The name hash of the atom at loc: a slot's second word, a block's +8 word."
+  [ds loc]
+  (if (block-loc? loc)
+    (slab/read-i32 (:sio ds) (loc-block loc) ATOM_BLOCK_HASH_OFFSET)
+    (mem/-load-i32 (:root-r ds) (d/atom-slot-offset loc d/ATOM_SLOT_HASH_OFFSET))))
+
 (defn- answer-epoch
-  "The epoch a view of the root at ptr (atom slot word ptr-off) may pin, read
+  "The epoch a view of the root at ptr (the root pointer of the atom at loc) may pin, read
    under the caller's pin at pin-e: the epoch now when the slot still holds ptr
    after that load — a commit that unlinks the root comes later and stamps
    what it lets go above it — else pin-e, loaded before ptr was. Not the epoch
@@ -1460,9 +1559,22 @@
    view (jolt×2 shootout: \"Unknown EVE type tag\" after a commit). The
    caller's pin keeps the root's blocks from reuse meanwhile, so a slot that
    holds ptr again holds the same root."
-  [root-r pin-e ptr-off ptr]
-  (let [e (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)]
-    (if (== ptr (mem/-load-i32 root-r ptr-off)) e pin-e)))
+  [ds pin-e loc ptr]
+  (let [e (mem/-load-i32 (:root-r ds) d/ROOT_EPOCH_OFFSET)]
+    (if (== ptr (load-root-ptr ds loc)) e pin-e)))
+
+(defn- deliver-raw
+  "(deliver raw) — the flat delivery of a raw root value, under the caller's pin. A value holding an atom (FORMAT-
+   DECISIONS §13) is not packed: an atom is a reference into its domain, which the packer refuses to carry off (it
+   does not cross an IO edge), so such a value is delivered as host data whose atoms are their handles (d/eve->clj)."
+  [deliver raw]
+  (try
+    (deliver raw)
+    (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/Exception :clje _ :glj go/any
+              :jank jank.runtime.object_ref :default Throwable) ex
+      (if (= :eve.flat.chunk/atom-ref (:type (ex-data ex)))
+        (d/eve->clj raw)
+        (throw ex)))))
 
 (defn- read-answer
   "The answer a read gives for raw, read now under the caller's pin: a view
@@ -1485,12 +1597,29 @@
     ;; layer yet (basilisp), the value as before — eve->clj would refuse
     ;; an eve array on every swap!
       (if-let [deliver (deref-deliver)]
-        (deliver raw)
+        (binding [*reading-domain* ds] (deliver-raw deliver raw))
         raw))))
 
 (defn- refresh-slabs! [ds]
   (let [base-path (:base-path ds) sio (:sio ds)]
     (when base-path (alloc/refresh! sio))))
+
+(defn- atom-ref-block
+  "The block a handle over the atom at loc is stored as (a value's reference to it, FORMAT-DECISIONS §13). Refused
+   with a named error for a slot atom — a domain's root table entry, never a value — and inside a swap attempt of
+   another domain (*store-domain*): no pointer leaks between domains, even where two domains share a slab (the codecs
+   refuse another slab's first)."
+  [ds loc]
+  (when-not (block-loc? loc)
+    (throw (ex-info (str "eve: an atom made before FORMAT-DECISIONS §13 (a slot of its domain's root table) is the "
+                         "domain's root, not a value: it cannot be stored in one")
+                    {:eve.atom/slot loc})))
+  (when-let [w *store-domain*]
+    (when-not (identical? w ds)
+      (throw (ex-info (str "An Eve value allocated in a different slab domain cannot be put in this one: an atom is "
+                           "a reference into its own domain (FORMAT-DECISIONS §13)")
+                      {:eve.atom/block (loc-block loc)}))))
+  (loc-block loc))
 
 ;; ---------------------------------------------------------------------------
 ;; Root values
@@ -1717,7 +1846,7 @@
               (refresh-slabs! ds)
               (pin-epoch! ds (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)))
             (fn [] (unpin-epoch! ds)))
-  (let [ptr (mem/-load-i32 root-r (d/atom-slot-offset atom-slot-idx d/ATOM_SLOT_PTR_OFFSET))]
+  (let [ptr (load-root-ptr ds atom-slot-idx)]
     (refresh-slabs! ds)
     (read-root-value sio ptr)))
 
@@ -1776,11 +1905,12 @@
   (refresh-slabs! ds)
   (pin-epoch! ds (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET))
   (try
-    (let [ptr (mem/-load-i32 root-r (d/atom-slot-offset atom-slot-idx d/ATOM_SLOT_PTR_OFFSET))]
+    (let [ptr (load-root-ptr ds atom-slot-idx)]
       ;; the root may name blocks another process allocated after growing a
       ;; class past the refresh above: re-check behind the load
       (refresh-slabs! ds)
-      (d/eve->clj (read-root-value sio ptr)))
+      (binding [*reading-domain* ds]
+        (d/eve->clj (read-root-value sio ptr))))
     (finally
       (unpin-epoch! ds))))
 
@@ -1797,10 +1927,11 @@
   (let [pin-e (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)]
     (pin-epoch! ds pin-e)
     (try
-      (let [ptr (mem/-load-i32 root-r (d/atom-slot-offset atom-slot-idx d/ATOM_SLOT_PTR_OFFSET))]
+      (let [ptr (load-root-ptr ds atom-slot-idx)]
         (refresh-slabs! ds)
-        (read-answer ds atom-slot-idx (read-root-value sio ptr)
-                     (answer-epoch root-r pin-e (d/atom-slot-offset atom-slot-idx d/ATOM_SLOT_PTR_OFFSET) ptr)))
+        (binding [*reading-domain* ds]
+          (read-answer ds atom-slot-idx (read-root-value sio ptr)
+                       (answer-epoch ds pin-e atom-slot-idx ptr))))
       (finally
         (unpin-epoch! ds)))))
 
@@ -1817,12 +1948,13 @@
     (do (refresh-slabs! ds)
         (pin-epoch! ds (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET))
         (try
-          (let [ptr (mem/-load-i32 root-r (d/atom-slot-offset atom-slot-idx d/ATOM_SLOT_PTR_OFFSET))]
+          (let [ptr (load-root-ptr ds atom-slot-idx)]
             ;; the root may name blocks another process allocated after
             ;; growing a class past the refresh above: re-check behind
             ;; the load, exactly as plain-deref does
             (refresh-slabs! ds)
-            (deliver (read-root-value sio ptr)))
+            (binding [*reading-domain* ds]
+              (deliver-raw deliver (read-root-value sio ptr))))
           (finally
             (unpin-epoch! ds))))
     (plain-deref ds atom-slot-idx)))
@@ -1842,7 +1974,7 @@
                     (refresh-slabs! ds)
                     (pin-epoch! ds (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)))
                   (fn [] (unpin-epoch! ds)))
-     (let [ptr (mem/-load-i32 root-r (d/atom-slot-offset atom-slot-idx d/ATOM_SLOT_PTR_OFFSET))
+     (let [ptr (load-root-ptr ds atom-slot-idx)
            _   (refresh-slabs! ds)
            v   (read-root-value sio ptr)]
        (if (and (not guard/*proxy-same-domain?*) (identical? ds (:domain guard/*extent*)))
@@ -1910,9 +2042,10 @@
    delivery is registered (Eve without flat). The caller holds the pin;
    what this returns owns its bytes."
   [ds atom-slot-idx raw]
-  (if-let [deliver (deref-deliver)]
-    (deliver raw)
-    (d/eve->clj raw)))
+  (binding [*reading-domain* ds]
+    (if-let [deliver (deref-deliver)]
+      (deliver-raw deliver raw)
+      (d/eve->clj raw))))
 
 (defn- illegal-state
   [msg]
@@ -1984,16 +2117,14 @@
    the descriptor row, safe to raise from any write, so no attempt ever
    needs the hold and there is no [:hold nil] return."
   [ds
-   ptr-off
    atom-slot-idx
    f
    args
    exclusive?]
-  (swap-attempt-vals! ds ptr-off atom-slot-idx f args exclusive? false true))
+  (swap-attempt-vals! ds atom-slot-idx f args exclusive? false true))
 
 (defn- swap-attempt-vals!
   [ds
-   ptr-off
    atom-slot-idx
    f
    args
@@ -2010,12 +2141,13 @@
     ;; notes the blocks eve-deftype fields are written into in place (alloc/*inplace*, jlog-plan)
     (let [attempt (fn []
                     (try
-                      (let [old-ptr (mem/-load-i32 root-r ptr-off)
+                      (let [old-ptr (load-root-ptr ds atom-slot-idx)
                             _ (refresh-slabs! ds)  ;; behind the load (0004/0007)
                             lsio (alloc/logging-sio sio)  ;; this attempt's allocations
                             old-val (read-root-value lsio old-ptr)
                             new-val (binding [d/*parent-atom* ds
-                                              d/*domain-sio* lsio]
+                                              d/*domain-sio* lsio
+                                              *store-domain* ds]
                                       (apply f old-val args))
                               ;; the validator (spec clause 6 — new mechanism, Clojure-shaped):
                               ;; runs on the new value pre-commit; false or an exception
@@ -2024,7 +2156,8 @@
                             _ (validator-check! (validator-for ds atom-slot-idx) new-val)
                               ;; written in the attempt's domain too: a codec that allocates a nested collection in the running domain
                               ;; (ClojureScript's) logs it here, so a lost CAS frees what the attempt allocated unheld
-                            new-ptr (binding [d/*domain-sio* lsio]
+                            new-ptr (binding [d/*domain-sio* lsio
+                                              *store-domain* ds]
                                       (resolve-new-ptr lsio new-val
                                                        (some-> (:foreign-policy ds) deref)))]
                         (if (== new-ptr old-ptr)
@@ -2036,7 +2169,7 @@
                           (let [delivery (let [w? (or want-vals? (watched? ds atom-slot-idx))
                                                dv (when w? (deliver-value ds atom-slot-idx old-val))]
                                            (if (or w? answer?)
-                                             [dv dv (when answer? (read-answer ds atom-slot-idx old-val (answer-epoch root-r pin-e ptr-off old-ptr)))]
+                                             [dv dv (when answer? (read-answer ds atom-slot-idx old-val (answer-epoch ds pin-e atom-slot-idx old-ptr)))]
                                              ::none))]
                               ;; nothing published: whatever f allocated on the way to the old value is held by nothing
                             (tally/free-unreached! sio (alloc/logged-allocs lsio))
@@ -2044,6 +2177,9 @@
                             [:ok new-val delivery])
                             ;; the slot's hold of new, taken before the CAS publishes it (eve.tally/hold-root!)
                           (let [_ (tally/hold-root! sio new-ptr)
+                                ;; a block atom's word is written in place, into a block this commit did not allocate:
+                                ;; noted (alloc/*inplace*) before the plan reads the notes
+                                _ (when (block-loc? atom-slot-idx) (alloc/note-write! (loc-block atom-slot-idx)))
                                   ;; a journaled commit: its allocations (read before the log stops), how it is logged (jlog-plan:
                                   ;; its redo's run of slots, or the forced fallback) and — after any fallback force, before its
                                   ;; CAS — its log seq (jlog-commit!)
@@ -2071,7 +2207,7 @@
                                                          (into (into @tally/*touches* (take-unforced! ds))
                                                                (alloc/logged-allocs lsio))))
                                 jseq (when journaled? (jlog-reserve! ds false jcnt))
-                                w (mem/-cas-i32! root-r ptr-off old-ptr new-ptr)]
+                                w (cas-root-ptr! ds atom-slot-idx old-ptr new-ptr)]
                             (if (== w old-ptr)
                               (let [label (i32/i32 (inc (mem/-add-i32! root-r d/ROOT_EPOCH_OFFSET 1)))]
                                   ;; what the attempt allocated that the new root does not reach (the swap function's intermediates)
@@ -2087,11 +2223,16 @@
                                       ;; swap! returns — the root's own range, the epoch word through the slot pointer,
                                       ;; is forced after the CAS
                                     (when durable-commits?
-                                      (mem/sync-region! root-r
-                                                        (min ptr-off d/ROOT_EPOCH_OFFSET)
-                                                        (+ 4
-                                                           (- (max ptr-off d/ROOT_EPOCH_OFFSET)
-                                                              (min ptr-off d/ROOT_EPOCH_OFFSET)))))
+                                      (if (block-loc? atom-slot-idx)
+                                        ;; a block atom's word is in its slab: that block's class forced, then the epoch
+                                        (do (alloc/sync-touched! sio [(loc-block atom-slot-idx)])
+                                            (mem/sync-region! root-r d/ROOT_EPOCH_OFFSET 4))
+                                        (let [ptr-off (d/atom-slot-offset atom-slot-idx d/ATOM_SLOT_PTR_OFFSET)]
+                                          (mem/sync-region! root-r
+                                                            (min ptr-off d/ROOT_EPOCH_OFFSET)
+                                                            (+ 4
+                                                               (- (max ptr-off d/ROOT_EPOCH_OFFSET)
+                                                                  (min ptr-off d/ROOT_EPOCH_OFFSET)))))))
                                       ;; the slot lets old go: a block at 0 is parked at the epoch now
                                     (tally/drop-root! sio old-ptr (park-fn ds))
                                       ;; the drop's descriptor writes are forced too (the root
@@ -2112,7 +2253,7 @@
                                       delivery (if need?
                                                  [(when w? (deliver-value ds atom-slot-idx old-val))
                                                   (when w? (deliver-value ds atom-slot-idx new-raw))
-                                                  (when answer? (read-answer ds atom-slot-idx new-raw (answer-epoch root-r pin-e ptr-off new-ptr)))]
+                                                  (when answer? (read-answer ds atom-slot-idx new-raw (answer-epoch ds pin-e atom-slot-idx new-ptr)))]
                                                  ::none)]
                                   (alloc/stop-logging! lsio)
                                   [:ok new-val delivery]))
@@ -2164,15 +2305,15 @@
   ([ds atom-slot-idx f args] (mmap-swap! ds atom-slot-idx f args false true))
   ([ds atom-slot-idx f args want-vals?] (mmap-swap! ds atom-slot-idx f args want-vals? true))
   ([ds atom-slot-idx f args want-vals? answer?]
-  (let [ptr-off (d/atom-slot-offset atom-slot-idx d/ATOM_SLOT_PTR_OFFSET)]
+  (let []
     (loop [attempt 0]
       (when (>= attempt d/MAX_SWAP_RETRIES)
         (throw (ex-info "mmap-atom swap!: max retries exceeded" {:attempts attempt})))
       (let [[tag result delivery] (with-domain-write ds false
                                     (fn [exclusive?]
                                       (let [r (if (and (not want-vals?) answer?)
-                                                (swap-attempt! ds ptr-off atom-slot-idx f args exclusive?)
-                                                (swap-attempt-vals! ds ptr-off atom-slot-idx f args exclusive? want-vals? answer?))]
+                                                (swap-attempt! ds atom-slot-idx f args exclusive?)
+                                                (swap-attempt-vals! ds atom-slot-idx f args exclusive? want-vals? answer?))]
                                         (when (= :ok (first r))
                                           (try-flush-retires! ds))
                                         r)))]
@@ -2223,6 +2364,8 @@
   (boolean
    (and (some? x)
         (not (or (string? x) (number? x) (keyword? x) (symbol? x) (boolean? x)))
+        ;; an atom is a reference to a domain's atom, never a value in one (FORMAT-DECISIONS §13)
+        (not (d/atom-ref? x))
         (satisfies? d/IEveRoot x)
         (satisfies? d/IEveSio x)
         (some? (d/-eve-sio x))
@@ -2301,7 +2444,9 @@
            slot (-atom-slot-idx a)
            pt (pt-of (:pins ds))]
        (when base-path (alloc/refresh! sio))
-       (if-let [ptr (pt-pin-read!* pt d/ROOT_EPOCH_OFFSET (d/atom-slot-offset slot d/ATOM_SLOT_PTR_OFFSET))]
+       ;; a block atom's word is in the slab, not the root the fused pin-and-read loads from: the portable path
+       (if-let [ptr (when-not (block-loc? slot)
+                      (pt-pin-read!* pt d/ROOT_EPOCH_OFFSET (d/atom-slot-offset slot d/ATOM_SLOT_PTR_OFFSET)))]
          (try
            (when base-path (alloc/refresh! sio))
            (if (nil? args) (f (read-root-value sio ptr)) (apply f (read-root-value sio ptr) args))
@@ -2310,9 +2455,10 @@
          (let [root-r (:root-r ds)]
            (pin-epoch! ds (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET))
            (try
-             (let [ptr (mem/-load-i32 root-r (d/atom-slot-offset slot d/ATOM_SLOT_PTR_OFFSET))]
+             (let [ptr (load-root-ptr ds slot)]
                (when base-path (alloc/refresh! sio))
-               (if (nil? args) (f (read-root-value sio ptr)) (apply f (read-root-value sio ptr) args)))
+               (binding [*reading-domain* ds]
+                 (if (nil? args) (f (read-root-value sio ptr)) (apply f (read-root-value sio ptr) args))))
              (finally
                (unpin-epoch! ds))))))))
 
@@ -2332,11 +2478,26 @@
          (refresh-slabs! ds)
          (pin-epoch! ds (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET))
          (try
-           (let [ptr (mem/-load-i32 root-r (d/atom-slot-offset slot d/ATOM_SLOT_PTR_OFFSET))]
+           (let [ptr (load-root-ptr ds slot)]
              (refresh-slabs! ds)
-             (apply f (read-root-value sio ptr) args))
+             (binding [*reading-domain* ds]
+               (apply f (read-root-value sio ptr) args)))
            (finally
              (unpin-epoch! ds))))]))
+
+(defn- read-root*
+  "(f value) with the value of the atom at loc of domain ds read as the lazy slab-backed value under this thread's
+   pin, unpinned when f returns (read-pinned's portable body, by domain state)."
+  [ds loc f]
+  (refresh-slabs! ds)
+  (pin-epoch! ds (mem/-load-i32 (:root-r ds) d/ROOT_EPOCH_OFFSET))
+  (try
+    (let [ptr (load-root-ptr ds loc)]
+      (refresh-slabs! ds)
+      (binding [*reading-domain* ds]
+        (f (read-root-value (:sio ds) ptr))))
+    (finally
+      (unpin-epoch! ds))))
 
 ;; ---------------------------------------------------------------------------
 ;; Watches and validators — the public trunk surface (spec clauses 1–3, 6).
@@ -2401,7 +2562,7 @@
 ;; One definition for every host, written with the JVM's names: each host's
 ;; types adapter realizes it (ClojureScript's ISwap/IReset, sci's own IAtom,
 ;; basilisp's duck-typed swap/reset, clojerl's through eve.host).
-(eve/host-deftype MmapAtom [domain-state atom-slot-idx]
+(eve/host-deftype MmapAtom [domain-state atom-slot-idx gc-token]
   clojure.lang.IDeref
   (deref [_] (mmap-deref domain-state atom-slot-idx))
   clojure.lang.IAtom
@@ -2431,6 +2592,20 @@
   IEveAtom
   (-domain-state [_] domain-state)
   (-atom-slot-idx [_] atom-slot-idx)
+  ;; FORMAT-DECISIONS §13: a block atom is a slab pointer a value may hold, [0xEE 0xDB 0x21 block] — the codecs write
+  ;; it through these (the byte-array and jank codecs' IEveRoot arm, ClojureScript's ISabStorable / IDirectSerialize),
+  ;; refusing another domain's. A slot atom (a domain's root table entry) is never a value: it answers no sio, and its
+  ;; offset is a named refusal. gc-token, the host GC's hold of an anonymous atom's count, is held here alone.
+  d/IEveRoot
+  (-root-header-off [_] (atom-ref-block domain-state atom-slot-idx))
+  d/IEveSio
+  (-eve-sio [_] (when (block-loc? atom-slot-idx) (:sio domain-state)))
+  d/IDirectSerialize
+  (-direct-serialize [_] (atom-ref-block domain-state atom-slot-idx))
+  d/ISabStorable
+  (-sab-tag [_] :eve/atom)
+  (-sab-encode [_ _] (atom-ref-block domain-state atom-slot-idx))
+  (-sab-dispose [_ _] nil)
   ;; (a printer reaches the instance's fields through it: on a JVM host it
   ;; is the type's print-method, outside the type)
   IPrintWithWriter
@@ -2444,6 +2619,8 @@
     (let [i (-atom-slot-idx this)]
       (str "#eve/shared-atom {:id " i " :idx " i "}"))))
 
+(declare counted-handle)
+
 (defn- notify-watchers!
   "Fire a slot's watchers with the delivered old/new (spec clauses 2–4:
    (cb key atom old new)), then the registered notify listeners
@@ -2451,7 +2628,7 @@
    (MmapAtom. ds slot), the same object domain-lookup returns. Callback
    exceptions propagate to the swapper, as in Clojure."
   [ds atom-slot-idx old-delivered new-delivered]
-  (let [a (MmapAtom. ds atom-slot-idx)]
+  (let [a (counted-handle ds atom-slot-idx)]
     (fire-watches! (watches-for ds atom-slot-idx) a old-delivered new-delivered)
     (doseq [listener @watch-notify-listeners]
       (listener ds atom-slot-idx old-delivered new-delivered))))
@@ -2466,6 +2643,9 @@
 
 ;; SharedAtom compat alias (tests reference a/SharedAtom)
 (def SharedAtom MmapAtom)
+
+;; an atom's handle is a reference (FORMAT-DECISIONS §13): eve->clj, a read and the IO edge know it by this
+(d/register-atom-ref-pred! (fn [x] (instance? MmapAtom x)))
 
 (eve/host-deftype MmapAtomDomain [domain-state registry-cache]
   clojure.lang.IDeref
@@ -2497,7 +2677,7 @@
   (valAt [this k] (.valAt this k nil))
   (valAt [_ k not-found]
     (if-let [slot-idx (get @registry-cache (str (namespace k) "/" (name k)))]
-      (MmapAtom. domain-state slot-idx)
+      (MmapAtom. domain-state slot-idx nil)
       not-found))
   IEveAtom
   (-domain-state [_] domain-state)
@@ -2511,7 +2691,7 @@
   ([domain k not-found]
    (let [registry-cache (-registry-cache domain)]
      (if-let [slot-idx (get @registry-cache (str (namespace k) "/" (name k)))]
-       (MmapAtom. (atom-domain-state domain) slot-idx)
+       (MmapAtom. (atom-domain-state domain) slot-idx nil)
        not-found))))
 
 ;; ---------------------------------------------------------------------------
@@ -2636,6 +2816,7 @@
       (proc/stop-timer! heartbeat)
       (mmap-release-slot! root-r slot-idx)
       (tally/unregister-parker! (:sio ds))
+      (unregister-domain! ds)
       ;; the slabs back to what this mmap domain replaced (ClojureScript's
       ;; module slabs)
       (alloc/release-domain-sio! (:sio ds) (some? base-path)))))
@@ -2716,32 +2897,102 @@
               (recur (inc i))))
           (recur (inc i)))))))
 
+(defn- registry-loc
+  "The loc a registry entry's value names: a slot index (a domain written before FORMAT-DECISIONS §13), or an atom
+   reference's block (0x21: read, it answers the atom's handle). nil for none."
+  [v]
+  (cond (nil? v) nil
+        (d/atom-ref? v) (-atom-slot-idx v)
+        :else v))
+
 (defn- register-name!
-  "kw-str -> slot-idx in the registry unless the name is there already: one
-   swap of the registry, so of processes creating one name at once exactly one
-   registers it (each assoc'ing its own slot over the others' gave each its
-   own atom). The slot the name has, read under the swap's pin."
-  [ds kw-str slot-idx]
+  "kw-str -> entry in the registry unless the name is there already: one swap of the registry, so of processes
+   creating one name at once exactly one registers it (each assoc'ing its own over the others' gave each its own
+   atom). entry is a slot index, or the handle of the atom's block — stored as its 0x21 reference, a holder the
+   tally counts. The loc the name has, read under the swap's pin."
+  [ds kw-str entry]
   (let [got (volatile! nil)]
     (mmap-swap! ds 0 (fn [reg]
                        (let [reg  (or reg {})
                              have (ecore/get reg kw-str)]
                          ;; every attempt overwrites: the committed one's counts
-                         (vreset! got (if (some? have) have slot-idx))
-                         (if (some? have) reg (ecore/assoc reg kw-str slot-idx))))
+                         (vreset! got (registry-loc (if (some? have) have entry)))
+                         (if (some? have) reg (ecore/assoc reg kw-str entry))))
                 [] false false)
     @got))
 
 (defn- read-registry [ds]
   (plain-deref ds 0))
 
-(defn- create-mmap-atom!
-  "Create the atom named kw-str in a domain, or open the one another process
-   created under that name first: claim a slot, write initial-val into it
-   while no other process can name it, then register the name
-   (register-name!). A process that lost frees its slot — the value retired as
-   any swap retires it — and opens the winner's, whose value it leaves alone.
-   Returns the MmapAtom."
+(declare read-root*)
+
+(defn- registry-lookup
+  "The loc the registry gives kw-str, or nil: one key read out of the registry under a pin (never the whole map
+   materialized: a domain holds any number of names)."
+  [ds kw-str]
+  (read-root* ds 0 (fn [reg] (when (some? reg) (registry-loc (ecore/get reg kw-str))))))
+
+;; ---------------------------------------------------------------------------
+;; Atom blocks (FORMAT-DECISIONS §13)
+;; ---------------------------------------------------------------------------
+;; A block is held like any block (eve.tally): by each value whose bytes
+;; reference it, by the registry's map for a named atom (kept alive for good),
+;; and by the host object for an anonymous one — one count, let go when the
+;; host GC collects the handle (eve.gc). Where the host has no GC hook the
+;; count is never let go: the atom lives as long as its domain (the leak
+;; direction, never a use-after-free).
+
+(defn- handle-token
+  "The host GC's hold of one count of block blk, which the caller has taken: a token whose collection lets the count
+   go (the handle holds the token alone), or nil where the host has no GC hook — the count is then kept for good. The
+   release reaches only the domain's words, never the handle."
+  [ds blk]
+  (when (egc/available?)
+    (let [sio (:sio ds) closed? (:closed? ds) park (park-fn ds)]
+      (egc/token (fn [] (when-not @closed? (tally/drop! sio blk :atom park)))))))
+
+(defn- create-block-atom!
+  "A new atom block in domain ds, holding initial-val: one class-0 block, every field written (rule 12: a reused block
+   is never zeroed — its stale bytes are overwritten here), counted once (the caller's hold: the registry's for a named
+   atom, the handle's for an anonymous one), then the initial value swapped in. Answers the block."
+  [ds name-hash initial-val]
+  (let [sio (:sio ds)
+        blk (slab/alloc! sio ATOM_BLOCK_BYTES)
+        loc (block-loc blk)]
+    (when-not (zero? (alloc/decode-class-idx blk))
+      (throw (ex-info "eve: an atom block must be one class-0 (32-byte) block" {:block blk})))
+    (slab/write-i32! sio blk 0 ser/ATOM_BLOCK_TYPE_ID)   ;; +0 u8 0x21, +1..+3 0
+    (slab/write-i32! sio blk ATOM_BLOCK_PTR_OFFSET alloc/NIL_OFFSET)
+    (slab/write-i32! sio blk ATOM_BLOCK_HASH_OFFSET name-hash)
+    (loop [o 12]
+      (when (< o ATOM_BLOCK_BYTES)
+        (slab/write-i32! sio blk o 0)
+        (recur (+ o 4))))
+    ;; a block freed and handed out again is a new atom: watches and a validator a freed one left are not its
+    (swap! (:watches ds) dissoc loc)
+    (swap! (:validators ds) dissoc loc)
+    (tally/hold! sio blk :atom)
+    (when (some? initial-val)
+      (try
+        (mmap-swap! ds loc (constantly initial-val) [] false false)
+        (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/Exception :clje _ :glj go/any
+                  :jank jank.runtime.object_ref :default Throwable) ex
+          ;; never published: the caller's count goes, and the block with it
+          (tally/drop! sio blk :atom (park-fn ds))
+          (throw ex))))
+    blk))
+
+(defn- anonymous-atom!
+  "An anonymous atom in domain ds holding initial-val: a block its handle alone holds (handle-token)."
+  [ds initial-val]
+  (let [blk (create-block-atom! ds 0 initial-val)]
+    (MmapAtom. ds (block-loc blk) (handle-token ds blk))))
+
+(defn- create-slot-atom!
+  "A disk domain's named atom as a slot of its root table (until the commit log keys a block atom's commits:
+   ATOM-BLOCKS-IMPL-PLAN item 6): claim a slot, write initial-val into it while no other process can name it, then
+   register the name (register-name!). A process that lost frees its slot — the value retired as any swap retires it
+   — and opens the winner's, whose value it leaves alone. Returns the MmapAtom."
   [domain kw-str initial-val]
   (let [ds (atom-domain-state domain)
         root-r (:root-r ds)
@@ -2756,20 +3007,67 @@
         ;; nil is the NIL root pointer: the slot is free again
         (mmap-swap! ds mine (constantly nil) [] false false))
       (swap! (-registry-cache domain) assoc kw-str slot)
-      (MmapAtom. ds slot))))
+      (MmapAtom. ds slot nil))))
+
+(defn- blocks-here?
+  "Does domain ds make its new atoms as blocks? An in-process domain does; a disk domain keeps slots until its commit
+   log keys a block atom's commits (ATOM-BLOCKS-IMPL-PLAN item 6)."
+  [ds]
+  (nil? (:base-path ds)))
+
+(defn- create-block-named-atom!
+  "Create the atom named kw-str in a domain, or open the one another process created under that name first: make its
+   block (holding initial-val while no other process can name it), then register the name (register-name!), which
+   stores the block's reference in the registry. The creation's count becomes the registry's: once the name is
+   registered the registry's map holds the block, and the creation lets its own count go. A process that lost lets
+   its block go (the flush frees it and its value) and opens the winner's. Returns the MmapAtom."
+  [domain kw-str initial-val]
+  (let [ds (atom-domain-state domain)
+        blk (create-block-atom! ds (fnv-1a-hash kw-str) initial-val)
+        loc (register-name! ds kw-str (MmapAtom. ds (block-loc blk) nil))]
+    (tally/drop! (:sio ds) blk :atom (park-fn ds))
+    (swap! (-registry-cache domain) assoc kw-str loc)
+    (MmapAtom. ds loc nil)))
+
+(defn- create-mmap-atom!
+  [domain kw-str initial-val]
+  (if (blocks-here? (atom-domain-state domain))
+    (create-block-named-atom! domain kw-str initial-val)
+    (create-slot-atom! domain kw-str initial-val)))
 
 (defn lookup-or-create-mmap-atom!
   "The atom named kw-str in domain, created with initial-val when absent."
   [domain kw-str initial-val]
   (let [cache (-registry-cache domain)
         ds (atom-domain-state domain)]
-    (if-let [cached-idx (get @cache kw-str)]
-      (MmapAtom. ds cached-idx)
-      (let [reg (read-registry ds)]
-        (if-let [slot-idx (get reg kw-str)]
-          (do (swap! cache assoc kw-str slot-idx)
-              (MmapAtom. ds slot-idx))
-          (create-mmap-atom! domain kw-str initial-val))))))
+    (if-let [cached (get @cache kw-str)]
+      (MmapAtom. ds cached nil)
+      (if-let [loc (registry-lookup ds kw-str)]
+        (do (swap! cache assoc kw-str loc)
+            (MmapAtom. ds loc nil))
+        (create-mmap-atom! domain kw-str initial-val)))))
+
+(defn- counted-handle
+  "A handle over the atom at loc of domain ds that may outlive the read it was made in (one read out of a value, a
+   watch's): an anonymous block atom's holds a count of its own while the host keeps it (handle-token), so the atom is
+   never freed under it; a named atom's block is the registry's for good, and a slot is the root's: those hold none."
+  [ds loc]
+  (MmapAtom. ds loc
+             (when (and (block-loc? loc) (egc/available?)
+                        (zero? (slab/read-i32 (:sio ds) (loc-block loc) ATOM_BLOCK_HASH_OFFSET)))
+               (let [sio (:sio ds) blk (loc-block loc)]
+                 (tally/hold! sio blk :atom)
+                 (or (handle-token ds blk)
+                     (do (tally/drop! sio blk :atom (park-fn ds)) nil))))))
+
+(defn- decode-atom
+  "The 0x21 reference's constructor (FORMAT-DECISIONS §13): the handle of the atom at block of sio's domain — the
+   domain a read of this namespace is materializing (*reading-domain*), the one a running swap writes, else the open
+   domain of that slab — counted where it must be (counted-handle). Read under a pin: the block is live."
+  [sio block]
+  (counted-handle (domain-for-sio sio) (block-loc block)))
+
+(ser/register-type-constructor! ser/FAST_TAG_ATOM ser/ATOM_BLOCK_TYPE_ID decode-atom)
 
 ;; ---------------------------------------------------------------------------
 ;; Meta-atoms — an atom's coordination state kept beside it (operator
@@ -2792,7 +3090,7 @@
   [a]
   (let [slot (-atom-slot-idx a)]
     (when-not (zero? slot)
-      (some (fn [[k v]] (when (== v slot) k)) (read-registry (atom-domain-state a))))))
+      (some (fn [[k v]] (when (== (registry-loc v) slot) k)) (read-registry (atom-domain-state a))))))
 
 (defn meta-atom
   "The meta-atom of eve atom a: the atom of a's domain registered as
@@ -2812,9 +3110,9 @@
    it away has moved the epoch (its block is freed past that epoch). Unequal readings say nothing (a commit elsewhere
    in the domain, or the same value written again)."
   [a]
-  (let [{:keys [root-r]} (atom-domain-state a)
+  (let [{:keys [root-r] :as ds} (atom-domain-state a)
         e (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)]
-    [e (mem/-load-i32 root-r (d/atom-slot-offset (-atom-slot-idx a) d/ATOM_SLOT_PTR_OFFSET))]))
+    [e (load-root-ptr ds (-atom-slot-idx a))]))
 
 (defn- fnv-fold [h x] (i32/imul (bit-xor h (i32/i32 x)) 0x01000193))
 
@@ -2831,8 +3129,8 @@
     (refresh-slabs! ds)
     (pin-epoch! ds (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET))
     (try
-      (let [ptr (mem/-load-i32 root-r (d/atom-slot-offset slot d/ATOM_SLOT_PTR_OFFSET))
-            nh (mem/-load-i32 root-r (d/atom-slot-offset slot d/ATOM_SLOT_HASH_OFFSET))
+      (let [ptr (load-root-ptr ds slot)
+            nh (atom-name-hash ds slot)
             _ (refresh-slabs! ds)
             offs (sort (distinct (when (live-ptr? ptr) (retire/reach sio ptr))))
             digest (reduce (fn [h off]
@@ -2914,9 +3212,18 @@
 
 (defn- resolve-heap-domain [id]
   (or (get @heap-domain-cache id)
-      (let [d (MmapAtomDomain. (open-heap-domain! {}) (clojure.core/atom {}))]
+      (let [ds (open-heap-domain! {})
+            d (MmapAtomDomain. ds (:names ds))]
+        ;; the default domain answers its slab's atom references first (a process whose in-process domains share one
+        ;; slab — ClojureScript's module slab — reads them as this domain's outside a read that names its own)
+        (when (nil? id) (register-domain! ds true))
         (swap! heap-domain-cache assoc id d)
         d)))
+
+(defn- swap-domain
+  "The domain of the swap! whose f is running on this thread, or nil."
+  []
+  (let [p d/*parent-atom*] (when (map? p) p)))
 
 (defn atom
   "Create or look up an atom.
@@ -2928,7 +3235,43 @@
   (let [{:keys [value opts]} (parse-persistent-atom-args args)]
     (if (:persistent opts)
       (apply persistent-atom args)
-      (lookup-or-create-mmap-atom! (resolve-heap-domain (:id opts)) (atom-name (:id opts)) value))))
+      ;; every in-process atom, named or anonymous, is a slot of the ONE default
+      ;; heap domain: the id names the atom, never a domain (the operator,
+      ;; 2026-12-01: "There's only one 'heap domain' and it stores all the heap
+      ;; atoms in one domain. That way they can share pointers transparently").
+      ;; It was a heap domain per :id (cached by id) on every host whose heap
+      ;; slab is not the process's own, so two named atoms could share nothing:
+      ;; a value read out of one and stored into the other was another domain's
+      ;; (MEASURED on main 6f52953, JVM: (e/atom ::a ..) and (e/atom ::b ..) had
+      ;; different slab roots). A separate in-process domain is atom-domain's.
+      ;; FORMAT-DECISIONS §13: each is a block of that domain — named, the
+      ;; registry's for good; anonymous, its handle's until the host GC lets it
+      ;; go. Made inside a swap! (its f), it is a block of that swap's domain.
+      (let [sw (swap-domain)]
+        (when (and sw (not (blocks-here? sw)))
+          (throw (ex-info (str "eve: an atom made inside a swap! of a disk domain waits for the commit log to key a "
+                               "block atom's commits (ATOM-BLOCKS-IMPL-PLAN item 6)")
+                          {:base-path (:base-path sw)})))
+        (if-let [id (:id opts)]
+          (lookup-or-create-mmap-atom! (if sw (MmapAtomDomain. sw (:names sw)) (resolve-heap-domain nil))
+                                       (atom-name id) value)
+          (anonymous-atom! (or sw (atom-domain-state (resolve-heap-domain nil))) value))))))
+
+(defn atom-block
+  "The block an eve atom is (FORMAT-DECISIONS §13), or nil for an atom made before §13 as a slot of its domain's root
+   table."
+  [a]
+  (let [loc (-atom-slot-idx a)]
+    (when (block-loc? loc) (loc-block loc))))
+
+(defn same-atom?
+  "True when eve atoms a and b are the same atom: one domain, one slot or block (two handles may name one atom: one
+   made, one read out of a value)."
+  [a b]
+  (and (some? a) (some? b)
+       (satisfies? IEveAtom a) (satisfies? IEveAtom b)
+       (identical? (-domain-state a) (-domain-state b))
+       (== (-atom-slot-idx a) (-atom-slot-idx b))))
 
 (defn atom-sio
   "The ISlabIO of an Eve atom's domain: construct values that will be stored

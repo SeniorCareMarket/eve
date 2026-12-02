@@ -359,6 +359,10 @@
                               (frozen-ctor))]
                  (if ctor (ctor sio (read-i32-le b 3))
                    (throw (enc/unsupported "EVE FROZEN (0x20): no constructor registered."))))
+          ;; an atom (FORMAT-DECISIONS §13): its handle over the block, never its value (eve.atom registers it)
+          0x21 (let [ctor (ser/get-type-constructor 0x21)]
+                 (if ctor (ctor sio (read-i32-le b 3))
+                   (throw (enc/unsupported "EVE ATOM (0x21): no constructor registered (eve.atom is not loaded)."))))
 
           ;; Flat map — cross-process binary map encoding
           0xED

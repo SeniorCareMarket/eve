@@ -27,3 +27,17 @@
   (let [id (swap! counter inc)]
     (swap! registry assoc id release)
     (eveglj:host.NewGCBox (long id))))
+
+(defn can-collect?
+  "Can a caller force a collection here (tests)?"
+  []
+  true)
+
+(defn collect!
+  "Go's full collection (runtime.GC runs the finalizers it queues on their own goroutine: give them a moment), then the
+   releases they recorded (tests)."
+  []
+  (runtime.GC)
+  (time.Sleep (* 20 time.Millisecond))
+  (sweep!)
+  nil)

@@ -8,7 +8,8 @@
             [eve.deftype-proto.data :as d]))
 
 (defn- slot-ptr [a]
-  (mem/-load-i32 (:root-r (ea/-domain-state a)) (d/atom-slot-offset (ea/-atom-slot-idx a) d/ATOM_SLOT_PTR_OFFSET)))
+  ;; the root pointer where the atom keeps it (a slot's word, or its block's: FORMAT-DECISIONS §13)
+  (second (ea/version a)))
 
 (def src (into {} (map (fn [i] [(keyword (str "k" i)) {:id i :name (str "n" i) :tags [i (inc i)]}]) (range 50))))
 

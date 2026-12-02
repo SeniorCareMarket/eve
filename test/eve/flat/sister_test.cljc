@@ -221,9 +221,8 @@
   "Blocks reachable from atom a's root in its own domain (the tally's
    walk — the same measure T1's suite uses)."
   [a]
-  (let [ptr (mem/-load-i32 (:root-r (ea/-domain-state a))
-                           (d/atom-slot-offset (ea/-atom-slot-idx a)
-                                               d/ATOM_SLOT_PTR_OFFSET))]
+  ;; the root pointer where the atom keeps it (a slot's word, or its block's: FORMAT-DECISIONS §13)
+  (let [ptr (second (ea/version a))]
     (count (retire/reach (ea/atom-sio a) ptr))))
 
 (defn- widget-in

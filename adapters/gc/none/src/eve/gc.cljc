@@ -5,3 +5,5 @@
 (defn available? [] false)
 (defn sweep! [] nil)
 (defn token [_release] nil)
+(defn can-collect? [] false)
+(defn collect! [] nil)

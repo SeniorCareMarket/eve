@@ -29,7 +29,9 @@
                 (- (mem/-load-i32 r d/SLAB_HDR_TOTAL_BLOCKS) (mem/-load-i32 r d/SLAB_HDR_FREE_COUNT))))))
 
 (defn- writes! [id contend?]
-  (let [a (atom/atom id {})
+  ;; each run in a domain of its own (atom-domain): every in-process atom made by eve.atom/atom is one default heap
+  ;; domain's since FORMAT-DECISIONS §13, where other tests' writes would be counted with this one's
+  (let [a (atom/lookup-or-create-mmap-atom! (atom/atom-domain nil) (str (namespace id) "/" (name id)) {})
         attempts (clojure.core/atom 0)
         before (blocks-in-use a)]
     (when-not contend? (reset! a {:other 1}))

@@ -39,7 +39,7 @@
    its count and shift make live (a slot past them holds stale bytes: never read), a vector element's block the
    pointer it may be, a list header its head, a list node its next and the pointer its value may be. A slab pointer
    is [0xEE 0xDB tag offset:i32]: tags 0x10-0x13 a map, set, vector or list header; 0x1C-0x1E an array or obj block
-   (one block); 0x1F an eve value array (its pointer slots and block slots, eve.deftype.array — written once, while
+   (one block); 0x21 an atom's block (FORMAT-DECISIONS §13: it references its root, at +4); 0x1F an eve value array (its pointer slots and block slots, eve.deftype.array — written once, while
    it is new); 0x40-0xEC an eve-deftype instance. A value block [0xEE 0xDB 0x19 block len] is one block. A scalar
    root block, an array, an obj and a value block are leaves. An eve-deftype instance (DEFTYPE) references what its
    type's fields name — a ^:MyEveType field another instance, a serialized field its [len][EVE bytes] block — as
@@ -124,6 +124,7 @@
     0x1E :leaf      ;; an obj
     0x1F :varray    ;; an eve value array (eve.deftype.array)
     0x20 :frozen    ;; a frozen flat chunk chain header (eve.flat.freeze)
+    0x21 :atom      ;; an atom held as another atom's whole value (FORMAT-DECISIONS §13)
     (let [t (int (slab/read-u8 sio off 0))]
       (if (and (>= t 0x40) (<= t 0xEC)) :deftype :opaque))))
 
@@ -137,6 +138,7 @@
         (and (>= tag 0x1C) (<= tag 0x1E)) :leaf
         (== tag 0x1F) :varray
         (== tag 0x20) :frozen
+        (== tag 0x21) :atom
         (and (>= tag 0x40) (<= tag 0xEC)) :deftype
         :else nil))
 
@@ -305,6 +307,10 @@
       ;; value is closed) — the chain is the whole graph.
       :frozen (let [seg (slab/read-i32 sio off 8)] (if (live? seg) [[seg :frozen-seg]] []))
       :frozen-seg (let [nx (slab/read-i32 sio off 0)] (if (live? nx) [[nx :frozen-seg]] []))
+      ;; an atom (FORMAT-DECISIONS §13): one reference, its root at +4 — read by the root's own header tag, as an atom
+      ;; slot's root is (root-kind). A won swap holds its new root and lets the old one go (hold-root! / drop-root!),
+      ;; so the word read here is the root the block holds; the flush that frees the block lets that root go.
+      :atom (let [r (slab/read-i32 sio off 4)] (if (live? r) [[r (root-kind sio r)]] []))
       :deftype (into [] (keep (fn [[foff fk]]
                                 (let [c (slab/read-i32 sio off foff)] (when (live? c) [c fk]))))
                      (type-layout sio off))
@@ -530,7 +536,7 @@
          (define (eve-tk-tag-kind tag)
            (cond ((fx= tag #x10) 1) ((fx= tag #x11) 3) ((fx= tag #x12) 6) ((fx= tag #x13) 7)
                  ((and (fx>= tag #x1C) (fx<= tag #x1E)) 5) ((fx= tag #x1F) 8) ((fx= tag #x20) 9)
-                 ((and (fx>= tag #x40) (fx<= tag #xEC)) 10) (else #f)))
+                 ((and (fx>= tag #x40) (fx<= tag #xEC)) 10) ((fx= tag #x21) 11) (else #f)))
          ;; value-ref: the pair (offset . kind) or #f
          (define (eve-tk-value-ref b a pos len)
            (and (or (fx= len 7) (fx= len 11))
@@ -657,7 +663,7 @@
      (def ^:private tk-touch
        ;; note-touch! for the Chez steps above, passed where *touches* is bound (else false)
        (fn [o] (note-touch! o)))
-     (def ^:private tk-kinds [nil :map :hamt :set :shamt :leaf :vec :list :varray :frozen :deftype])
+     (def ^:private tk-kinds [nil :map :hamt :set :shamt :leaf :vec :list :varray :frozen :deftype :atom])
      (defn- tk-code [kind] (case kind :map 1 :hamt 2 :set 3 :shamt 4 :leaf 5 nil))
      (def ^:private tk-hold*
        (let [[c l] (alloc/jolt-ctx-tags)] ((scheme/proc "eve-tk-hold") c l)))

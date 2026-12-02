@@ -25,7 +25,8 @@
                       (let ((v e)) (memory-order-release) (set-box! eve-gc-lock #f) v)))))
     (define (eve-gc-register! t release) (eve-gc-locked (eve-gc-guardian t release)) t)
     (define (eve-gc-pop) (eve-gc-locked (eve-gc-guardian)))
-    (define (eve-gc-collected) (or (eve-gc-pop) jolt-nil)))")
+    (define (eve-gc-collected) (or (eve-gc-pop) jolt-nil))
+    (define (eve-gc-collect-all) (collect (collect-maximum-generation)) jolt-nil))")
 
 (def ^:private register! (scheme/proc "eve-gc-register!"))
 
@@ -49,3 +50,17 @@
   [release]
   (sweep!)
   (register! (Object.) release))
+
+(def ^:private collect-all (scheme/proc "eve-gc-collect-all"))
+
+(defn can-collect?
+  "Can a caller force a collection here (tests)?"
+  []
+  true)
+
+(defn collect!
+  "A full collection of every generation, then the releases it found (tests)."
+  []
+  (collect-all)
+  (sweep!)
+  nil)

@@ -625,6 +625,22 @@
   [pred]
   (reset! values-view-pred pred))
 
+(defonce ^:private atom-ref-pred
+  ;; eve.atom registers it at load: is x an eve atom's handle (FORMAT-DECISIONS §13: an atom is a block, and a value
+  ;; may hold one as a reference). A handle is a reference into its domain, never a value: eve->clj and a read answer
+  ;; it as itself, and the IO edge (eve.flat.chunk's packer) refuses it.
+  (atom (fn [_] false)))
+
+(defn register-atom-ref-pred!
+  "eve.atom's registration of (pred x): x is an eve atom's handle."
+  [pred]
+  (reset! atom-ref-pred pred))
+
+(defn atom-ref?
+  "x is an eve atom's handle (FORMAT-DECISIONS §13): a reference, answered as itself where a value is materialized."
+  [x]
+  (boolean (@atom-ref-pred x)))
+
 (defonce ^:private shared-hook
   ;; eve.view registers it at load: the persistent value under a view a store
   ;; may hold by its pointer
@@ -714,6 +730,8 @@
     (nil? v) nil
     (or (string? v) (number? v) (boolean? v)
         (keyword? v) (symbol? v) (char? v)) v
+    ;; an atom's handle (FORMAT-DECISIONS §13): a reference into its domain, as itself
+    (atom-ref? v) v
     :else
     (let [u (reduce (fn [x uf] (let [y (uf x)] (if (identical? y x) x (reduced y)))) v @unwrap-hook)]
       (if-not (identical? u v)

@@ -1036,6 +1036,14 @@
                       offset (.getInt32 dv 3 true)]
                   (ctor s-atom-env offset))))
 
+            ;; an atom (FORMAT-DECISIONS §13): its handle over the block, never its value (eve.atom registers it)
+            (== tag 0x21)
+            (let [ctor (get-type-constructor tag)]
+              (when-not ctor
+                (throw (js/Error. "EVE ATOM (0x21): no constructor registered (eve.atom is not loaded).")))
+              (let [dv (js/DataView. (.-buffer bytes) (.-byteOffset bytes) (.-byteLength bytes))]
+                (ctor s-atom-env (.getInt32 dv 3 true))))
+
             ;; Record tag — reconstruct record from SabMap + :eve/record-tag
             (== tag FAST_TAG_RECORD)
             (let [sab-map-ctor (get-type-constructor FAST_TAG_SAB_MAP)]
@@ -1308,6 +1316,13 @@
             (when ctor
               (let [instance-offset (.getInt32 dv (+ off 3) true)]
                 (ctor s-atom-env instance-offset))))
+
+          ;; an atom (FORMAT-DECISIONS §13): its handle over the block
+          (== tag 0x21)
+          (let [ctor (get-type-constructor tag)]
+            (when-not ctor
+              (throw (js/Error. "EVE ATOM (0x21): no constructor registered (eve.atom is not loaded).")))
+            (ctor s-atom-env (.getInt32 dv (+ off 3) true)))
 
           ;; Record tag
           (== tag FAST_TAG_RECORD)

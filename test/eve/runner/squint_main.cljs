@@ -24,6 +24,7 @@
             [eve.vec-retire-test]
             [eve.reclaim-test]
             [eve.tally-test]
+            [eve.atom-block-test]
             [eve.read-region-test]
             [eve.domain-open-test]
             [eve.deftype.type-id-test]
@@ -48,7 +49,7 @@
    eve.slab-io-test, whose root is adapters/slab-io/test), minus
    threadless-excluded below."
   '[eve.hamt-util-test eve.coalesc-align-test eve.eve-bytes-fixture-test
-    eve.array-hosts-test eve.dataset-test eve.tensor-test eve.sorted-migration-test eve.numeric-tags-test eve.collection-hash-test eve.reference-tag-test eve.big-value-test eve.sorted-coll-test eve.keyring-test eve.int-key-nested-value-test eve.value-buffer-test eve.vec-retire-test eve.reclaim-test eve.tally-test eve.domain-open-test
+    eve.array-hosts-test eve.dataset-test eve.tensor-test eve.sorted-migration-test eve.numeric-tags-test eve.collection-hash-test eve.reference-tag-test eve.big-value-test eve.sorted-coll-test eve.keyring-test eve.int-key-nested-value-test eve.value-buffer-test eve.vec-retire-test eve.reclaim-test eve.tally-test eve.atom-block-test eve.domain-open-test
     eve.deftype.type-id-test eve.rrb-vector-test eve.thread-host-test eve.thread-test eve.thread-meta-test eve.thread-fold-test
     eve.net.crypto-fast-path-test])
 

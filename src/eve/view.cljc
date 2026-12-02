@@ -602,6 +602,8 @@
   [x cell]
   (cond
     (scalar? x) x
+    ;; an atom's handle (FORMAT-DECISIONS §13): a reference into its domain, never a value to view
+    (d/atom-ref? x) x
     (not (slab? x)) x
     (sister-desc x) (deftype-view x (sister-desc x) cell)
     (map? x) (ViewMap. x cell (volatile! nil))

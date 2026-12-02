@@ -36,3 +36,16 @@
     (swap! registry conj [(System.WeakReference. t) release])
     (swap! since inc)
     t))
+
+(defn can-collect?
+  "Can a caller force a collection here (tests)?"
+  []
+  true)
+
+(defn collect!
+  "A full .NET collection, then a scan of every registered token (tests)."
+  []
+  (System.GC/Collect)
+  (System.GC/WaitForPendingFinalizers)
+  (scan!)
+  nil)

@@ -36,3 +36,10 @@
     (swap! registry conj [(WeakReference t) release])
     (swap! since inc)
     t))
+
+(defn can-collect?
+  "Can a caller force a collection here (tests)? Not from this adapter."
+  []
+  false)
+
+(defn collect! [] nil)

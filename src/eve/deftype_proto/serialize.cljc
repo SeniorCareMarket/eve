@@ -65,6 +65,16 @@
 (def ^:const FAST_TAG_SAB_VEC 0x12)
 (def ^:const FAST_TAG_SAB_LIST 0x13)
 
+;; An atom (FORMAT-DECISIONS §13): a reference to the atom's block, a slab
+;; pointer like a map's — [0xEE][0xDB][0x21][block:i32LE] = 7 bytes. The block
+;; is one class-0 (32-byte) block of the domain: +0 u8 0x21 (its kind), +4 i32
+;; the root pointer (the CAS word; NIL -1 an atom holding nil), +8 u32 the
+;; FNV-1a hash of its name (0 anonymous), +12 reserved (written 0). Read, it
+;; answers the atom's handle (eve.atom registers the constructor), never its
+;; value; a store refuses another domain's (no pointer leaks between domains).
+(def ^:const FAST_TAG_ATOM 0x21)
+(def ^:const ATOM_BLOCK_TYPE_ID 0x21)
+
 ;; Record tag — stores a CLJS record as a SabMap with :eve/record-tag metadata.
 ;; Format: [0xEE][0xDB][0x1A][sab-map-offset:i32] = 7 bytes
 (def ^:const FAST_TAG_RECORD 0x1A)
@@ -529,7 +539,8 @@
          :hash-set  FAST_TAG_SAB_SET
          :eve-vec   FAST_TAG_SAB_VEC
          :eve-list  FAST_TAG_SAB_LIST
-         :eve/array FAST_TAG_EVE_ARRAY}))
+         :eve/array FAST_TAG_EVE_ARRAY
+         :eve/atom  FAST_TAG_ATOM}))
 
 (defn register-sab-fast-tag!
   "Register a -sab-tag keyword → pointer tag byte mapping."
