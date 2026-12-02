@@ -50,8 +50,13 @@
 
 (deftest registered-map-identities-do-not-collapse-to-scimap
   (let [one (->MapLikeOne 1 nil) two (->MapLikeTwo 2 nil)]
-    (is (= "babashka.impl.SciMap" (.getName (class one))))
-    (is (= (class one) (class two)))
+    ;; the host's representation: on babashka both are SciMaps, one class,
+    ;; so the identity the rows below dispatch on is the type's alone; a host
+    ;; whose deftype is a class of its own (the JVM) has two classes
+    (if (System/getProperty "babashka.version")
+      (do (is (= "babashka.impl.SciMap" (.getName (class one))))
+          (is (= (class one) (class two))))
+      (is (not= (class one) (class two))))
     (is (= [:one 1] (flavor one)))
     (is (= [:two 2] (flavor two)))
     (is (= [:one 3] (flavor (e/assoc one :v 3))))
