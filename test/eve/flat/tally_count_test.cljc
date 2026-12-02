@@ -28,6 +28,7 @@
             [eve.vec :as v]
             [eve.core :as e]
             [eve.slab-io :as slab]
+            [eve.retire :as retire]
             [eve.view :as view])
   #?(:clj (:import [java.util Random])))
 
@@ -282,11 +283,16 @@
    graph: same blocks under the correspondence, same kinds, same edges."
   [tgt placed graph]
   (let [g2 (graph-of tgt (:root placed))
-        inv (into {} (map (fn [[s t]] [t s]) (:blocks placed)))]
+        ;; the correspondence is keyed by an offset's 32 bits (retire/u32): the placement's offsets are the
+        ;; allocator's answers, unsigned where a host's integers are wider than 32 bits (2147483649, a class-4 block,
+        ;; on the JVM), and g2's are read back from the placed pointer words, signed (-2147483647) -- one block, two
+        ;; numbers (measured at 1dc9068: "a hash map of 300" placed two class-4 nodes, and every lookup of them missed)
+        inv (into {} (map (fn [[s t]] [(retire/u32 t) s]) (:blocks placed)))
+        src (fn [t] (get inv (retire/u32 t)))]
     (and (= (count (:blocks g2)) (count (:blocks graph)))
-         (every? (fn [[t k]] (= k (get (:blocks graph) (get inv t)))) (:blocks g2))
+         (every? (fn [[t k]] (= k (get (:blocks graph) (src t)))) (:blocks g2))
          (= (frequencies (:edges graph))
-            (frequencies (map (fn [[o t]] [(get inv o) (get inv t)]) (:edges g2)))))))
+            (frequencies (map (fn [[o t]] [(src o) (src t)]) (:edges g2)))))))
 
 (defn- rows
   "{off [count-word flags-word]} read straight off the descriptor rows."
