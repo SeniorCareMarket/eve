@@ -287,7 +287,9 @@ The first note here called that the construction law at work. It was the reverse
 slab meeting a throw that the flat and view kinds had made obsolete (the operator's correction, above). `main`'s 6
 extra errors in that run were this box's setup: its checkout had no built mmap addon.
 
-What ClojureScript still fails, the same on `main`, none of it about kinds — four tests, 7 assertions:
+What ClojureScript failed, the same on `main`, none of it about kinds — four tests, 7 assertions (all fixed
+2026-12-02 on `claude/cool-knuth-wto9wc`, `b52f255`..`ddba02c`: `eve-test all` 507 tests, 35,429 assertions, 0
+failures, 0 errors; the last a test arm for what a JS seat can hold, below):
 
 - `eve.array-hosts-test/ranges-through-an-atom`: a `:float64` array holding -1e300 and 1e300 reads back 0 and 0
   through an atom (every other subtype's range survives). Read, not probed: the flat chunk's ClojureScript
@@ -296,6 +298,9 @@ What ClojureScript still fails, the same on `main`, none of it about kinds — f
 - `eve.portable-surface-test/exact-sqrt`: `(= (math/sqrt -1.0) (math/sqrt -1.0))` is true there (NaN equal to NaN).
 - `eve.numeric-tags-test/js-bigint-round-trips`: a `js/BigInt` past int64 reads back as eve's own big integer.
 - `eve.numeric-test/print-and-read-clojure-tokens`: 9223372036854775807 prints as 9223372036854776000.
+  ClojureScript has no fixed-width integer past 2^53 − 1 but its bigint, and the test also requires the value not be a
+  bigint, so the long arm now checks exactness at ±(2^53 − 1) on a JS seat; the JVM assertion is unchanged. Exactness
+  at 2^63 − 1 on ClojureScript would be a change to its number semantics (FORMAT-DECISIONS §4/§5).
 
 `README.md` lists the ClojureScript `all` suite as green at 482 tests; it is not, on `main` or here.
 
