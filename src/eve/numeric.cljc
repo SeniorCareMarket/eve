@@ -1798,6 +1798,8 @@
        (do
          ;; (= 5 5N) in either order: keep cljs (= 1 1.0) (do not change it).
          ;; nbb/SCI cannot extend IEquiv onto number; tests use equiv.
+         ;; NaN equals nothing, itself included, as (= ##NaN ##NaN) is false
+         ;; in Clojure and in cljs's own number equality (== answers false).
          (try
            (extend-type number
              IEquiv
@@ -1805,7 +1807,6 @@
                (or (identical? x y)
                    (and (number? y)
                         (or (identical? x y)
-                            (and (js/Number.isNaN x) (js/Number.isNaN y))
                             (cljs.core/== x y)))
                    (and (or (bigint? y) (js-bigint? y) (eve-bigint-type? y))
                         (js/Number.isInteger x)
