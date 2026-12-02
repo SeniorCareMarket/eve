@@ -3000,7 +3000,8 @@
 (defn- read-registry [ds]
   (plain-deref ds 0))
 
-(declare read-root*)
+;; (no declare of read-root*: it is defined above, and on clojerl a declare of a var already defined rebinds it to
+;; :__unbound__ — every registry lookup there failed, "Wrong number of args for keyword, got: 3", 2026-12-02)
 
 (defn- registry-lookup
   "The loc the registry gives kw-str, or nil: one key read out of the registry under a pin (never the whole map
