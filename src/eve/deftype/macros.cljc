@@ -95,7 +95,8 @@
         name-hash-bytes [(bit-and name-hash 0xFF)
                          (bit-and (bit-shift-right name-hash 8) 0xFF)
                          (bit-and (bit-shift-right name-hash 16) 0xFF)]
-        sab-tag-kw (keyword "eve-deftype" (name type-name))
+        ;; the pointer tag's key in the ClojureScript codec's one map: qualified, as the type key is
+        sab-tag-kw (reg/sab-tag-key env type-name)
 
         ;; Register in compile-time registry
         _ (reg/register-type! (name type-name)

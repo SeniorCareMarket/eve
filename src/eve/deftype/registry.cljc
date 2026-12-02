@@ -142,8 +142,23 @@
               (when (= host-type (:host-type spec)) (:type-key spec)))
             @registry))))
 
+(defn- type-ns-name [env]
+  (str (or (get-in env [:ns :name]) (ns-name *ns*))))
+
 (defn qualified-type-key [env type-name]
-  (str (or (get-in env [:ns :name]) (ns-name *ns*)) "/" (name type-name)))
+  (str (type-ns-name env) "/" (name type-name)))
+
+(defn sab-tag-key
+  "The -sab-tag keyword of the eve-deftype type-name defined in env's namespace
+   (:eve-deftype.my.ns/MyType): the key of serialize/sab-tag->fast-tag*, the
+   one process-wide map from a -sab-tag to the pointer tag the ClojureScript
+   codec writes for an instance. Qualified as the type key is, so two types
+   of one name in two namespaces keep two entries (with the bare name, the
+   type loaded second took the first's entry, and the first's instances were
+   written with the second's type-id as their pointer tag). The keyword lives
+   in this process only; the tag byte it maps to is the type's type-id."
+  [env type-name]
+  (keyword (str "eve-deftype." (type-ns-name env)) (name type-name)))
 
 (defn registration-form
   "Shared producer hook: all adapters receive a definition wrapped by this
