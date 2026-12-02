@@ -615,9 +615,16 @@
   [f]
   (reset! values-view-hook f))
 
+;; The hooks' defaults below are named fns, never (fn [_] ...): clojerl compiles a def's value into its module as a
+;; literal, and an atom holding an anonymous fn is not one — eve did not load on clojerl
+;; ("Init value for #'eve.deftype-proto.data/values-view-pred is not a literal", 2026-12-02); a named fn is
+;; (as serialize.cljc's never-shared; HOST-CONTRACT §10).
+(defn- hook-false [_] false)
+(defn- hook-nil [_] nil)
+
 (defonce ^:private values-view-pred
   ;; eve.view registers it with values-view: is x a view over the values given
-  (atom (fn [_] false)))
+  (atom hook-false))
 
 (defn register-values-view-pred!
   "The view layer's registration of (pred x): x is a collection's view over
@@ -629,7 +636,7 @@
   ;; eve.atom registers it at load: is x an eve atom's handle (FORMAT-DECISIONS §13: an atom is a block, and a value
   ;; may hold one as a reference). A handle is a reference into its domain, never a value: eve->clj and a read answer
   ;; it as itself, and the IO edge (eve.flat.chunk's packer) refuses it.
-  (atom (fn [_] false)))
+  (atom hook-false))
 
 (defn register-atom-ref-pred!
   "eve.atom's registration of (pred x): x is an eve atom's handle."
@@ -644,7 +651,7 @@
 (defonce ^:private shared-hook
   ;; eve.view registers it at load: the persistent value under a view a store
   ;; may hold by its pointer
-  (atom (fn [_] nil)))
+  (atom hook-nil))
 
 (defn register-shared!
   "The view layer's registration of (f x): the persistent value under x when x

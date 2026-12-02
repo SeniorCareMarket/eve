@@ -183,7 +183,11 @@
 ;; The cell of every view over the VALUES GIVEN (a constructor with no domain
 ;; bound; below): open for good, it pins and releases nothing. A view is such
 ;; a view exactly when this is its cell — one identical? test.
-(def ^:private values-cell (Cell. (fn []) (volatile! true) nil nil nil))
+;; clojerl compiles a def's value into its module as a literal: the release is a named fn (an anonymous one is not a
+;; literal: eve.view did not load there, 2026-12-02), and the open flag a clojerl atom, which reads its initial value
+;; in every process (a volatile! there is a process-dictionary entry of the process that loaded this namespace).
+(defn- no-release [])
+(def ^:private values-cell (Cell. no-release #?(:clje (atom true) :default (volatile! true)) nil nil nil))
 
 (defn- values? [cell] (identical? cell values-cell))
 
