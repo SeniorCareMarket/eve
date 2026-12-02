@@ -351,10 +351,15 @@ table times except the store's root test, which got cheaper.
 a side): about 30,400 bytes a construction -> 144. Cached-field reads (a primitive or a serialized field) are unchanged
 on every host. nbb and ClojureCLR were not timed (the CLR perf suite does not compile on `main` either:
 `eve/wire.cljc:80:9`). The raw lines are kept with the ValueScript perf seat's receipts.
-13. **Glojure: `(into {} (seq r))` over a read map throws** "No method in multimethod 'coll-reduce' for dispatch value:
-    *lang.ArrayNodeSeq" (eve's Glojure completion has no reduce for Glojure's `ArrayNodeSeq`; a Glojure read answers
-    Glojure's own map). jank: the `seq` read-back of a map read packs and meets `nil` ("No implementation of method:
-    -rep of protocol: eve.flat.chunk/IFlatHandle found for type: nil"); the eve museum fails its first probe on jank for
-    it. Both MEASURED identical on `5fd292e8` (before the seq change, `a3901cab`) with the same test file — exposed by
-    `a-collection-view-seqs-to-what-the-stored-value-seqs-to`, not caused by it. Open.
+13. FIXED — **Glojure: `(into {} (seq r))` over a read map threw** "No method in multimethod 'coll-reduce' for
+    dispatch value: *lang.ArrayNodeSeq"; **jank: printing or sorting a read threw** "No implementation of method: -rep
+    of protocol: eve.flat.chunk/IFlatHandle found for type: nil". Both MEASURED identical on `5fd292e8` (before the seq
+    change, `a3901cab`) with the same test file — exposed by
+    `a-collection-view-seqs-to-what-the-stored-value-seqs-to`, not caused by it. Causes and fixes:
+    - Glojure (`c9a80005`): eve's Glojure completion had no `coll-reduce` for Glojure's `ISeq`; it now reduces any
+      seq by `first`/`next`, honouring `reduced`.
+    - jank (`69786626`): 36 printers in `eve/flat/chunk.cljc` named their receiver `_` and their options argument `_`
+      too — `(-pr-writer [_ w _] (... (-rep _)))` — so `-rep` was called on the options map, `nil` on jank. Every
+      printer now names its receiver. (`f806271f`: jank's core `sort` over an eve collection is handed `(vec coll)`.)
+    VERIFIED on jank with a probe: `sort`/`pr-str` of set, map, vector and nested reads print and sort correctly.
 
