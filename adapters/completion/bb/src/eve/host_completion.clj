@@ -1479,6 +1479,8 @@
     (let [m' (dissoc m :type)] (when (seq m') m'))
     m))
 
+(declare declares?)
+
 (let [eve-meta (eve-or-sci '-meta sci-meta :meta)
       eve-with-meta (eve-or-sci '-with-meta sci-with-meta :with-meta)]
   (alter-var-root #'clojure.core/meta
@@ -1490,9 +1492,15 @@
                                 ;; the stamp is a SCI type value, never Eve data:
                                 ;; keep it out of the Eve-side meta (an eve.record
                                 ;; refuses it as non-portable) and re-stamp the
-                                ;; result's SCI-side meta.
+                                ;; result's SCI-side meta — where SCI's with-meta
+                                ;; answered (the type has no IObj of its own) and
+                                ;; replaced it. A type's own withMeta answers what
+                                ;; it builds, stamped by its factory, or another
+                                ;; type's value: a view's withMeta answers its
+                                ;; flat form, which is not a view.
                                 (let [r (eve-with-meta x m)]
-                                  (if (scimap? r)
+                                  (if (and (scimap? r) (nil? (map-mode-type r))
+                                           (not (declares? x clojure.lang.IObj)))
                                     (sci-with-meta r (assoc (sci-meta r) :type t))
                                     r))
                                 (eve-with-meta x m))
@@ -2003,8 +2011,13 @@
     ;; views (SciTypes): (= {:v [1 2]} @a) was false where (= @a {:v [1 2]})
     ;; was true (MEASURED 2026-12-02 ET, bb 1.13.229: eve.tally-test's
     ;; (= v @y), eve.flat.tally-count-test's (= z42-value @x), equal
-    ;; printouts). A stamped map-mode type (a record) keeps the answers below.
-    (and (scimap? b) (nil? (map-mode-type b)) (not (eve-typed? a)) (map? a)
+    ;; printouts). A stamped map-mode type counts where it declares
+    ;; MapEquivalence (a read's ViewMap, stamped as host-deftype's map types
+    ;; are), as the JVM's host map equiv takes such a type; another (a record)
+    ;; keeps the answers below.
+    (and (scimap? b)
+         (or (nil? (map-mode-type b)) (declares? b clojure.lang.MapEquivalence))
+         (not (eve-typed? a)) (map? a)
          (sci-= b a)) true
     ;; a host collection holding Eve values: the host equiv refused the
     ;; SciType inside; compare host forms (same kind, same count only)

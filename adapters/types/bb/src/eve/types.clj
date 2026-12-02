@@ -501,8 +501,21 @@
    on a type's __hash, eve.rrb-vector.rrbt's -hash the measured case — is
    refused at analysis (\"Invalid assignment target\")."
   [_env type-name fields parsed]
-  (let [[fields parsed] (sio/plain-renames fields parsed nil)]
-    `(clojure.core/deftype ~type-name ~fields ~@(impls->forms (bb-translate-protos parsed type-name)))))
+  ;; a map-mode type is stamped and reaches the logical protocol dispatch,
+  ;; as plain-type's: unstamped, an instance's type answered
+  ;; babashka.impl.SciMap, its registry entry (:host-type, the SCI type)
+  ;; never matched it, and an extend-type of the type was unreachable
+  ;; (MEASURED 2026-12-02 ET, bb 1.13.229: eve.bb-logical-protocol-test's
+  ;; MapLikeOne — type SciMap, no stamp, type-key-of nil)
+  (logical/install!)
+  (let [[fields parsed] (sio/plain-renames fields parsed nil)
+        impls (bb-translate-protos parsed type-name)
+        deftype-form `(clojure.core/deftype ~type-name ~fields ~@(impls->forms impls))]
+    (if (some #(= 'clojure.lang.IPersistentMap (:protocol %)) impls)
+      `(do ~deftype-form
+           (eve.host-completion/present-map-mode-type! (var ~(symbol (str "->" (name type-name)))) ~type-name)
+           ~type-name)
+      deftype-form)))
 
 (defn plain-type
   "A plain type (eve.deftype/deftype) on eve.core's protocols."
