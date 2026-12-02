@@ -162,9 +162,15 @@
         v (into {} (map (fn [i] [(keyword (str "k" i)) {:i i :s (str "value " i) :v [i (* 2 i) (* 3 i)]}])) (range 150))
         sio (:sio (atom/-domain-state a))
         allocated? (fn [o] (eve.deftype-proto.alloc/allocated? sio o))]
+    ;; Every JVM read and write here runs in a read region (eve.alpha/$ expands to eve.atom/$*). Outside one, on the
+    ;; JVM a deref or a reset! answers a view, and a view pins its epoch until the host GC collects it: a pin at or
+    ;; below the epoch c lets its map go at keeps that map's blocks queued, and the last step's one flush frees none
+    ;; of them (MEASURED 2026-12-02 ET: safe epoch 3 held by a reset!'s view, the root still allocated after the
+    ;; flush; after System/gc and eve.gc/sweep! the same flush frees it). Inside a region the read is pinned only
+    ;; while the region runs.
     (try
-      (reset! a v)
-      ;; the read region (eve.alpha/$ expands to eve.atom/$*): inside it @a answers a's stored, slab-backed map
+      (atom/$* (fn [] (reset! a v) nil))
+      ;; inside the region @a answers a's stored, slab-backed map
       (atom/$* (fn [] (let [m @a] (swap! c (constantly m))) nil))
       (let [shared (second (atom/version a))
             blocks (reach c)]
@@ -173,16 +179,16 @@
           (is (= 2 (eve.tally/count-of sio shared)) "a's slot and c's slot"))
         (testing "the wasm participant replaces a's value"
           (ok! (wasm! "reset" b (pr-str {:replaced-by "wasm"})))
-          (is (= {:replaced-by "wasm"} (plain @a)))
+          (is (= {:replaced-by "wasm"} (atom/$* (fn [] (plain @a)))))
           (is (= 1 (eve.tally/count-of sio shared)) "the wasm write let the map go once: c still holds it"))
         (testing "c's map is whole after the allocator hands blocks out again"
           (dotimes [i 20]
-            (reset! churn (into {} (map (fn [j] [j (str "churn " i " " j)])) (range 120)))
+            (atom/$* (fn [] (reset! churn (into {} (map (fn [j] [j (str "churn " i " " j)])) (range 120))) nil))
             (flush-zero-queue! churn))
           (is (every? allocated? blocks) "no block of the shared map was freed")
-          (is (= v (plain @c))))
+          (is (= v (atom/$* (fn [] (plain @c))))))
         (testing "c lets go: every block of the map is freed"
-          (reset! c nil)
+          (atom/$* (fn [] (reset! c nil) nil))
           (flush-zero-queue! c)
           (is (not-any? allocated? blocks))))
       (finally
