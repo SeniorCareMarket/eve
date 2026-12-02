@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that states many atoms is a run of slots); a domain written by this
   release is not readable by an earlier one, nor by ValueScript's `eve_disk.vs` until it reads `0x21`.
 - **Added: `eve.atom/atom-block`, `eve.atom/same-atom?`; `eve.gc/can-collect?`, `eve.gc/collect!`** (tests).
+- **Fixed (ClojureScript): in-process domains no longer share values.** Every in-process domain answered the one
+  module slab I/O, so eve could not tell two domains apart: a view of one stored into another kept the first's blocks
+  (each domain frees under its own readers' pins), and a persistent value of one was accepted in another. Each
+  domain now has its own slab I/O identity over the module slab; eve deftype instances carry theirs.
+- **Fixed: an in-process (heap) domain's classes grow in place.** A class grew by copying into a larger region, so a
+  block claim, a block's bytes, a count or an atom's root CAS another thread made into the old region after the copy
+  was lost (MEASURED: 8 threads through tiny classes handed out up to 6,716 of 48,000 blocks twice; atoms read back
+  "unknown root value type-id"). The class's regions are extended, never copied (`GrownRegion`).
 - **Fixed (basilisp): a host-GC release no longer runs inside the collector.** `eve.gc`'s `weakref.finalize` callback
   ran the release wherever CPython's cycle collector ran — at any allocation, inside whatever the interrupted code
   held; a release that made a keyword deadlocked its thread on basilisp's keyword-intern lock (MEASURED: the

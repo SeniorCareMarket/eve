@@ -454,7 +454,11 @@ fills in what the list above left open:
   hook (`eve.gc/available?` false) an anonymous atom's count is never let go: it lives as long as its domain.
 * **The no-leak rule.** The codecs' same-slab check refuses another slab's atom; a swap attempt's own domain is
   checked as well (`*store-domain*`), for a host whose in-process domains share one slab (ClojureScript's module
-  slab). A slot atom (slots 1–255) is never a value: storing one is refused by name.
+  slab). A slot atom (slots 1–255) is never a value: storing one is refused by name. On ClojureScript each
+  in-process domain has its own slab I/O identity over the shared module slab (`DomainSlabIO`, an `IWrappedSio`:
+  `sio-root` stops at it, `domain-root` reaches the module slab), so a value of another domain is told apart as on
+  every other host: a view of it stored here is copied, a persistent value of it refused (`eve.domain-isolation-test`;
+  before, both shared the other domain's blocks, 2026-12-02).
 * **Delivery.** A read answers an atom as its handle (`eve.view/wrap`, `d/eve->clj`, `deliver-flat`); the packer
   refuses one (`:eve.flat.chunk/atom-ref`: it does not cross an IO edge), so a deref whose value holds an atom is
   delivered as host data whose atoms are their handles. The `0x21` constructor finds the handle's domain by the read
