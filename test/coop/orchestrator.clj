@@ -129,7 +129,8 @@
 
 ;; ── the count across participants: a value two atoms share outlives a wasm write ────────────────────────────────
 ;; The JVM puts one map in two atoms of the domain (`$` hands a's map out without copying it: the second atom's slot
-;; names the same blocks), then the wasm participant (vs.eve-disk) replaces the first atom's value. Every participant
+;; names the same blocks), then the wasm participant (vs.atom over vs.base.atom, was vs.eve-disk) replaces the first
+;; atom's value. Every participant
 ;; reclaims by eve's count on the blocks' descriptor rows (eve.tally): the wasm write lets the map go once — its count
 ;; 2 -> 1 — and frees nothing of it. Before vs.eve-disk counted, its write freed every block the old value reached, and
 ;; the second atom's map was read out of freed (then reused) blocks.
@@ -184,6 +185,77 @@
           (reset! c nil)
           (flush-zero-queue! c)
           (is (not-any? allocated? blocks))))
+      (finally
+        (atom/close-atom-domain! d)))))
+
+;; ── an atom stored in another atom's value, shared by eve and the wasm participant (FORMAT-DECISIONS §13) ────────
+;; An atom is a block of its domain, and a value references one as [0xEE 0xDB 0x21][block]: read out, the reference is
+;; the atom's handle, never its value. Each side makes one and the other reads it out and swaps it:
+;;   * eve makes an anonymous atom inside outer's map (made by outer's swap!, so a block of outer's domain); the wasm
+;;     participant (vs.atom over vs.base.atom) reads the reference out of the map and swaps the atom through it;
+;;   * a named atom eve keeps in a map: its count is eve.tally's — the registry's and the map's — and the wasm
+;;     participant's read and swap leave it as it was (a handle holds no count; a swap moves only the atom's root);
+;;   * the wasm participant makes an anonymous atom and stores it as another named atom's whole value; eve finds that
+;;     atom by its name (a block the wasm participant made and registered), reads the inner atom out and swaps it.
+;; The JVM holds the domain open throughout. A disk domain is journaled (persistent-atom-domain's default) and the
+;; wasm participant writes no commit-log record, for a slot or a block: a recovery — an open no live process holds —
+;; replays the log's view over its commits, so the scenario keeps the domain live.
+
+(deftest an-atom-in-an-atom-across-eve-and-wasm
+  (let [b (base "aina")
+        d (atom/persistent-atom-domain b)
+        outer (atom/persistent-atom {:id :coop/outer :persistent b} nil)
+        sio (atom/atom-sio outer)]
+    (try
+      (testing "eve makes an atom inside outer's map; the wasm participant reads it out and swaps it"
+        (swap! outer (fn [_] {:inner (atom/atom {:count 0 :by ["jvm"]}) :n 1}))
+        (let [inner (:inner @outer)]
+          (is (some? (atom/atom-block inner)) "the atom eve made in the swap is a block")
+          (is (identical? sio (atom/atom-sio inner)) "of outer's domain")
+          (is (= {:count 1 :by ["jvm" "wasm"]} (first-edn (ok! (wasm! "inner-swap" b "coop/outer" "wasm"))))
+              "the wasm participant read the 0x21 reference out of outer's map and swapped the atom it names")
+          (is (= {:count 1 :by ["jvm" "wasm"]} (plain @inner)) "eve reads that swap through its own handle")
+          (is (atom/same-atom? inner (:inner @outer)) "outer's map still names the same atom")
+          (is (= 1 (:n (plain @outer))) "and the rest of outer's map is as eve left it")
+          (swap! inner update :count inc)
+          (is (= {:count 2 :by ["jvm" "wasm"]} (first-edn (ok! (wasm! "inner-read" b "coop/outer"))))
+              "the wasm participant reads eve's swap of it")))
+      (testing "a named atom in a map: one count on its block's descriptor row, which both participants read and the
+                wasm participant's read and swap leave as it was (a handle holds no count; a swap moves only the root)"
+        ;; counts are compared within one moment, never against a constant: on the JVM a swap! or deref answers a view
+        ;; that pins its epoch until the host GC collects it, so when a flush frees what a commit let go is the GC's
+        ;; timing (MEASURED 2026-12-02, eve alone on a fresh disk domain: a dissoc'd map's atom still counted 2 after
+        ;; two flushes)
+        (let [child (atom/lookup-or-create-mmap-atom! d "coop/child" {:count 0 :by []})
+              holder (atom/lookup-or-create-mmap-atom! d "coop/holder" nil)
+              blk (atom/atom-block child)]
+          (swap! holder (constantly {:inner child}))
+          (let [c0 (eve.tally/count-of sio blk)
+                [before v after] (first-edn (ok! (wasm! "inner-swap-counted" b "coop/holder" "wasm")))]
+            (is (>= c0 2) "at least the registry's count and the holder's map's")
+            (is (= c0 before) "the wasm participant reads the count eve keeps, on the same descriptor row")
+            (is (= {:count 1 :by ["wasm"]} v))
+            (is (= before after) "its read of the reference and its swap of the atom left the count as it was")
+            (is (= c0 (eve.tally/count-of sio blk)) "as eve reads it after")
+            (is (= {:count 1 :by ["wasm"]} (plain @child)) "and eve reads the swap through the atom's name"))))
+      (testing "the wasm participant makes an atom as another atom's whole value; eve reads it out and swaps it"
+        (let [[loc v] (first-edn (ok! (wasm! "inner-make" b "coop/vs-made" (pr-str {:count 10 :by ["wasm"]}))))
+              holder (atom/lookup-or-create-mmap-atom! d "coop/vs-made" nil)
+              inner @holder]
+          (is (= {:count 10 :by ["wasm"]} v))
+          (is (some? (atom/atom-block holder)) "the named atom the wasm participant made is a block, found by its name")
+          (is (= (#'atom/fnv-1a-hash "coop/vs-made") (:name-hash (atom/seal holder)))
+              "its +8 word is the name's FNV-1a hash as eve computes it")
+          (is (= (- -1 loc) (atom/atom-block inner)) "holder's value is the atom the wasm participant made")
+          (is (zero? (:name-hash (atom/seal inner))) "an anonymous atom: name hash 0")
+          (is (= {:count 10 :by ["wasm"]} (plain @inner)) "eve reads it")
+          (swap! inner (fn [m] (-> m (update :count inc) (update :by conj "jvm"))))
+          (is (= {:count 11 :by ["wasm" "jvm"]} (first-edn (ok! (wasm! "inner-read-root" b "coop/vs-made"))))
+              "the wasm participant reads eve's swap of the atom it made")
+          (is (= {:count 12 :by ["wasm" "jvm" "wasm"]}
+                 (first-edn (ok! (wasm! "inner-swap-root" b "coop/vs-made" "wasm"))))
+              "and swaps it again")
+          (is (= {:count 12 :by ["wasm" "jvm" "wasm"]} (plain @inner)))))
       (finally
         (atom/close-atom-domain! d)))))
 

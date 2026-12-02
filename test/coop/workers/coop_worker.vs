@@ -13,11 +13,41 @@
      sem-step <base> <tag>              round 2's semantics turn: prints the round-trip view and every writer's
                                         semantics turn as read here, then commits the round-trip step and its own turn
      sem-read <base>                    prints the round-trip view and every writer's semantics turn as read here
+     inner-swap <base> <name> <tag>     an atom inside another's value (FORMAT-DECISIONS §13): the atom under :inner of the
+                                        atom <name>'s map, read out as its handle and swapped (:count inc, :by conj
+                                        <tag>); prints the inner atom's value after
+     inner-read <base> <name>           prints the value of the atom under :inner of the atom <name>'s map
+     inner-swap-counted <base> <name> <tag>  inner-swap, printing [the inner atom's count (eve.tally's, on its block's
+                                        descriptor row) before, its value after, its count after]
+     inner-make <base> <name> <edn>     a new anonymous atom holding <edn>, stored as the whole value of the atom <name>;
+                                        prints [the new atom's loc, its value]
+     inner-read-root <base> <name>      prints the value of the atom that is the atom <name>'s whole value
+     inner-swap-root <base> <name> <tag>  that atom swapped (:count inc, :by conj <tag>); prints its value after
 
    Exit 0, or 1 with the error on stderr."
-  (:require [vs.eve-disk :as ed]))
+  ;; vs.base.atom: ValueScript's participant itself (was vs.eve-disk). Its public facade vs.atom adds eve.atom and
+  ;; eve.net.atom, which this worker does not use and whose compile goes through ValueScript's macro session.
+  (:require [vs.base.atom :as ed]))
 
 (defn- open [base] (let [d (ed/join! base)] [d (ed/named-atom d "eve/main")]))
+
+(defn- open-named [base nm] (let [d (ed/join! base)] [d (ed/named-atom d nm)]))
+
+(defn- inner-of
+  "The atom under :inner of atom a's map: its 0x21 reference read out as the inner atom's handle."
+  [a]
+  (let [h (ed/get-in* a [:inner])]
+    (when-not (ed/atom-handle? h)
+      (throw (ex-info "coop-worker: no atom under :inner" {:found h})))
+    h))
+
+(defn- root-atom-of
+  "The atom that is atom a's whole value (its root pointer names an atom block), as its handle."
+  [a]
+  (let [h (ed/value a)]
+    (when-not (ed/atom-handle? h)
+      (throw (ex-info "coop-worker: the atom's value is no atom" {:found h})))
+    h))
 
 (defn- rt-step
   "The round-trip step (orchestrator.clj rt-step): one CAS of four path edits."
@@ -229,6 +259,30 @@
                    (println (pr-str (rt-view a)))
                    (println (pr-str (sem-read a)))
                    (ed/close! d))
+      "inner-swap" (let [[d a] (open-named base (first more)) tag (second more) in (inner-of a)]
+                     (ed/update! in (fn [v] (-> v (update :count inc) (update :by (fnil conj []) tag))))
+                     (println (pr-str (ed/value in)))
+                     (ed/close! d))
+      "inner-swap-counted" (let [[d a] (open-named base (first more)) tag (second more) in (inner-of a)
+                                 before (ed/atom-count in)]
+                             (ed/update! in (fn [v] (-> v (update :count inc) (update :by (fnil conj []) tag))))
+                             (println (pr-str [before (ed/value in) (ed/atom-count in)]))
+                             (ed/close! d))
+      "inner-read" (let [[d a] (open-named base (first more))]
+                     (println (pr-str (ed/value (inner-of a))))
+                     (ed/close! d))
+      "inner-make" (let [[d a] (open-named base (first more))
+                         in (ed/new-atom d (read-string (second more)))]
+                     (ed/reset-value! a in)
+                     (println (pr-str [(:slot in) (ed/value (ed/value a))]))
+                     (ed/close! d))
+      "inner-read-root" (let [[d a] (open-named base (first more))]
+                          (println (pr-str (ed/value (root-atom-of a))))
+                          (ed/close! d))
+      "inner-swap-root" (let [[d a] (open-named base (first more)) tag (second more) in (root-atom-of a)]
+                          (ed/update! in (fn [v] (-> v (update :count inc) (update :by (fnil conj []) tag))))
+                          (println (pr-str (ed/value in)))
+                          (ed/close! d))
       (throw (ex-info (str "coop-worker: unknown mode " mode) {})))))
 
 (try

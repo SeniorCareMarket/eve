@@ -383,7 +383,9 @@ under CAS, unbounded); what bounded a domain to 256 atoms was the slot table: 25
 * **Who.** VS's `src/vs/eve_disk.vs` (`claim-atom-slot!`, `grow-slots!`, `ensure-root-capacity!`, `slot-capacity`) and
   `eve/src/eve/atom.cljc` / `deftype_proto/data.cljc` (`claim-atom-slot!`, `init`) — the same words, the same
   formula; `test/coop-atom` is where the participants prove they agree. Since §13 (2026-12-02) eve makes no new slot: every atom it makes is a block, and
-  its `claim-atom-slot!` is gone; it still reads and writes slots 1–255 of a domain that has them.
+  its `claim-atom-slot!` is gone; it still reads and writes slots 1–255 of a domain that has them. ValueScript's
+  participant likewise since its §13 port (`src/vs/base/atom.vs`, was `eve_disk.vs`: `claim-atom-slot!` and
+  `grow-slots!` gone; every slot its domain's capacity names stays readable and writable).
 
 ## 13. An atom is a block: tag 0x21 (2026-12-02; built 2026-12-02 on `claude/cool-knuth-wto9wc` — see *As built* at the end)
 
@@ -439,8 +441,8 @@ Why: §12's table lives in the `.root` header, and eve's participant opens that 
 6. Docs: atom-domains.md, architecture.md, api-guide.md, data-structures.md, CHANGELOG.
 
 **As built (2026-12-02 ET; eve `claude/cool-knuth-wto9wc` off `release/eve-view-type` 5fd292e).** Items 1–6 of the
-change list; ValueScript's `eve_disk.vs` (item 7 of the plan) is Perf-C's and does not read `0x21` yet. Where the build
-fills in what the list above left open:
+change list; ValueScript's side (item 7 of the plan) is its `vs.base.atom` (was `eve_disk.vs`), the last bullet below.
+Where the build fills in what the list above left open:
 
 * **The block's bytes.** `+0` is written as the i32 `0x00000021` (bytes 1–3 zero); `+12`…`+31` are written 0. A block
   is made by `create-block-atom!` (`src/eve/atom.cljc`): every field written, one count taken (the registry's for a
@@ -472,3 +474,17 @@ fills in what the list above left open:
   Every ANCHOR also states each live block atom's word (`BLK1` after the request ids: `[loc root hash]` each), and
   recovery lays those words down before the prefix replays, so a word no prefix delta names is the anchor's, never
   one a commit past the prefix left in the slab (`doc/jlog-redo-spec.md` §2; closed 2026-12-02).
+* **ValueScript** (`vs.base.atom`, ValueScript `claude/cool-knuth-wto9wc` 787ae757a5, 2026-12-02 ET). Its participant
+  resolves a registry entry that is a `0x21` reference (a slot index still resolves to its slot), derefs and swaps a
+  block atom through its `+4` word with the slot protocol, makes every new atom a block as `create-block-atom!` does —
+  named, or anonymous (`new-atom`; a host with no GC hook, so the maker's count is kept) — reads a `0x21` in a value,
+  or an atom block that is a root, as the atom's handle of the reading domain, and writes a handle back, refusing a
+  slot atom, another domain's atom, and an atom as a key or a set element. Its tally walk is ValueScript's vendored
+  eve.tally (eve 0.9.3.2), which has no `:atom` kind: an atom as another atom's whole value is counted either way (the
+  root's hold is one increment of a counted block), but a `0x21` written inside a collection is refused by name until
+  ValueScript re-vendors this tally and re-mints its eve records (a landing step there, its docs/procedure.md §1.5).
+  Until then a collection that participant frees lets none of its atoms go (a leak), and a node it path-copies hands
+  its atom references to the copy uncounted — exact while the node has one holder; for a node another value shares,
+  eve's free of it can let the atom go once more than it is held. It writes no jlog record, for a block atom's making
+  or commits as for a slot's: on a journaled domain a recovery (an open no live process holds) replays the log's view
+  over them. `test/coop` (`coop.orchestrator/an-atom-in-an-atom-across-eve-and-wasm`) is where the two agree.
