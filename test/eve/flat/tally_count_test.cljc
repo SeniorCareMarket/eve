@@ -568,15 +568,24 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest written-counts-shared
+  ;; The source: one eve vector of 1000 stored at 100 keys, made and stored in one swap! of a fresh atom -- the 100
+  ;; stores are counted before the write publishes, and nothing is superseded, so once the queue is flushed the
+  ;; source's rows are the walk's. Not read out of an earlier value: a read's get answers the host's own collection on
+  ;; babashka and Glojure (their reader-of, by design), which names no block (no -root-header-off) and is written
+  ;; again at every place it is stored; and the earlier value, superseded, holds the vector until the flush frees it
+  ;; (measured at 1dc9068 on the JVM: the header at 101 for its 100 holders, the swap!'s own throttled flush not yet
+  ;; run).
   (let [dom (a/atom-domain nil)
         s (a/lookup-or-create-mmap-atom! dom "z4/shared-src" nil)
-        _ (reset! s {:v (vec (range 1000))})
-        vec-ptr (a/read-pinned s (fn [m] (d/-root-header-off (get m :v))))]
-    (swap! s (fn [m]
-               (let [v (get m :v)]
+        vec-box (clojure.core/atom nil)]
+    (swap! s (fn [_]
+               (let [v (v/eve-vec (range 1000))]
+                 (clojure.core/reset! vec-box (d/-root-header-off v))
                  (reduce (fn [acc i] (assoc acc (keyword (str "k" i)) v))
-                         (dissoc m :v) (range 100)))))
-    (let [sio-src (:sio (ds-of s))
+                         {} (range 100)))))
+    (flush! s)
+    (let [vec-ptr @vec-box
+          sio-src (:sio (ds-of s))
           graph (graph-of sio-src (root-ptr s))
           deg (frequencies (map second (:edges graph)))]
       (is (= 100 (get deg vec-ptr)) "the source graph holds the one vector at 100 places")
