@@ -752,8 +752,6 @@
             :names (clojure.core/atom {})}]
     ;; a reference an eve-deftype writes in place into one of this domain's blocks parks what reaches 0 here
     (tally/register-parker! sio (park-fn ds))
-    ;; the atom references read out of this domain's values are its atoms (a disk domain first: it is its slab's)
-    (register-domain! ds (some? base-path))
     ds))
 
 (defn- park-fn
@@ -859,6 +857,54 @@
           (throw (ex-info "mmap-atom: the domain's creator never finished writing its root"
                           {:base-path base-path}))
           :else (do (when (> i 100) (proc/sleep-ms! 1)) (recur (inc i))))))))
+
+;; ---------------------------------------------------------------------------
+;; Where an atom's root pointer lives (FORMAT-DECISIONS §13)
+;; ---------------------------------------------------------------------------
+;; An atom is a slot of the root's table (0 the registry; 1-255 the atoms a
+;; domain made before §13) or a block of the domain's slab: one class-0
+;; (32-byte) block, +0 u8 0x21, +4 i32 the root pointer (its CAS word), +8 u32
+;; the FNV-1a hash of its name (0 anonymous), +12 reserved (written 0). An
+;; atom's LOC says which: a slot index >= 0, or a block as (- -1 block) — atom
+;; blocks are class 0, so the slab-qualified offset is below 2^29 and the loc
+;; negative. Every read and CAS of the root pointer goes through ptr-cell,
+;; computed per access: a slab region is replaced when its class grows (a heap
+;; class grows by a copy), so the pair is never kept across calls.
+
+(def ^:const ATOM_BLOCK_BYTES 32)
+(def ^:const ATOM_BLOCK_PTR_OFFSET 4)
+(def ^:const ATOM_BLOCK_HASH_OFFSET 8)
+
+(defn- block-loc? [loc] (neg? loc))
+(defn- loc-block [loc] (- -1 loc))
+(defn- block-loc [block] (- -1 block))
+
+(defn- ptr-cell
+  "[region byte-off]: where the root pointer of the atom at loc lives — a slot's word in the root, or a block's +4 word
+   in its slab region."
+  [ds loc]
+  (if (block-loc? loc)
+    (slab/mem-region (:sio ds) (loc-block loc) ATOM_BLOCK_PTR_OFFSET)
+    [(:root-r ds) (d/atom-slot-offset loc d/ATOM_SLOT_PTR_OFFSET)]))
+
+(defn- load-root-ptr
+  "The root pointer of the atom at loc, loaded now (the region's ordered load)."
+  [ds loc]
+  (let [[r off] (ptr-cell ds loc)]
+    (mem/-load-i32 r off)))
+
+(defn- cas-root-ptr!
+  "CAS the root pointer of the atom at loc from old to new: the word found (it won when that is old)."
+  [ds loc old new]
+  (let [[r off] (ptr-cell ds loc)]
+    (mem/-cas-i32! r off old new)))
+
+(defn- atom-name-hash
+  "The name hash of the atom at loc: a slot's second word, a block's +8 word."
+  [ds loc]
+  (if (block-loc? loc)
+    (slab/read-i32 (:sio ds) (loc-block loc) ATOM_BLOCK_HASH_OFFSET)
+    (mem/-load-i32 (:root-r ds) (d/atom-slot-offset loc d/ATOM_SLOT_HASH_OFFSET))))
 
 ;; ---------------------------------------------------------------------------
 ;; Commit journal — the instrumentation its flushes share (the journal itself:
@@ -1042,8 +1088,10 @@
    checkpoint, whose forced domain and ANCHOR cover the commit."
   [ds seq cnt label slot old-ptr new-ptr plan fallback?]
   (let [{:keys [root-r sio journal]} ds
+        ;; SLOT is the atom's loc: a slot index, or a block's (- -1 block) — a delta keyed by block (FORMAT-DECISIONS
+        ;; §13; doc/jlog-redo-spec.md), which the table's fold skips and recovery replays onto the block's +4 word
         delta {:slot slot :old old-ptr :new new-ptr
-               :hash (mem/-load-i32 root-r (d/atom-slot-offset slot d/ATOM_SLOT_HASH_OFFSET))}
+               :hash (atom-name-hash ds slot)}
         rid *request-id*
         body (if fallback?
                (jlog/encode-commit-body delta nil nil rid)
@@ -1080,16 +1128,20 @@
     (jlog-write! ds (i32/i32 (+ seq i)) jlog/K_ABORT 0 nil))
   nil)
 
-(defn- jlog-note-claim!
-  "An atom slot claimed (its pointer CLAIMED, its name hash written): a delta-only record, durable before the claim
-   is used, so recovery keeps the slot claimed — the name the registry will give it is never a free slot's."
-  [ds slot]
-  (let [root-r (:root-r ds)
+(defn- jlog-note-block!
+  "An atom block made (FORMAT-DECISIONS §13), its fields written and its count taken: a COMMIT record keyed by the
+   block — old CLAIMED, new NIL, its name hash — whose redo is the block itself (its 32 bytes, flags and pointer
+   column, as a commit's new block's), durable before the atom is used. Recovery replays it in log order like any
+   redo (the block's bytes, its bitmap bit, its row pinned), and a block's deltas only after its newest such record
+   (the block's present life): a block freed and handed out again never takes an earlier life's commit."
+  [ds loc]
+  (let [{:keys [root-r sio]} ds
+        blk (loc-block loc)
         seq (jlog-reserve! ds false)
-        delta {:slot slot :old alloc/NIL_OFFSET :new CLAIMED_SENTINEL
-               :hash (mem/-load-i32 root-r (d/atom-slot-offset slot d/ATOM_SLOT_HASH_OFFSET))}]
-    (jlog-write! ds seq jlog/K_NOREDO (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)
-                 (jlog/encode-commit-body delta nil nil))
+        delta {:slot loc :old CLAIMED_SENTINEL :new alloc/NIL_OFFSET :hash (atom-name-hash ds loc)}
+        [blocks pins] (jlog-redo sio [blk] [])]
+    (jlog-write! ds seq jlog/K_COMMIT (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)
+                 (jlog/encode-commit-body delta blocks pins))
     (jlog-await! ds seq)))
 
 (defn- jlog-checkpoint!
@@ -1130,6 +1182,23 @@
      (jlog/advance-anchor! log seq)
      seq)))
 
+(defn- replay-block-delta!
+  "Recovery's replay of one delta keyed by block (FORMAT-DECISIONS §13; doc/jlog-redo-spec.md §2), in log order after
+   the redo of the records before it: the block's +4 word set to the delta's new root, as a slot's delta sets its slot
+   in the table's fold — whatever the word held (a root the slab kept from a commit past the prefix, never
+   acknowledged, is not this block's). Only past the block's newest making record (BORN, block key -> seq: the
+   block's present life) and only where the block still reads as that atom (kind byte 0x21, its name hash), so a
+   block freed and handed out again since is never written. A making record (old CLAIMED) is its redo alone."
+  [sio born {:keys [slot old new hash]} seq]
+  (when (and (neg? slot)
+             (not (== old CLAIMED_SENTINEL))
+             (let [b (get born slot)] (or (nil? b) (pos? (i32/i32 (- seq b))))))
+    (let [blk (loc-block slot)]
+      (when (and (alloc/allocated? sio blk)
+                 (== ser/ATOM_BLOCK_TYPE_ID (slab/read-u8 sio blk 0))
+                 (== hash (slab/read-i32 sio blk ATOM_BLOCK_HASH_OFFSET)))
+        (slab/write-i32! sio blk ATOM_BLOCK_PTR_OFFSET new)))))
+
 (defn- jlog-replay!
   "Recovery of a log (doc/jlog-redo-spec.md §6), under the recovery hold, no live writer: the newest anchor and
    the prefix after it; the table folded; the redo of each COMMIT replayed in log order — block bytes, bitmap bits,
@@ -1138,12 +1207,23 @@
    acknowledged) voided; the reservation state rebuilt; a fresh ANCHOR. Answers the installed epoch."
   [root-r sio log]
   (let [[anchor & recs] (jlog/recovery-prefix log)
-        e-root (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)]
+        e-root (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)
+        ;; each atom block's newest making record in the prefix (FORMAT-DECISIONS §13): its present life starts there
+        born (reduce (fn [m rec]
+                       (let [b (:body rec)]
+                         (if (and (== jlog/K_COMMIT (:kind rec))
+                                  (neg? (jlog/body-slot b))
+                                  (== CLAIMED_SENTINEL (jlog/body-old b)))
+                           (assoc m (jlog/body-slot b) (:seq rec))
+                           m)))
+                     {} (jlog/logical recs))]
     (when anchor
       (alloc/refresh! sio)
       (doseq [rec (jlog/logical recs)
-              :when (== jlog/K_COMMIT (:kind rec))
-              :let [{:keys [blocks pins]} (jlog/decode-commit-body (:body rec))]]
+              :when (or (== jlog/K_COMMIT (:kind rec))
+                        ;; a delta-only record keyed by block (a forced commit's) is replayed onto its block too
+                        (and (== jlog/K_NOREDO (:kind rec)) (neg? (jlog/body-slot (:body rec)))))
+              :let [{:keys [blocks pins] :as body} (jlog/decode-commit-body (:body rec))]]
         (doseq [{:keys [off flags pointer bytes]} blocks]
           (slab/write-bytes! sio off 0 bytes)
           (alloc/mark-allocated! sio off)
@@ -1153,7 +1233,8 @@
             (slab/region-store-i32! (nth row 0) (nth row 1) tally/CPERM)))
         (doseq [{:keys [off]} pins]
           (when-let [row (alloc/desc-row sio off)]
-            (slab/region-store-i32! (nth row 0) (nth row 1) tally/CPERM))))
+            (slab/region-store-i32! (nth row 0) (nth row 1) tally/CPERM)))
+        (replay-block-delta! sio born body (:seq rec)))
       (alloc/sync-sio! sio)
       (let [[table label] (jlog/fold anchor (jlog/logical recs))]
         (mem/-write-bytes! root-r d/ATOM_TABLE_START table)
@@ -1368,6 +1449,9 @@
                    journal (assoc :journal journal))]
     (proc/on-process-exit! (fn [] (when-not @(:closed? ds)
                                     (mmap-release-slot! root-r slot-idx))))
+    ;; the atom references read out of this domain's values are its atoms (registered as it is now: whole; a disk
+    ;; domain first, since it is its slab's)
+    (register-domain! ds true)
     ds))
 
 (defn- open-heap-domain!
@@ -1378,9 +1462,12 @@
         root-r (region/make-heap-region ROOT_BYTES)
         rmap-r (region/make-heap-region READER_MAP_BYTES)]
     (init-domain-root! root-r)
-    (let [slot-idx (mmap-claim-slot! root-r)]
-      (write-heartbeat! root-r slot-idx)
-      (make-domain-state root-r rmap-r sio nil slot-idx nil))))
+    (let [slot-idx (mmap-claim-slot! root-r)
+          _ (write-heartbeat! root-r slot-idx)
+          ds (make-domain-state root-r rmap-r sio nil slot-idx nil)]
+      ;; the atom references read out of this domain's values are its atoms
+      (register-domain! ds false)
+      ds)))
 
 ;; ---------------------------------------------------------------------------
 ;; Epoch pins — per thread, nested, one slot per domain
@@ -1500,54 +1587,6 @@
                                  (catch #?(:cljd dynamic :cljr Exception :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))
                             (let [h @view-read-hook]
                               (if (fn? h) h (do (reset! view-read-hook ::none) nil))))))))
-
-;; ---------------------------------------------------------------------------
-;; Where an atom's root pointer lives (FORMAT-DECISIONS §13)
-;; ---------------------------------------------------------------------------
-;; An atom is a slot of the root's table (0 the registry; 1-255 the atoms a
-;; domain made before §13) or a block of the domain's slab: one class-0
-;; (32-byte) block, +0 u8 0x21, +4 i32 the root pointer (its CAS word), +8 u32
-;; the FNV-1a hash of its name (0 anonymous), +12 reserved (written 0). An
-;; atom's LOC says which: a slot index >= 0, or a block as (- -1 block) — atom
-;; blocks are class 0, so the slab-qualified offset is below 2^29 and the loc
-;; negative. Every read and CAS of the root pointer goes through ptr-cell,
-;; computed per access: a slab region is replaced when its class grows (a heap
-;; class grows by a copy), so the pair is never kept across calls.
-
-(def ^:const ATOM_BLOCK_BYTES 32)
-(def ^:const ATOM_BLOCK_PTR_OFFSET 4)
-(def ^:const ATOM_BLOCK_HASH_OFFSET 8)
-
-(defn- block-loc? [loc] (neg? loc))
-(defn- loc-block [loc] (- -1 loc))
-(defn- block-loc [block] (- -1 block))
-
-(defn- ptr-cell
-  "[region byte-off]: where the root pointer of the atom at loc lives — a slot's word in the root, or a block's +4 word
-   in its slab region."
-  [ds loc]
-  (if (block-loc? loc)
-    (slab/mem-region (:sio ds) (loc-block loc) ATOM_BLOCK_PTR_OFFSET)
-    [(:root-r ds) (d/atom-slot-offset loc d/ATOM_SLOT_PTR_OFFSET)]))
-
-(defn- load-root-ptr
-  "The root pointer of the atom at loc, loaded now (the region's ordered load)."
-  [ds loc]
-  (let [[r off] (ptr-cell ds loc)]
-    (mem/-load-i32 r off)))
-
-(defn- cas-root-ptr!
-  "CAS the root pointer of the atom at loc from old to new: the word found (it won when that is old)."
-  [ds loc old new]
-  (let [[r off] (ptr-cell ds loc)]
-    (mem/-cas-i32! r off old new)))
-
-(defn- atom-name-hash
-  "The name hash of the atom at loc: a slot's second word, a block's +8 word."
-  [ds loc]
-  (if (block-loc? loc)
-    (slab/read-i32 (:sio ds) (loc-block loc) ATOM_BLOCK_HASH_OFFSET)
-    (mem/-load-i32 (:root-r ds) (d/atom-slot-offset loc d/ATOM_SLOT_HASH_OFFSET))))
 
 (defn- answer-epoch
   "The epoch a view of the root at ptr (the root pointer of the atom at loc) may pin, read
@@ -2177,9 +2216,6 @@
                             [:ok new-val delivery])
                             ;; the slot's hold of new, taken before the CAS publishes it (eve.tally/hold-root!)
                           (let [_ (tally/hold-root! sio new-ptr)
-                                ;; a block atom's word is written in place, into a block this commit did not allocate:
-                                ;; noted (alloc/*inplace*) before the plan reads the notes
-                                _ (when (block-loc? atom-slot-idx) (alloc/note-write! (loc-block atom-slot-idx)))
                                   ;; a journaled commit: its allocations (read before the log stops), how it is logged (jlog-plan:
                                   ;; its redo's run of slots, or the forced fallback) and — after any fallback force, before its
                                   ;; CAS — its log seq (jlog-commit!)
@@ -2216,6 +2252,8 @@
                                 (tally/free-unreached! sio (alloc/logged-allocs lsio))
                                 (cond
                                   journaled?
+                                  ;; a block atom's root word is its record's delta, keyed by the block (as a slot's
+                                  ;; is by the slot): recovery replays it onto the block's +4 word (replay-block-delta!)
                                   (jlog-commit! ds jseq jcnt label atom-slot-idx old-ptr new-ptr plan fallback?)
 
                                   :else
@@ -2868,35 +2906,6 @@
 (defn- keyword-str [k]
   (str (namespace k) "/" (name k)))
 
-(defn- claim-atom-slot!
-  "CAS-claim the first free atom slot (from 1; 0 is the registry) with the
-   CLAIMED sentinel, write the name hash, return the index."
-  [root-r name-hash]
-  ;; FORMAT-DECISIONS §12 (2026-10-24): the capacity is root word 20 (grown by CAS by a participant that can extend the
-  ;; file: eve-disk), the scan starts at the hint (word 36), and a slot whose ptr word is 0 (bytes a grown file gained)
-  ;; is free as NIL is. This participant maps the root at ROOT_BYTES: a capacity past that is a domain grown elsewhere
-  ;; — it claims what its region holds and says so past it (the remap is test/coop-atom's unit).
-  (let [cap (mem/-load-i32 root-r d/ROOT_ATOM_TABLE_CAPACITY)
-        cap (if (pos? cap) cap d/MAX_ATOM_SLOTS)
-        reach (min cap d/MAX_ATOM_SLOTS)
-        hint (mem/-load-i32 root-r d/ROOT_SLOT_HINT_OFFSET)]
-    (loop [i (max 1 hint)]
-      (when (>= i reach)
-        (throw (ex-info (if (> cap d/MAX_ATOM_SLOTS)
-                          "mmap-atom: the domain's atom slots pass this participant's root region (FORMAT-DECISIONS §12)"
-                          "mmap-atom: no free atom slot")
-                        {:capacity cap :region-slots d/MAX_ATOM_SLOTS})))
-      (let [ptr-off (d/atom-slot-offset i d/ATOM_SLOT_PTR_OFFSET)
-            cur-ptr (mem/-load-i32 root-r ptr-off)]
-        (if (or (== cur-ptr alloc/NIL_OFFSET) (== cur-ptr 0))
-          (let [w (mem/-cas-i32! root-r ptr-off cur-ptr CLAIMED_SENTINEL)]
-            (if (== w cur-ptr)
-              (do (mem/-store-i32! root-r (d/atom-slot-offset i d/ATOM_SLOT_HASH_OFFSET) name-hash)
-                  (mem/-store-i32! root-r d/ROOT_SLOT_HINT_OFFSET (inc i))
-                  i)
-              (recur (inc i))))
-          (recur (inc i)))))))
-
 (defn- registry-loc
   "The loc a registry entry's value names: a slot index (a domain written before FORMAT-DECISIONS §13), or an atom
    reference's block (0x21: read, it answers the atom's handle). nil for none."
@@ -2972,6 +2981,12 @@
     (swap! (:watches ds) dissoc loc)
     (swap! (:validators ds) dissoc loc)
     (tally/hold! sio blk :atom)
+    ;; a disk domain's atom is durable before anything can name it: its block (fields, bitmap bit, count) forced, and
+    ;; on a journaled domain a record of its making (jlog-note-block!), so recovery knows the block's present life
+    (when (:base-path ds)
+      (if (jlog? ds)
+        (jlog-note-block! ds loc)
+        (alloc/sync-touched! sio [blk])))
     (when (some? initial-val)
       (try
         (mmap-swap! ds loc (constantly initial-val) [] false false)
@@ -2987,33 +3002,6 @@
   [ds initial-val]
   (let [blk (create-block-atom! ds 0 initial-val)]
     (MmapAtom. ds (block-loc blk) (handle-token ds blk))))
-
-(defn- create-slot-atom!
-  "A disk domain's named atom as a slot of its root table (until the commit log keys a block atom's commits:
-   ATOM-BLOCKS-IMPL-PLAN item 6): claim a slot, write initial-val into it while no other process can name it, then
-   register the name (register-name!). A process that lost frees its slot — the value retired as any swap retires it
-   — and opens the winner's, whose value it leaves alone. Returns the MmapAtom."
-  [domain kw-str initial-val]
-  (let [ds (atom-domain-state domain)
-        root-r (:root-r ds)
-        mine (with-domain-write ds false
-               (fn [_] (claim-atom-slot! root-r (fnv-1a-hash kw-str))))
-        ;; a redo log keeps the claim (the slot's CLAIMED pointer and name hash) durable before the slot is used
-        _ (when (jlog? ds) (jlog-note-claim! ds mine))]
-    (when (some? initial-val)
-      (mmap-swap! ds mine (constantly initial-val) [] false false))
-    (let [slot (register-name! ds kw-str mine)]
-      (when-not (== slot mine)
-        ;; nil is the NIL root pointer: the slot is free again
-        (mmap-swap! ds mine (constantly nil) [] false false))
-      (swap! (-registry-cache domain) assoc kw-str slot)
-      (MmapAtom. ds slot nil))))
-
-(defn- blocks-here?
-  "Does domain ds make its new atoms as blocks? An in-process domain does; a disk domain keeps slots until its commit
-   log keys a block atom's commits (ATOM-BLOCKS-IMPL-PLAN item 6)."
-  [ds]
-  (nil? (:base-path ds)))
 
 (defn- create-block-named-atom!
   "Create the atom named kw-str in a domain, or open the one another process created under that name first: make its
@@ -3031,9 +3019,7 @@
 
 (defn- create-mmap-atom!
   [domain kw-str initial-val]
-  (if (blocks-here? (atom-domain-state domain))
-    (create-block-named-atom! domain kw-str initial-val)
-    (create-slot-atom! domain kw-str initial-val)))
+  (create-block-named-atom! domain kw-str initial-val))
 
 (defn lookup-or-create-mmap-atom!
   "The atom named kw-str in domain, created with initial-val when absent."
@@ -3248,10 +3234,6 @@
       ;; registry's for good; anonymous, its handle's until the host GC lets it
       ;; go. Made inside a swap! (its f), it is a block of that swap's domain.
       (let [sw (swap-domain)]
-        (when (and sw (not (blocks-here? sw)))
-          (throw (ex-info (str "eve: an atom made inside a swap! of a disk domain waits for the commit log to key a "
-                               "block atom's commits (ATOM-BLOCKS-IMPL-PLAN item 6)")
-                          {:base-path (:base-path sw)})))
         (if-let [id (:id opts)]
           (lookup-or-create-mmap-atom! (if sw (MmapAtomDomain. sw (:names sw)) (resolve-heap-domain nil))
                                        (atom-name id) value)
@@ -3265,12 +3247,12 @@
     (when (block-loc? loc) (loc-block loc))))
 
 (defn same-atom?
-  "True when eve atoms a and b are the same atom: one domain, one slot or block (two handles may name one atom: one
-   made, one read out of a value)."
+  "True when eve atoms a and b are the same atom: one domain (its root region), one slot or block (two handles may
+   name one atom: one made, one read out of a value)."
   [a b]
   (and (some? a) (some? b)
        (satisfies? IEveAtom a) (satisfies? IEveAtom b)
-       (identical? (-domain-state a) (-domain-state b))
+       (identical? (:root-r (-domain-state a)) (:root-r (-domain-state b)))
        (== (-atom-slot-idx a) (-atom-slot-idx b))))
 
 (defn atom-sio

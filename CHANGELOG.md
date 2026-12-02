@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Changed: an atom is a block (FORMAT-DECISIONS §13).** Every atom made from now on — in-process or on disk, named
+  or anonymous — is one class-0 (32-byte) slab block of its domain (`+0` kind `0x21`, `+4` the root pointer, `+8`
+  its name's FNV-1a hash), so nothing bounds a domain's atoms but its slab: the 255-atom cap of the root's slot
+  table is gone (a test makes 100,000 named in-process atoms in one domain). **An atom can be stored in another
+  atom's value** of the same domain — the reference `[0xEE 0xDB 0x21][block]`, counted by the tally like any block —
+  and read back out as the same atom; a store refuses another domain's atom ("An Eve value allocated in a different
+  slab domain cannot be put in this one"), and the IO edge (eve.flat's packer) refuses an atom (it is a reference
+  into its domain). A deref whose value holds an atom answers host data with the atom's handle in it.
+  **Changed (visible):** every in-process atom, named or anonymous, is in the one default heap domain — the `:id`
+  names the atom, never a domain (it was a heap domain per `:id`), so `(swap! b conj (first (:maps @a)))` shares
+  instead of throwing or copying; `e/atom-domain` still makes a separate domain. An anonymous atom lives while its
+  handle does (the host GC's collection lets its count go, `eve.gc`; with no GC hook, for the domain's life) or while
+  a value holds it; a named atom for good (the registry holds its block). `(e/atom v)` inside a `swap!`'s function
+  makes the atom in that swap's domain. Slots 1–255 of a domain written before stay readable and writable; a slot
+  atom cannot be stored in a value. On disk, a block atom's commit is a redo commit whose delta is keyed by its block
+  (`doc/jlog-redo-spec.md` §2, which states the one recovery gap a slot does not have); a domain written by this
+  release is not readable by an earlier one, nor by ValueScript's `eve_disk.vs` until it reads `0x21`.
+- **Added: `eve.atom/atom-block`, `eve.atom/same-atom?`; `eve.gc/can-collect?`, `eve.gc/collect!`** (tests).
+
 - **Changed: a reduce over a collection a read answered walks it in place; nothing is packed.** `reduce`,
   `reduce-kv` (and so `transduce`, `into`, `run!`) over a `ViewMap` / `ViewVec` / `ViewSet` read out of an atom hand
   the reducing fn each element as a read answers it — a scalar as itself, a subtree as a child view of the same read —

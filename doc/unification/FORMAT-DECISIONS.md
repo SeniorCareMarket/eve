@@ -382,9 +382,10 @@ under CAS, unbounded); what bounded a domain to 256 atoms was the slot table: 25
   the window throws, naming the variable), as a class's is `VS_EVE_WINDOW_MB`.
 * **Who.** VS's `src/vs/eve_disk.vs` (`claim-atom-slot!`, `grow-slots!`, `ensure-root-capacity!`, `slot-capacity`) and
   `eve/src/eve/atom.cljc` / `deftype_proto/data.cljc` (`claim-atom-slot!`, `init`) — the same words, the same
-  formula; `test/coop-atom` is where the participants prove they agree.
+  formula; `test/coop-atom` is where the participants prove they agree. Since §13 (2026-12-02) eve makes no new slot: every atom it makes is a block, and
+  its `claim-atom-slot!` is gone; it still reads and writes slots 1–255 of a domain that has them.
 
-## 13. An atom is a block: tag 0x21 (2026-12-02, DRAFT — the change list below is frozen before the build)
+## 13. An atom is a block: tag 0x21 (2026-12-02; built 2026-12-02 on `claude/cool-knuth-wto9wc` — see *As built* at the end)
 
 The operator (2026-12-01/02 ET), verbatim: "What if we let you — when you create an atom within another atom (unless
 specifying a new atom domain) — we let you store that 8 bytes in the actual atom. And the root pointer and everything
@@ -436,3 +437,30 @@ Why: §12's table lives in the `.root` header, and eve's participant opens that 
    freed by counts; an anonymous atom freed after the host GC; an atom refused in another domain's value; a disk
    domain's block-atom commit recovered after a kill; a domain with slot atoms opened and written by this build.
 6. Docs: atom-domains.md, architecture.md, api-guide.md, data-structures.md, CHANGELOG.
+
+**As built (2026-12-02 ET; eve `claude/cool-knuth-wto9wc` off `release/eve-view-type` 5fd292e).** Items 1–6 of the
+change list; ValueScript's `eve_disk.vs` (item 7 of the plan) is Perf-C's and does not read `0x21` yet. Where the build
+fills in what the list above left open:
+
+* **The block's bytes.** `+0` is written as the i32 `0x00000021` (bytes 1–3 zero); `+12`…`+31` are written 0. A block
+  is made by `create-block-atom!` (`src/eve/atom.cljc`): every field written, one count taken (the registry's for a
+  named atom — the creation's count is let go once the name's `0x21` reference is in the registry's map, which then
+  holds it — or the handle's for an anonymous one), then the initial value swapped in.
+* **The loc.** `MmapAtom [domain-state atom-slot-idx gc-token]`: a slot index ≥ 0, or a block as `(- -1 block)`;
+  `ptr-cell` answers the root word's `[region off]`, computed per access.
+* **Handles.** A handle read out of a value (the `0x21` constructor) of an anonymous atom holds a count of its own
+  while the host keeps it (`counted-handle`): a handle outlives the read it was made in, and the atom must not be
+  freed under it. A named atom's handles hold none (the registry holds the block for good). Where the host has no GC
+  hook (`eve.gc/available?` false) an anonymous atom's count is never let go: it lives as long as its domain.
+* **The no-leak rule.** The codecs' same-slab check refuses another slab's atom; a swap attempt's own domain is
+  checked as well (`*store-domain*`), for a host whose in-process domains share one slab (ClojureScript's module
+  slab). A slot atom (slots 1–255) is never a value: storing one is refused by name.
+* **Delivery.** A read answers an atom as its handle (`eve.view/wrap`, `d/eve->clj`, `deliver-flat`); the packer
+  refuses one (`:eve.flat.chunk/atom-ref`: it does not cross an IO edge), so a deref whose value holds an atom is
+  delivered as host data whose atoms are their handles.
+* **The commit log.** A block atom's commit is an ordinary redo commit (one device flush); its delta's slot word is
+  `(- -1 block)` (negative: the anchor's fold skips it). A block atom's making on a journaled disk domain is a COMMIT
+  keyed by the block (old CLAIMED −2, new NIL) whose redo is the block's 32 bytes, durable before use (on a durable
+  domain without a log, the block is forced). Recovery sets a block's `+4` to its delta's new, in log order, only
+  after its newest making record and only where the block still reads as that atom (`replay-block-delta!`).
+  `doc/jlog-redo-spec.md` §2 states the one gap a slot does not have (open).

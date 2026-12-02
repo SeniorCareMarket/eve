@@ -49,7 +49,9 @@
       (is (empty? (dissoc @(:pins (ea/-domain-state a)) :eve.atom/views))))))
 
 (deftest same-domain-and-foreign-stores
-  (let [a (e/atom src) b (e/atom {}) c (e/atom ::guard-test-other {})]
+  ;; c in a domain of its own (atom-domain): every in-process atom made by e/atom, named or not, is one default heap
+  ;; domain's since FORMAT-DECISIONS §13, so a named one is no longer foreign to a
+  (let [a (e/atom src) b (e/atom {}) c (ea/lookup-or-create-mmap-atom! (ea/atom-domain nil) "guard-test/other" {})]
     (testing "a same-domain store through the guard keeps the source pointer"
       (let [p (e/$ (d/-root-header-off (get @a :k7)))]
         (g/with-guard (swap! b (fn [_] (get @a :k7))))

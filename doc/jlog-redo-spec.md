@@ -42,6 +42,22 @@ whole-domain force), ANCHOR (a full atom table: a checkpoint). A COMMIT body: th
 allocates in the coalesced class (6, whose allocator state is not per-block), takes the fallback: today's pre-CAS
 force of its classes, then a COMMIT-NOREDO record.
 
+**A delta keyed by block** (FORMAT-DECISIONS §13, 2026-12-02). An atom made since §13 is a block of the slab, its root
+pointer the block's `+4` word. Its commit is the commit above — the redo of its new blocks, one device flush — and its
+delta carries `slot` = `(- -1 block)`, negative (a block's key, never a slot's), `old` and `new` the root pointers,
+`hash` the block's name hash (`+8`). The root word's CAS is not a W5 write: the delta states it. A block atom's making
+is a COMMIT with the block's key, `old` CLAIMED (−2), `new` NIL (−1), whose redo is the block's own 32 bytes (its
+flags and pointer column), durable before the atom is used. The anchor's fold skips a negative key (the table is
+slots 0–255). Recovery, in log order, after each record's redo: a block delta sets the block's `+4` to its `new` —
+whatever the word held, as a slot delta sets its slot in the fold — only after the block's newest making record and
+only where the block still reads as that atom (kind byte `0x21`, its name hash), so a block freed and handed out
+again (as another atom, or as a node a forced commit wrote, whose bytes are not in the log) is never written.
+**The gap a slot does not have:** the table is reinstalled whole from the log, but a block's word is trusted where
+no prefix delta names it — an atom with no acknowledged commit since the anchor keeps the word the slab holds, which a
+commit past the prefix (never acknowledged) may have written; after a power loss that wrote that word's page but not
+its value's, the word would name unwritten blocks. The torn-write fuzz (`eve.jlog-fuzz-test`) passes; closing the gap
+needs the anchor to state those words (open).
+
 ## 3. The commit (J1)
 
 1. Read the old root, run f, build the new root (unchanged). The attempt's sio logs allocations (today) and, new, the

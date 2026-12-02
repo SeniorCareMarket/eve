@@ -69,19 +69,22 @@
 ;; ---------------------------------------------------------------------------
 ;; The operator's case
 ;; ---------------------------------------------------------------------------
+;; (Lookups here are eve.alpha's get, the vocabulary every eve value answers on every host: on babashka a value read
+;; out of an atom can be a FrozenValue, which answers get but not a keyword called on it — the same on the parent
+;; tree, 5fd292e, MEASURED 2026-12-02.)
 
 (deftest the-operators-case-shares-and-does-not-throw
   ;; "(def a (e/atom ::a {:maps [{:x 1}]})) (def b (e/atom ::b [])) (swap! b conj (first (:maps @a))) — That should be
   ;; the default domain ... So, that should 'just work' and not throw, on all eve targets." (2026-12-01)
   (let [a (e/atom ::a {:maps [{:x 1}]})
         b (e/atom ::b [])]
-    (is (nil? (refusal (fn [] (swap! b conj (first (:maps @a)))))) "the store does not throw")
+    (is (nil? (refusal (fn [] (swap! b conj (first (e/get @a :maps)))))) "the store does not throw")
     (is (identical? (ea/atom-sio a) (ea/atom-sio b)) "two named in-process atoms are one domain")
     (is (= 1 (count @b)))
-    (is (= 1 (:x (first @b))) "b holds {:x 1}")
+    (is (= 1 (e/get (first @b) :x)) "b holds {:x 1}")
     #?(:lpy nil :default (is (= [{:x 1}] (d/eve->clj @b))))
     (testing "and a's value is unchanged"
-      (is (= 1 (:x (first (:maps @a))))))))
+      (is (= 1 (e/get (first (e/get @a :maps)) :x))))))
 
 ;; ---------------------------------------------------------------------------
 ;; An atom in an atom: a reference like any other
@@ -112,22 +115,22 @@
       (is (some? r2)))
     (testing "read back out, it is the same atom"
       (swap! parent assoc :child child)
-      (let [c (:child @parent)]
+      (let [c (e/get @parent :child)]
         (is (ea/same-atom? c child))
         (swap! c update :n inc)
-        (is (= 2 (:n @child)) "a swap through the handle read out of the parent is the child's")
+        (is (= 2 (e/get @child :n)) "a swap through the handle read out of the parent is the child's")
         (swap! child update :n inc)
-        (is (= 3 (:n @(:child @parent))) "and the child's swap is seen through the parent")))
+        (is (= 3 (e/get @(e/get @parent :child) :n)) "and the child's swap is seen through the parent")))
     (testing "an atom can be another atom's whole value"
       (let [holder (e/atom nil)]
         (reset! holder child)
         (is (ea/same-atom? child @holder))
-        (is (= 3 (:n @@holder)))))
+        (is (= 3 (e/get @@holder :n)))))
     (testing "an atom made inside a swap! is made in that swap's domain and stored there"
       (swap! parent assoc :made (e/atom {:inner true}))
-      (let [m (:made @parent)]
+      (let [m (e/get @parent :made)]
         (is (identical? sio (ea/atom-sio m)))
-        (is (true? (:inner @m)))))))
+        (is (true? (e/get @m :inner)))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Freed by the tally: an anonymous atom after the host GC, and its value with it
@@ -197,7 +200,7 @@
         (is (re-find #"different slab domain" (str msg)) msg)))
     (testing "an atom made in another domain stored into a default-domain atom"
       (swap! other (fn [m] (assoc m :inner (e/atom 7))))
-      (let [inner (:inner @other)
+      (let [inner (e/get @other :inner)
             holder (e/atom {})]
         (is (= 7 @inner))
         (is (not (identical? (ds-of inner) (ds-of holder))))

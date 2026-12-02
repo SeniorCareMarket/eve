@@ -10,24 +10,36 @@ Every sample below was run as written on babashka 1.13.226 and on the JVM (JDK 2
 
 ## A domain is itself an atom
 
-A domain's root region has 256 atom slots (`MAX_ATOM_SLOTS`, `src/eve/deftype_proto/data.cljc:333`).
+A domain's root region holds its registry and the atoms made before FORMAT-DECISIONS §13; every atom made since is a
+block of the domain's slab (§13, 2026-12-02).
 
-- **Slot 0 is the domain's own value**: its registry of member names, `{"ns/name" slot}`
-  (`src/eve/atom.cljc:66`). An `MmapAtomDomain` derefs, swaps and resets slot 0 like any atom
-  (`atom.cljc:754-778`).
-- **Member atoms are slots 1–255.** An `MmapAtom` is a domain-state and a slot index (`atom.cljc:722`). Creating a
-  member claims a free slot by CAS, writes its value, then registers its name with one swap of slot 0. If two
-  processes create the same name at once, exactly one registration wins and the loser frees its slot
-  (`atom.cljc:859-913`).
+- **Slot 0 is the domain's own value**: its registry of member names, `{"ns/name" atom}`. An `MmapAtomDomain`
+  derefs, swaps and resets slot 0 like any atom.
+- **An atom is a block** (`src/eve/atom.cljc`, *Where an atom's root pointer lives*): one class-0 (32-byte) block of
+  the domain — `+0` the kind byte `0x21`, `+4` the root pointer (the word a swap CASes; NIL `-1` an atom holding
+  nil), `+8` the FNV-1a hash of its name (0 for an anonymous atom), `+12` reserved, written 0. A value references
+  it as `[0xEE 0xDB 0x21][block]`, a slab pointer like a map's, so an atom can be stored in another atom's value
+  and read back out as the same atom. The registry holds a named atom by that reference.
+- **Who keeps an atom alive** is the tally (`eve.tally`), as for any block: every value that references it, the
+  registry for a named atom (for good), and the handle for an anonymous one — one count, let go when the host's GC
+  collects the handle (`eve.gc`; on a host with no GC hook the count is kept for the domain's life). At zero the
+  flush frees the block and lets its value go.
+- **No pointer leaks between domains**: a store refuses another domain's atom ("An Eve value allocated in a
+  different slab domain cannot be put in this one").
+- **Slots 1–255** of a domain written before §13 stay readable and writable as they were; a slot atom is the
+  domain's root, never a value (storing one is refused by name).
 
-So a domain holds at most 255 named atoms. A meta-atom (below) takes a slot of its own.
+Creating a named member makes its block holding its value, then registers its name with one swap of slot 0. If two
+processes create the same name at once, exactly one registration wins and the loser's block is let go. Nothing
+bounds a domain's atoms but its slab: a test makes 100,000 named in-process atoms in one domain
+(`test/eve/atom_block_test.cljc`).
 
 ## In-process and disk domains
 
 | You write | You get |
 |---|---|
-| `(e/atom v)` | an anonymous atom in this process's default in-process domain |
-| `(e/atom ::name v)` or `(e/atom {:id ::name} v)` | a named in-process atom. **Each `:id` gets its own heap domain**, cached by id (`atom.cljc:1065-1085`) |
+| `(e/atom v)` | an anonymous atom in this process's one default in-process domain (inside a `swap!`'s function: in that swap's domain) |
+| `(e/atom ::name v)` or `(e/atom {:id ::name} v)` | a named in-process atom in the same default domain: the id names the atom, never a domain, so two named atoms share pointers (`(swap! b conj (first (:maps @a)))` shares, not copies) |
 | `(e/atom {:id ::name :persistent "path/db"} v)` | a named atom in the disk domain at `path/db` (`:persistent true` uses the default domain `./eve/`) |
 | `(eve.atom/persistent-atom-domain "path/db")` | the disk domain itself; opens it, or creates it when absent, cached by path |
 | `(e/atom-domain v)` | a fresh in-process domain: slot 0 holds `v` (a map, or nil) with the entry `"__atom-domain__/root" 1` added, and member slot 1 holds `v`. It reads no options |
@@ -64,7 +76,7 @@ domains: the OPFS tier*). The format, the journal and recovery are the same.
 
 | File | Size | What it holds |
 |---|---|---|
-| `<base>.root` | 8,320 bytes | header, 256 worker slots, 256 atom slots (`atom.cljc:55`, `data.cljc:280-339`) |
+| `<base>.root` | 8,320 bytes | header, 256 worker slots, the registry's slot and the slots of atoms made before §13 (`data.cljc`) |
 | `<base>.rmap` | 262,144 bytes | the reader map (`atom.cljc:56`) |
 | `<base>.slab0` … `<base>.slab5` | grows on demand | the six fixed size classes: 32, 64, 128, 256, 512 and 1024 bytes |
 | `<base>.slab0.bm` … `<base>.slab5.bm` | grows with its slab | each class's allocation bitmap |
@@ -107,6 +119,14 @@ one msync. A commit whose redo would pass a quarter of the ring, that allocates 
 in place into a block it did not allocate (an eve-deftype field inside the swap) forces its blocks before its CAS
 instead and writes a delta-only record.
 
+A block atom's commit (FORMAT-DECISIONS §13) is an ordinary redo commit whose delta is keyed by the block, not a slot:
+the record's slot word is `(- -1 block)`, negative, which the anchor's table (slots 0–255) skips. Recovery replays it
+in log order, after the redo of the records before it, onto the block's `+4` word — as a slot's delta sets its slot
+in the table's fold, whatever the word held. A block atom's making is a record too: a COMMIT keyed by the block (old
+CLAIMED, new NIL) whose redo is the block's 32 bytes, durable before the atom is used. Recovery writes a block's
+deltas only after its newest making record and only where the block still reads as that atom (kind byte `0x21`, its
+name hash), so a freed block handed out again is never written (`replay-block-delta!`).
+
 Recovery (an open no live process holds) takes the root's hold word as its recovery hold, reads the newest anchor
 record and the consecutive valid records after it (the prefix: a missing or torn record ends it — no commit after
 it was acknowledged), folds their deltas over the anchor's table, replays their redo, pins every row a replayed
@@ -143,7 +163,7 @@ the runtime its share). Pass your own byte count to `persistent-atom-domain` to 
 (def base (first *command-line-args*))
 (def d (ea/persistent-atom-domain (str base "/db")))        ; open, or create when absent
 
-;; member atoms: slots of the one domain, by name
+;; member atoms: blocks of the one domain, by name
 (def users (ea/lookup-or-create-mmap-atom! d "app/users" {}))
 (def jobs  (ea/lookup-or-create-mmap-atom! d "app/jobs" []))
 (swap! users assoc :ada {:role :admin})

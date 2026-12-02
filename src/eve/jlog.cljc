@@ -630,6 +630,17 @@
               (when (<= (+ p 4) n)
                 (rid-at b (+ p 4 (* 8 (get-i32 b p)))))))))
 
+(defn body-slot
+  "A COMMIT or NOREDO body's delta key: a slot index, or (negative) an atom block's (- -1 block) — a delta keyed by
+   block (FORMAT-DECISIONS §13), which fold skips and recovery replays onto the block."
+  [^bytes b]
+  (get-i32 b 0))
+
+(defn body-old
+  "A COMMIT or NOREDO body's delta's old pointer (CLAIMED -2 in an atom block's making record)."
+  [^bytes b]
+  (get-i32 b 4))
+
 (defn decode-commit-body
   "A COMMIT or NOREDO body as {:slot :old :new :hash :blocks [...] :pins [...]}."
   [^bytes b]
@@ -703,7 +714,7 @@
 (defn fold
   "[table label]: ANCHOR's atom table (a copy) with the deltas of RECS' COMMIT and NOREDO records applied in log
    order — each the slot's new pointer and its name hash — and the highest label (serial) among the anchor's and
-   theirs. ABORT and VOID records carry no delta; an ANCHOR among RECS is a fold of what came before it."
+   theirs. A delta keyed by block (a negative key) is no slot's: the table keeps slots 0-255 only. ABORT and VOID records carry no delta; an ANCHOR among RECS is a fold of what came before it."
   [anchor recs]
   (let [t (byte-array TABLE_BYTES)]
     (enc/arraycopy (:body anchor) 0 t 0 TABLE_BYTES)

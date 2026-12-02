@@ -69,7 +69,9 @@ on every host):
 
 ### In-process
 
-Created by `e/atom` without `:persistent`. Each `:id` gets its own heap domain, cached in this process. The regions
+Created by `e/atom` without `:persistent`. Every in-process atom, named or anonymous, is a block of the one default
+heap domain (FORMAT-DECISIONS §13): the `:id` names the atom, never a domain, so in-process atoms share pointers;
+`e/atom-domain` makes a separate in-process domain. The regions
 are the host's heap regions — on the JVM family a heap `ByteBuffer` with VarHandle atomics
 (`adapters/region/jvm-varhandle`); on ClojureScript and nbb the module slabs' SharedArrayBuffers
 (`adapters/slab/module`), which `eve.sab/sab-transfer-data` hands to a worker. One participant, no heartbeat.

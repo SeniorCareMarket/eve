@@ -8,7 +8,7 @@ collection in the atom's domain; every thread of the process, and on disk every 
 
 | Type | Constructor | In |
 |------|------------|-----------|
-| Atom | `e/atom` | a slot of an atom domain (in-process: a heap domain per `:id`; `:persistent`: a disk domain) |
+| Atom | `e/atom` | a block of an atom domain (FORMAT-DECISIONS §13: in-process, the one default heap domain; `:persistent`, a disk domain); a value may hold it as a reference, `[0xEE 0xDB 0x21][block]` |
 | Atom domain | `e/atom-domain`, `eve.atom/persistent-atom-domain` | the domain itself, an atom (its slot 0, the registry) |
 | HashMap | `e/hash-map`, or any map stored in an atom | HAMT in slab memory |
 | HashSet | `e/hash-set`, or any set stored in an atom | HAMT in slab memory |

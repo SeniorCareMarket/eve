@@ -308,9 +308,9 @@
     (reset! a {:maps [{:x 1}]})
     (reset! b [])
     (is (identical? (ea/atom-sio a) (ea/atom-sio b)) "two named in-process atoms are one domain")
-    (swap! b conj (first (:maps @a)))
+    (swap! b conj (first (e/get @a :maps)))
     (is (= 1 (count @b)))
-    (is (= 1 (:x (first @b))))
+    (is (= 1 (e/get (first @b) :x)))
     #?(:lpy nil :default (is (= [{:x 1}] (d/eve->clj @b))))
     (testing "and a's value is unchanged"
-      (is (= 1 (:x (first (:maps @a))))))))
+      (is (= 1 (e/get (first (e/get @a :maps)) :x))))))

@@ -51,7 +51,7 @@ the samples below use them. A dereferenced value is the host's own data everywhe
 
 | Name | Arglist | What |
 |---|---|---|
-| `atom` | `(atom v)` `(atom ::id v)` `(atom {:id ::id} v)` `(atom {:id ::id :persistent "path"} v)` `(atom {:id ::id :persistent true} v)` | an atom: in-process (one heap domain per `:id`), or with `:persistent` a named atom in the disk domain at the path (`true`: `./eve/`). An anonymous persistent atom is named `"__anon__/<n>"` from a per-process counter, so give persistent atoms an `:id` |
+| `atom` | `(atom v)` `(atom ::id v)` `(atom {:id ::id} v)` `(atom {:id ::id :persistent "path"} v)` `(atom {:id ::id :persistent true} v)` | an atom: in-process (a block of the one default heap domain, named or anonymous; made inside a `swap!`'s function, a block of that swap's domain), or with `:persistent` a named atom in the disk domain at the path (`true`: `./eve/`). An anonymous in-process atom lives while its handle does (the host's GC lets it go) or while a value holds it; a named one for good. An atom may be stored in another atom's value of its own domain and read back out as the same atom (FORMAT-DECISIONS §13). An anonymous persistent atom is named `"__anon__/<n>"` from a per-process counter, so give persistent atoms an `:id` |
 | `atom-domain` | `[initial-value & opts]` | a fresh in-process domain whose own value starts as `initial-value`. Reads no options |
 | `close-atom-domain!` | `[d]` | releases this process's worker slot in domain `d` |
 | `shared-atom?` | `[x]` | true for an eve atom or domain |
