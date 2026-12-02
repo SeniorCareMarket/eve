@@ -77,7 +77,19 @@
     (is (= 4 (n/scale (rd "1.2300M"))))
     (is (n/bigint? (rd "9223372036854775808")))
     (is (= "9223372036854775808N" (n/pr-number (rd "9223372036854775808"))))
-    (is (= "9223372036854775807" (n/pr-number (rd "9223372036854775807"))))
+    #?(:cljs
+       ;; A JS seat has no fixed-width integer (FORMAT-DECISIONS.md §4: a CLJS number is a double;
+       ;; doc/arithmetic-overflow.md, its nbb / ClojureScript rows): its number is exact to 2^53-1
+       ;; and its only exact wider integer is the bigint typetag (a BigInt, wrapped or raw, is
+       ;; bigint?). So no value here is 9223372036854775807 and not a bigint. The long arm still
+       ;; answers the seat's number for the token — the double its own reader makes of the literal,
+       ;; not a bigint (below) — and its print is the JVM's exactly, no N, at the seat's widest
+       ;; exact integers.
+       (do (is (= 9223372036854775807 (rd "9223372036854775807")))
+           (is (= "9007199254740991" (n/pr-number (rd "9007199254740991"))))
+           (is (= "-9007199254740991" (n/pr-number (rd "-9007199254740991")))))
+       :default
+       (is (= "9223372036854775807" (n/pr-number (rd "9223372036854775807")))))
     (is (not (n/bigint? (rd "9223372036854775807"))))
     (is (= "18446744073709551615N" (n/pr-number (rd "0xffffffffffffffff"))))
     (is (= "18446744073709551615N" (n/pr-number (rd "0xffffffffffffffffN"))))
