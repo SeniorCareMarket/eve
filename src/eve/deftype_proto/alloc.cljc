@@ -510,72 +510,70 @@
 
      (defn- part-at
        "The index of the part of a grown region (STARTS, each part's first byte) holding byte OFF."
-       ^long [starts ^long off]
-       (loop [i (dec (count starts))]
-         (if (or (zero? i) (>= off (long (nth starts i)))) i (recur (dec i)))))
+       ^long [^ints starts ^long off]
+       (loop [i (dec (alength starts))]
+         (if (or (zero? i) (>= off (aget starts i))) i (recur (dec i)))))
 
-     (deftype GrownRegion [parts starts ^long size]
+     (defn- part-end
+       "The byte after part I of a grown region of SIZE bytes (STARTS, each part's first byte)."
+       ^long [^ints starts ^long size ^long i]
+       (if (< (inc i) (alength starts)) (aget starts (int (inc i))) size))
+
+     (deftype GrownRegion [^objects parts ^ints starts ^long size]
        ;; PARTS, in order: the region never grown, then each growth's fresh heap region; STARTS: each part's first byte
-       ;; here. Every boundary is 4-aligned (a class's columns are), so an aligned word is never split; bulk and plain
-       ;; ops that span a boundary are split.
+       ;; here. Every boundary is a block boundary of the class (and 4-aligned), so a block, and an aligned word, lies
+       ;; in one part; bulk and plain ops that span a boundary are split.
        mem/IMemRegion
        (-byte-length [_] size)
-       (-load-i32 [_ off] (let [i (part-at starts off)] (mem/-load-i32 (nth parts i) (- off (long (nth starts i))))))
-       (-store-i32! [_ off v] (let [i (part-at starts off)] (mem/-store-i32! (nth parts i) (- off (long (nth starts i))) v)))
-       (-cas-i32! [_ off e d] (let [i (part-at starts off)] (mem/-cas-i32! (nth parts i) (- off (long (nth starts i))) e d)))
-       (-add-i32! [_ off d] (let [i (part-at starts off)] (mem/-add-i32! (nth parts i) (- off (long (nth starts i))) d)))
-       (-sub-i32! [_ off d] (let [i (part-at starts off)] (mem/-sub-i32! (nth parts i) (- off (long (nth starts i))) d)))
-       (-exchange-i32! [_ off v] (let [i (part-at starts off)] (mem/-exchange-i32! (nth parts i) (- off (long (nth starts i))) v)))
-       (-load-i64 [_ off] (let [i (part-at starts off)] (mem/-load-i64 (nth parts i) (- off (long (nth starts i))))))
-       (-store-i64! [_ off v] (let [i (part-at starts off)] (mem/-store-i64! (nth parts i) (- off (long (nth starts i))) v)))
-       (-cas-i64! [_ off e d] (let [i (part-at starts off)] (mem/-cas-i64! (nth parts i) (- off (long (nth starts i))) e d)))
-       (-add-i64! [_ off d] (let [i (part-at starts off)] (mem/-add-i64! (nth parts i) (- off (long (nth starts i))) d)))
-       (-sub-i64! [_ off d] (let [i (part-at starts off)] (mem/-sub-i64! (nth parts i) (- off (long (nth starts i))) d)))
-       (-wait-i32! [_ off e ms] (let [i (part-at starts off)] (mem/-wait-i32! (nth parts i) (- off (long (nth starts i))) e ms)))
-       (-notify-i32! [_ off n] (let [i (part-at starts off)] (mem/-notify-i32! (nth parts i) (- off (long (nth starts i))) n)))
-       (-supports-watch? [_] (mem/-supports-watch? (nth parts 0)))
+       (-load-i32 [_ off] (let [i (part-at starts off)] (mem/-load-i32 (aget parts i) (- (long off) (aget starts i)))))
+       (-store-i32! [_ off v] (let [i (part-at starts off)] (mem/-store-i32! (aget parts i) (- (long off) (aget starts i)) v)))
+       (-cas-i32! [_ off e d] (let [i (part-at starts off)] (mem/-cas-i32! (aget parts i) (- (long off) (aget starts i)) e d)))
+       (-add-i32! [_ off d] (let [i (part-at starts off)] (mem/-add-i32! (aget parts i) (- (long off) (aget starts i)) d)))
+       (-sub-i32! [_ off d] (let [i (part-at starts off)] (mem/-sub-i32! (aget parts i) (- (long off) (aget starts i)) d)))
+       (-exchange-i32! [_ off v] (let [i (part-at starts off)] (mem/-exchange-i32! (aget parts i) (- (long off) (aget starts i)) v)))
+       (-load-i64 [_ off] (let [i (part-at starts off)] (mem/-load-i64 (aget parts i) (- (long off) (aget starts i)))))
+       (-store-i64! [_ off v] (let [i (part-at starts off)] (mem/-store-i64! (aget parts i) (- (long off) (aget starts i)) v)))
+       (-cas-i64! [_ off e d] (let [i (part-at starts off)] (mem/-cas-i64! (aget parts i) (- (long off) (aget starts i)) e d)))
+       (-add-i64! [_ off d] (let [i (part-at starts off)] (mem/-add-i64! (aget parts i) (- (long off) (aget starts i)) d)))
+       (-sub-i64! [_ off d] (let [i (part-at starts off)] (mem/-sub-i64! (aget parts i) (- (long off) (aget starts i)) d)))
+       (-wait-i32! [_ off e ms] (let [i (part-at starts off)] (mem/-wait-i32! (aget parts i) (- (long off) (aget starts i)) e ms)))
+       (-notify-i32! [_ off n] (let [i (part-at starts off)] (mem/-notify-i32! (aget parts i) (- (long off) (aget starts i)) n)))
+       (-supports-watch? [_] (mem/-supports-watch? (aget parts 0)))
        (-read-bytes [_ off len]
          (let [off (long off) len (long len)
                i (part-at starts off)
-               local (- off (long (nth starts i)))
-               plen (- (if (< (inc i) (count starts)) (long (nth starts (inc i))) size) (long (nth starts i)))]
-           (if (<= (+ local len) plen)
-             (mem/-read-bytes (nth parts i) local len)
+               local (- off (aget starts i))]
+           (if (<= (+ off len) (part-end starts size i))
+             (mem/-read-bytes (aget parts i) local len)
              (let [out (byte-array len)]
                (loop [o off done 0]
                  (when (< done len)
                    (let [j (part-at starts o)
-                         lo (- o (long (nth starts j)))
-                         pl (- (if (< (inc j) (count starts)) (long (nth starts (inc j))) size) (long (nth starts j)))
-                         n (min (- len done) (- pl lo))]
-                     (enc/arraycopy (mem/-read-bytes (nth parts j) lo n) 0 out done n)
+                         lo (- o (aget starts j))
+                         n (min (- len done) (- (part-end starts size j) o))]
+                     (enc/arraycopy (mem/-read-bytes (aget parts j) lo n) 0 out done n)
                      (recur (+ o n) (+ done n)))))
                out))))
        (-write-bytes! [_ off src]
          (let [off (long off)
                len (long (alength ^bytes src))
-               i (part-at starts off)
-               local (- off (long (nth starts i)))
-               plen (- (if (< (inc i) (count starts)) (long (nth starts (inc i))) size) (long (nth starts i)))]
-           (if (<= (+ local len) plen)
-             (mem/-write-bytes! (nth parts i) local src)
+               i (part-at starts off)]
+           (if (<= (+ off len) (part-end starts size i))
+             (mem/-write-bytes! (aget parts i) (- off (aget starts i)) src)
              (loop [o off done 0]
                (when (< done len)
                  (let [j (part-at starts o)
-                       lo (- o (long (nth starts j)))
-                       pl (- (if (< (inc j) (count starts)) (long (nth starts (inc j))) size) (long (nth starts j)))
-                       n (min (- len done) (- pl lo))
+                       n (min (- len done) (- (part-end starts size j) o))
                        b (byte-array n)]
                    (enc/arraycopy src done b 0 n)
-                   (mem/-write-bytes! (nth parts j) lo b)
+                   (mem/-write-bytes! (aget parts j) (- o (aget starts j)) b)
                    (recur (+ o n) (+ done n))))))))
        mem/IPlainLoad
        (-plain-load-i32 [this off]
          (let [off (long off)
-               i (part-at starts off)
-               local (- off (long (nth starts i)))]
-           (if (<= (+ local 4) (- (if (< (inc i) (count starts)) (long (nth starts (inc i))) size) (long (nth starts i))))
-             (mem/-plain-load-i32 (nth parts i) local)
+               i (part-at starts off)]
+           (if (<= (+ off 4) (part-end starts size i))
+             (mem/-plain-load-i32 (aget parts i) (- off (aget starts i)))
              (let [b (mem/-read-bytes this off 4)
                    u (bit-or (bit-and (aget ^bytes b 0) 0xFF)
                              (bit-shift-left (bit-and (aget ^bytes b 1) 0xFF) 8)
@@ -583,14 +581,13 @@
                              (bit-shift-left (bit-and (aget ^bytes b 3) 0xFF) 24))]
                (if (>= u 2147483648) (- u 4294967296) u)))))
        (-plain-load-u8 [_ off]
-         (let [i (part-at starts off)] (mem/-plain-load-u8 (nth parts i) (- (long off) (long (nth starts i))))))
+         (let [i (part-at starts off)] (mem/-plain-load-u8 (aget parts i) (- (long off) (aget starts i)))))
        mem/IPlainStore
        (-plain-store-i32! [this off v]
          (let [off (long off)
-               i (part-at starts off)
-               local (- off (long (nth starts i)))]
-           (if (<= (+ local 4) (- (if (< (inc i) (count starts)) (long (nth starts (inc i))) size) (long (nth starts i))))
-             (mem/-plain-store-i32! (nth parts i) local v)
+               i (part-at starts off)]
+           (if (<= (+ off 4) (part-end starts size i))
+             (mem/-plain-store-i32! (aget parts i) (- off (aget starts i)) v)
              (let [b (byte-array 4)]
                (aset b 0 (unchecked-byte (bit-and v 0xFF)))
                (aset b 1 (unchecked-byte (bit-and (bit-shift-right v 8) 0xFF)))
@@ -598,7 +595,7 @@
                (aset b 3 (unchecked-byte (bit-and (bit-shift-right v 24) 0xFF)))
                (mem/-write-bytes! this off b)))))
        (-plain-store-u8! [_ off v]
-         (let [i (part-at starts off)] (mem/-plain-store-u8! (nth parts i) (- (long off) (long (nth starts i))) v))))
+         (let [i (part-at starts off)] (mem/-plain-store-u8! (aget parts i) (- (long off) (aget starts i)) v))))
 
      (defn- grow-region
        "A region of NEW-SIZE bytes whose first (byte-length R) bytes are R's own memory — writes through R and through
@@ -607,11 +604,18 @@
        (let [old (long (mem/-byte-length r))]
          (if (<= (long new-size) old)
            r
-           (let [fresh (region/make-heap-region (- (long new-size) old))]
-             (if (instance? GrownRegion r)
-               (GrownRegion. (conj (field ^GrownRegion r parts) fresh) (conj (field ^GrownRegion r starts) old)
-                             (long new-size))
-               (GrownRegion. [r fresh] [0 old] (long new-size)))))))
+           (let [fresh (region/make-heap-region (- (long new-size) old))
+                 [ps ss] (if (instance? GrownRegion r)
+                           [(vec (field ^GrownRegion r parts)) (vec (field ^GrownRegion r starts))]
+                           [[r] [0]])
+                 ps (conj ps fresh)
+                 ss (conj ss old)
+                 pa (object-array (count ps))
+                 sa (int-array (count ss))]
+             (dotimes [i (count ps)]
+               (aset pa i (nth ps i))
+               (aset sa i (int (nth ss i))))
+             (GrownRegion. pa sa (long new-size))))))
 
      (defn- grow-coalesc-once!
        "One growth step of ctx's class-6 (coalescing) region: double its data
@@ -1836,21 +1840,42 @@
           #?(:jolt (logging-sio? s) :default (instance? LoggingSlabIO s)) (recur (field ^LoggingSlabIO s inner))
           :else nil)))
 
-(defn- node-heap-bytes
-  "The heap byte array holding the block at slab-off in ctx's domain, or nil."
-  [^JvmSlabCtx ctx ^long slab-off]
-  (let [ci (unsigned-bit-shift-right (bit-and slab-off 0xFFFFFFFF) BLOCK_IDX_BITS)]
-    (mem/-heap-bytes (aget ^objects (field ctx regions) (int ci)))))
+;; A node's region, offset and heap array name the same memory: the class's region — or, for a class grown in place
+;; (GrownRegion), the part holding the block (a block lies in one part) — and the block's offset in it.
 
-(defn- node-at
-  "The byte offset in its region of field-off in the block at slab-off."
-   ^long [^JvmSlabCtx ctx ^long slab-off ^long field-off]
+(defn- node-block-off
+  "The byte offset in its class's data region of the block at slab-off."
+   ^long [^JvmSlabCtx ctx ^long slab-off]
   (let [u  (bit-and slab-off 0xFFFFFFFF)
         ci (int (unsigned-bit-shift-right u BLOCK_IDX_BITS))
         bi (bit-and u BLOCK_IDX_MASK)]
     (+ (aget ^ints (field ctx data-offsets) ci)
-       (* bi (aget ^ints (field ctx block-sizes) ci))
-       field-off)))
+       (* bi (aget ^ints (field ctx block-sizes) ci)))))
+
+(defn- node-region
+  "The IMemRegion holding the block at slab-off in ctx's domain (a grown class's part holding it)."
+  [^JvmSlabCtx ctx ^long slab-off]
+  (let [r (aget ^objects (field ctx regions)
+                (int (unsigned-bit-shift-right (bit-and slab-off 0xFFFFFFFF) BLOCK_IDX_BITS)))]
+    (if (instance? GrownRegion r)
+      (aget ^objects (field ^GrownRegion r parts) (int (part-at (field ^GrownRegion r starts) (node-block-off ctx slab-off))))
+      r)))
+
+(defn- node-heap-bytes
+  "The heap byte array holding the block at slab-off in ctx's domain, or nil."
+  [^JvmSlabCtx ctx ^long slab-off]
+  (mem/-heap-bytes (node-region ctx slab-off)))
+
+(defn- node-at
+  "The byte offset of field-off in the block at slab-off, in node-region's region."
+   ^long [^JvmSlabCtx ctx ^long slab-off ^long field-off]
+  (let [b (node-block-off ctx slab-off)
+        r (aget ^objects (field ctx regions)
+                (int (unsigned-bit-shift-right (bit-and slab-off 0xFFFFFFFF) BLOCK_IDX_BITS)))]
+    (+ field-off
+       (if (instance? GrownRegion r)
+         (let [^ints starts (field ^GrownRegion r starts)] (- b (aget starts (int (part-at starts b)))))
+         b))))
 
 (defn bytes-i32
   "The little-endian i32 at byte i of byte array a (plain loads)."
@@ -1884,14 +1909,7 @@
   (let [ctx (if (instance? JvmSlabCtx sio) sio (node-ctx* sio))]
     (if (nil? ctx)
       (-sio-read-bytes sio slab-off field-off len)
-      (let [ci (unsigned-bit-shift-right (bit-and slab-off 0xFFFFFFFF) BLOCK_IDX_BITS)]
-        (mem/-read-bytes (aget ^objects (field ^JvmSlabCtx ctx regions) (int ci)) (node-at ctx slab-off field-off) len)))))
-
-(defn- node-region
-  "The IMemRegion holding the block at slab-off in ctx's domain."
-  [^JvmSlabCtx ctx ^long slab-off]
-  (aget ^objects (field ctx regions)
-        (int (unsigned-bit-shift-right (bit-and slab-off 0xFFFFFFFF) BLOCK_IDX_BITS))))
+      (mem/-read-bytes (node-region ctx slab-off) (node-at ctx slab-off field-off) len))))
 
 (defn node-u8
   "The unsigned byte at slab-off + field-off of a published node."
