@@ -56,8 +56,11 @@ fi
 LPYCACHE="$EVE/target/lpycache"
 if [ ! -f "$LPYCACHE/.stamp" ] || [ -n "$(find src adapters test/coop -name '*.clj[cs]' -newer "$LPYCACHE/.stamp" -o -name '*.lpy' -newer "$LPYCACHE/.stamp" | head -1)" ]; then
   rm -rf "$LPYCACHE" && mkdir -p "$LPYCACHE"
-  LPY_ROOTS=$(bb -e '(doseq [r (:lpy (clojure.edn/read-string (slurp "hosts.edn")))] (print "-p" r ""))')
-  PYTHONPYCACHEPREFIX="$LPYCACHE" basilisp run -p src $LPY_ROOTS -p test -c "(require 'eve.atom 'coop.mix)" > "$LOG/basilisp-compile.log" 2>&1 \
+  # the roots in reverse, as the orchestrator's lpy! and bb test:lpy give them: basilisp searches the last -p first, and
+  # src must come before test (MEASURED 2026-12-02 at 8d9cd8e, basilisp 0.5.1: in the forward order eve.atom's require
+  # of eve.gc failed — runtime.require's `assert isinstance(ns_module, BasilispModule)` — on a fresh cache, twice)
+  LPY_ROOTS=$(bb -e '(doseq [r (reverse (:lpy (clojure.edn/read-string (slurp "hosts.edn"))))] (print "-p" r ""))')
+  PYTHONPYCACHEPREFIX="$LPYCACHE" basilisp run -p test $LPY_ROOTS -p src -c "(require 'eve.atom 'coop.mix)" > "$LOG/basilisp-compile.log" 2>&1 \
     && touch "$LPYCACHE/.stamp" || die "eve did not load under basilisp ($LOG/basilisp-compile.log)"
 fi
 
@@ -70,9 +73,21 @@ if [ -z "$HOST" ]; then
   [ -x "$HOST" ] || die "vs-eve-host's build named no host ($LOG/host-build.log)"
 fi
 WASM="$WORK/coop_worker.wasm"
-if [ ! -s "$WASM" ] || [ "$HERE/workers/coop_worker.vs" -nt "$WASM" ] || [ "$VS/src/vs/eve_disk.vs" -nt "$WASM" ] \
-   || [ "$VS/src/vs/mmap.vs" -nt "$WASM" ] || [ "$VS/src/vs/kernel/wasm/valuescript.wasm" -nt "$WASM" ]; then
-  "$VS/bin/vs" compile "$HERE/workers/coop_worker.vs" -o "$WASM" > "$LOG/worker-compile.log" 2>&1 && [ -s "$WASM" ] \
+# the worker's sources: ValueScript's vs.atom over vs.base.atom (were vs.eve-disk, src/vs/eve_disk.vs) and vs.region over
+# vs.base.region (were vs.mmap, src/vs/mmap.vs), and the builder. A name missing here is a renamed source: said, never
+# skipped (a test of a missing file with -nt is false, so the stale worker would run)
+stale=
+[ -s "$WASM" ] || stale=1
+for f in "$HERE/workers/coop_worker.vs" "$VS/src/vs/atom.vs" "$VS/src/vs/base/atom.vs" "$VS/src/vs/region.vs" \
+         "$VS/src/vs/base/region.vs" "$VS/src/vs/kernel/wasm/valuescript.wasm"; do
+  [ -e "$f" ] || die "no $f: not the ValueScript tree these scenarios are written for"
+  [ "$f" -nt "$WASM" ] && stale=1
+done
+if [ -n "$stale" ]; then
+  # compiled from ValueScript's tree: ValueScript takes the working directory's deps.edn :paths as library roots, so
+  # from here eve's own src/ would stand in for the eve ValueScript vendors (MEASURED 2026-12-02: "Could not locate
+  # eve/host… required by tally.cljc", eve.tally found in this tree's src/ and eve.host in none of its roots)
+  (cd "$VS" && "$VS/bin/vs" compile "$HERE/workers/coop_worker.vs" -o "$WASM") > "$LOG/worker-compile.log" 2>&1 && [ -s "$WASM" ] \
     || die "coop_worker.vs did not compile ($LOG/worker-compile.log)"
 fi
 
@@ -80,7 +95,9 @@ fi
 cd "$HERE" || exit 2
 export EVE_DIR="$EVE" COOP_DIR="$HERE" COOP_WASM_HOST="$HOST" COOP_WASM_WORKER="$WASM" COOP_ROOT="$ROOT"
 sel=()
-for t in "$@"; do case "$t" in */*) sel+=(-v "$t") ;; *) sel+=(-n "$t") ;; esac; done
+# a var names its namespace too: given -v alone, the runner loads only the namespaces its default -r .*-test$ matches,
+# which coop.orchestrator does not (MEASURED 2026-12-02: "Could not resolve var: coop.orchestrator/…")
+for t in "$@"; do case "$t" in */*) sel+=(-v "$t" -n "${t%%/*}") ;; *) sel+=(-n "$t") ;; esac; done
 [ ${#sel[@]} -gt 0 ] || sel=(-n coop.orchestrator -e soak)   # the soak runs by name only
 exec clojure -Sdeps "{:paths [\"$EVE/test\"]
                      :deps {eve/eve {:local/root \"$EVE\"}
