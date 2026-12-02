@@ -625,27 +625,6 @@
   [pred]
   (reset! values-view-pred pred))
 
-(defonce ^:private shared-hook
-  ;; eve.view registers it at load: the persistent value under a view a store
-  ;; may hold by its pointer
-  (atom (fn [_] nil)))
-
-(defn register-shared!
-  "The view layer's registration of (f x): the persistent value under x when x
-   is a view of a pinned version whose read holds a pin of its own, else nil."
-  [f]
-  (reset! shared-hook f))
-
-(defn shared-value
-  "The persistent value under x — a view of a pinned version whose read holds a
-   pin of its own (read-end B, or inside `$`) — else nil. A store into the same
-   domain holds that value by its pointer (one count, the tally's \"storing a
-   block another holder has costs one increment\"): the version the read pins
-   is still alive, so nothing is copied, built or packed. Under read-end C a
-   view holds no pin and is never shared."
-  [x]
-  (@shared-hook x))
-
 (defn values-view?
   "x is a built-in collection's view over the values given. A store writes
    one as the persistent kind of those values; it is never embedded as flat

@@ -1622,17 +1622,6 @@
      :cljs (throw (ex-info (str "swap!: the :zip foreign policy needs " sym ", which is not built for this host")
                            {:eve.flat.transfer/not-built sym}))))
 
-(defn- shared-ptr
-  "The header offset of the persistent value under new-val when new-val is a
-   view a store may hold by its pointer (d/shared-value) and that value lives in
-   sio's domain; nil otherwise (another domain's goes the copying way, as
-   before)."
-  [sio new-val]
-  (when-let [r (d/shared-value new-val)]
-    (let [vs (d/-eve-sio r)]
-      (when (and vs (identical? (alloc/sio-root vs) (alloc/sio-root sio)))
-        (d/-root-header-off r)))))
-
 (defn- resolve-new-ptr
   "The slab offset a new root value lives at in sio: NIL for nil, the header
    of a slab-backed value of this domain (its own pointer: shared, not copied), the result of
@@ -1661,15 +1650,11 @@
 
      ;; a view (John, 2026-12-01) is never stored: the type's persistent
      ;; kind, built from its fields in this domain, is the root
-     ;; a view of a pinned version of this domain is shared by its pointer
-     ;; (d/shared-value): one count, nothing built
      (eve.flat.source/view-kind? new-val)
-     (or (shared-ptr sio new-val)
-         (resolve-new-ptr sio (binding [d/*domain-sio* sio] (eve.flat.source/-own new-val)) foreign-policy))
+     (resolve-new-ptr sio (binding [d/*domain-sio* sio] (eve.flat.source/-own new-val)) foreign-policy)
 
      :else
-     (or (shared-ptr sio new-val)
-         (write-typed-root! sio new-val)
+     (or (write-typed-root! sio new-val)
          (write-plain-collection! sio (if (= :zip foreign-policy)
                                         ((transfer-fn 'eve.flat.transfer/zip-nested) sio new-val)
                                         new-val))
