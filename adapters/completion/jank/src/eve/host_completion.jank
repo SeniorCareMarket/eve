@@ -2441,9 +2441,9 @@ namespace eve_arith {
 ;; and (str/join " " (sort [])) end the process, exit 139: measured; seq and count of it are fine — upstream 25). An
 ;; empty collection sorts to (); the rest is jank's own.
 (alter-var-root #'clojure.core/sort
-  (fn [core] (fn ([coll] (if (seq coll) (core coll) ())) ([cmp coll] (if (seq coll) (core cmp coll) ())))))
+  (fn [core] (fn ([coll] (if (seq coll) (core (vec coll)) ())) ([cmp coll] (if (seq coll) (core cmp (vec coll)) ())))))
 (alter-var-root #'clojure.core/sort-by
-  (fn [core] (fn ([k coll] (if (seq coll) (core k coll) ())) ([k cmp coll] (if (seq coll) (core k cmp coll) ())))))
+  (fn [core] (fn ([k coll] (if (seq coll) (core k (vec coll)) ())) ([k cmp coll] (if (seq coll) (core k cmp (vec coll)) ())))))
 
 ;; subseq and rsubseq: a walk of seq and rseq with the collection's comparator (as glojure's completion)
 (defn- sorted-key [sc e] (if (map? sc) (key e) e))
