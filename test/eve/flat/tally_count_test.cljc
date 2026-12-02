@@ -543,7 +543,7 @@
             _ (reset! x {:old 1})
             placed-box (clojure.core/atom nil)
             before (tally/placed-write-count)]
-        (is (thrown? #?(:cljs ExceptionInfo :lpy basilisp.lang.exception/ExceptionInfo :default clojure.lang.ExceptionInfo)
+        (is (thrown? #?(:cljs ExceptionInfo :lpy basilisp.lang.exception/ExceptionInfo :jank nil :default clojure.lang.ExceptionInfo)
                      (binding [tally/*count-at-place* true]
                        (swap! x (fn [_]
                                   (let [sio d/*domain-sio*
