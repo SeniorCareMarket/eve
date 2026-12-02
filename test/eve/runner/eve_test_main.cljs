@@ -30,6 +30,7 @@
    [eve.reclaim-test :as reclaim-test]
    [eve.tally-test :as tally-test]
    [eve.read-region-test :as read-region-test]
+   [eve.domain-isolation-test]
    [eve.thread-host :as thread-host]
    [eve.portable-surface-test]
    [eve.thread-host-test :as thread-host-test]
@@ -364,6 +365,9 @@
   (load-native-addon!)
   (t/run-tests 'eve.thread-fold-group-test))
 
+(defn- run-domain-isolation! []
+  (t/run-tests 'eve.domain-isolation-test))
+
 (defn- run-all! []
   (t/run-tests
     'eve.deftype-test
@@ -375,6 +379,7 @@
     'eve.reclaim-test
     'eve.tally-test
     'eve.read-region-test
+    'eve.domain-isolation-test
     'eve.list-test
     'eve.set-test
     'eve.large-scale-test
@@ -443,6 +448,7 @@
    "lustre-bench"  run-lustre-bench!
    "dataset"        run-dataset!
    "array-hosts"    run-array-hosts!
+   "domain-isolation" run-domain-isolation!
    "tensor"         run-tensor!
    "rrb-vector"     run-rrb-vector!
    "columnar-bench" run-columnar-bench!
