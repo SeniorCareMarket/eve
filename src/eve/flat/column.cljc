@@ -140,7 +140,9 @@
   #?(:clj (and (integer? x) (not (instance? clojure.lang.BigInt x))
                (not (instance? java.math.BigInteger x))
                (not (instance? java.math.BigDecimal x)))
-     :cljs (and (number? x) (== x (Math/floor x)))))
+     ;; a safe integer, as C1's plain-integer?: a wider integral double
+     ;; (1e300) is a double, never an i64 cell (it would wrap)
+     :cljs (and (number? x) (js/Number.isSafeInteger x))))
 
 (defn- runs-of
   "[[value run-length] ...] over consecutive distinct values (nil counts

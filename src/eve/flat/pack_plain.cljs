@@ -20,7 +20,9 @@
     (symbol? v) #js {:t 3 :ns (namespace v) :n (name v) :s (str v)}
     (string? v) #js {:t 4 :v v}
     (and (exists? js/BigInt) (instance? js/BigInt v)) #js {:t 5 :v v}
-    (and (number? v) (== v (js/Math.floor v)) (js/isFinite v)) #js {:t 5 :v v}
+    ;; an integer is a safe integer, as eve.flat.chunk's plain-integer?
+    ;; (byte-identical to pack-rep): a wider integral double is a float
+    (and (number? v) (js/Number.isSafeInteger v)) #js {:t 5 :v v}
     (number? v) #js {:t 6 :v v}
     (record? v) nil
     (map? v) (let [xs (into-array

@@ -1314,12 +1314,15 @@
    :clje (defn- plain-integer? [x] (enc/fixed-integer? x))
    :lpy (defn- plain-integer? [x] (and (integer? x) (not (or (true? x) (false? x)))))
    :cljs (defn- plain-integer?
-           "An integer on this host: a js/BigInt, or an integral JS number
-   (Eve's CLJS number model writes those as integers, as its scalar
-   codec does). NaN and the infinities are not integers."
+           "An integer on this host: a js/BigInt, or a JS number that is a
+   safe integer (|x| <= 2^53-1) — what Eve's CLJS number model writes as
+   an integer, as its scalar codec does (FORMAT-DECISIONS §4: an integer
+   past ±2^53 goes out as float64). A wider integral double (1e300) is a
+   double: as an i64 cell it would wrap (1e300 to 0). NaN and the
+   infinities are not integers."
            [x]
            (or (bigint? x)
-               (and (number? x) (== x (js/Math.floor x)) (js/isFinite x)))))
+               (and (number? x) (js/Number.isSafeInteger x)))))
 #?(:cljs (defn- val=
            "Column-value equality: integers compare in BigInt space, so a
    js/BigInt and an integral number of the same value are one value."
