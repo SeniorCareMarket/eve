@@ -15,7 +15,7 @@
    edge for edge. A placement that does not read back identical fails the
    harness, not the tally."
   (:refer-clojure :exclude [swap! reset!])
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [eve.host :refer [swap! reset!]]
             [eve.atom :as a]
             [eve.tally :as tally]
@@ -27,8 +27,20 @@
             [eve.map :as em]
             [eve.vec :as v]
             [eve.core :as e]
-            [eve.slab-io :as slab])
+            [eve.slab-io :as slab]
+            [eve.view :as view])
   #?(:clj (:import [java.util Random])))
+
+;; These tests flush with no reader pinned and then ask what is freed, as eve.tally-test does. A swap!/reset! (and a
+;; deref) answers a view that, in read-end :gc (B), holds its pin until the host GC collects it, so the tests' own
+;; discarded answers pinned the epochs their flushes needed (MEASURED 2026-12-02 ET on the JVM at 1dc9068: after
+;; written-counts-release-clean's (reset! x nil) and flush, the domain's pins were {::views {4 1}} — the placing swap!'s
+;; discarded answer — and all 75 placed blocks were still allocated; in read-end :commit (C), none). C is the premise
+;; the tests state; the fixture runs them in it, as eve.tally-test's does.
+(use-fixtures :once
+  (fn [t] (let [mode (view/read-end-mode)]
+            (view/set-read-end! :commit)
+            (try (t) (finally (view/set-read-end! mode))))))
 
 ;; ---------------------------------------------------------------------------
 ;; The graph of a committed value, and a faithful placement of it

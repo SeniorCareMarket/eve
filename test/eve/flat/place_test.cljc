@@ -14,7 +14,7 @@
    end-to-end arm places a real detach instead. Chunk bytes reach place
    only as an eve.flat.check CheckedBytes handle (lane C4's contract):
    raw byte arrays are refused :unchecked-bytes before any parsing."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [eve.flat.check :as check]
             [eve.flat.contract :as contract]
             [eve.flat.image :as image]
@@ -30,9 +30,22 @@
             #?(:clj [eve.process :as proc])
             #?(:clj [eve.test-scratch :as scratch])
             #?(:clj [eve.retire :as retire])
-            #?(:clj [eve.flat :as flat]))
+            #?(:clj [eve.flat :as flat])
+            #?(:clj [eve.view :as view]))
   #?(:clj (:import [java.util Arrays ArrayDeque]
                    [eve.deftype_proto.alloc JvmSlabCtx])))
+
+;; The allocated-set tests flush with no reader pinned and then count what is in use. A swap!/reset! (and a deref)
+;; answers a view that, in read-end :gc (B), holds its pin until the host GC collects it: the tests' own discarded
+;; answers pinned the epochs their flushes needed, so a lost attempt's placement stayed allocated (MEASURED 2026-12-02
+;; ET on the JVM at 1dc9068: place-exact-on-loss-and-throw 426 blocks in use after the plain scenario, 847 after the
+;; contended one — the lost placement still there). Read-end :commit (C) is the premise; the fixture runs them in it,
+;; as eve.tally-test's does.
+#?(:clj
+   (use-fixtures :once
+     (fn [t] (let [mode (view/read-end-mode)]
+               (view/set-read-end! :commit)
+               (try (t) (finally (view/set-read-end! mode)))))))
 
 ;; ===========================================================================
 ;; Hand-built images (test code, adapted from doc/flat/probes/lib.clj)

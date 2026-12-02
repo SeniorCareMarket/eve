@@ -17,7 +17,8 @@
             #?(:clj [eve.flat :as flat])
             #?(:clj [eve.flat.check :as check])
             #?(:clj [eve.flat.image :as image])
-            #?(:clj [eve.flat.place :as place]))
+            #?(:clj [eve.flat.place :as place])
+            #?(:clj [eve.view :as view]))
   #?(:clj (:import [java.io File]
                    [eve.deftype_proto.alloc JvmSlabCtx])))
 
@@ -42,7 +43,16 @@
     (swap! scratch-dirs conj d)
     d))
 
-(clojure.test/use-fixtures :once (fn [f] (try (f) (finally (doseq [d @scratch-dirs] (scratch/delete-tree! d))))))
+;; place-exact-disk flushes with no reader pinned and then counts what is in use. A swap!/reset! (and a deref) answers
+;; a view that, in read-end :gc (B), holds its pin until the host GC collects it: the test's own discarded answers
+;; pinned the epochs its flushes needed (MEASURED 2026-12-02 ET on the JVM at 1dc9068: the won swap left 424 blocks in
+;; use for 422 — the retired {:other 1} still allocated — and the lost one 1,269 for 846). Read-end :commit (C) is the
+;; premise; the second fixture runs the tests in it, as eve.tally-test's does.
+(clojure.test/use-fixtures :once
+  (fn [f] (try (f) (finally (doseq [d @scratch-dirs] (scratch/delete-tree! d)))))
+  (fn [f] (let [mode (view/read-end-mode)]
+            (view/set-read-end! :commit)
+            (try (f) (finally (view/set-read-end! mode))))))
 
 (defn- class-total [^JvmSlabCtx ctx ci]
   (mem/-load-i32 (aget ^objects (.-regions ctx) ci) d/SLAB_HDR_TOTAL_BLOCKS))
