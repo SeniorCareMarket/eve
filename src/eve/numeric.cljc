@@ -1812,6 +1812,25 @@
                         (js/Number.isInteger x)
                         (bi= (js/BigInt x) (unwrap-bi y))))))
            (catch :default _ nil))
+         ;; A raw JavaScript BigInt equals the same integer in either order,
+         ;; as (= (biginteger 5) 5N) on the JVM: the codec reads a BIGINT back
+         ;; as EveBigInt, whose -equiv already takes a raw BigInt, while the
+         ;; raw BigInt had only cljs's default identity — (= b (read b)) was
+         ;; false while (= (read b) b) was true. Its hash is EveBigInt's, so
+         ;; equal values hash alike. identical? is ===, which compares two
+         ;; BigInts by value (bi= is cljs =, which would come back here).
+         (try
+           (extend-type bigint
+             IEquiv
+             (-equiv [x y]
+               (cond
+                 (js-bigint? y) (identical? x y)
+                 (eve-bigint-type? y) (identical? x (unwrap-bi y))
+                 (number? y) (and (js/Number.isInteger y) (identical? x (js/BigInt y)))
+                 :else false))
+             IHash
+             (-hash [x] (hash (EveBigInt. x))))
+           (catch :default _ nil))
          (when (exists? js/BigInt)
            (try
              (let [proto (js/Object.getPrototypeOf (js/BigInt 0))]
