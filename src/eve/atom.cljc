@@ -1919,7 +1919,10 @@
 ;; of them lets it go. The reach readers below serve `seal`, which digests
 ;; every block a value owns.
 
-(defn- try-flush-retires!
+;; ^:redef: a test stops the commit's own flush to watch the queue (eve.flat.tally-count-test's lost CAS, with-redefs).
+;; Basilisp compiles a call through the var only for a var marked so (it refused the redef: "Cannot redef selected
+;; Vars ... {:unredefable-vars (#'eve.atom/try-flush-retires!)}"); Clojure's direct linking skips such a var too.
+(defn- ^:redef try-flush-retires!
   "The zero queue's flush, throttled: the 256-slot pin scan runs when the last one is FLUSH_INTERVAL_MS old, or
    FLUSH_COMMIT_THRESHOLD commits ago with the queue past FLUSH_QUEUE_THRESHOLD, or the queue is past
    FLUSH_QUEUE_CAP. Only ever delays a free."
