@@ -457,7 +457,9 @@ fills in what the list above left open:
   slab). A slot atom (slots 1–255) is never a value: storing one is refused by name.
 * **Delivery.** A read answers an atom as its handle (`eve.view/wrap`, `d/eve->clj`, `deliver-flat`); the packer
   refuses one (`:eve.flat.chunk/atom-ref`: it does not cross an IO edge), so a deref whose value holds an atom is
-  delivered as host data whose atoms are their handles.
+  delivered as host data whose atoms are their handles. The `0x21` constructor finds the handle's domain by the read
+  that decodes it (`*reading-domain*`), the swap running, else the slab's open domain; on ClojureScript, whose
+  in-process domains share the module slab, a view carries its read's domain and binds it for each access.
 * **The commit log.** A block atom's commit is an ordinary redo commit (one device flush); its delta's slot word is
   `(- -1 block)` (negative: the anchor's fold skips it). A block atom's making on a journaled disk domain is a COMMIT
   keyed by the block (old CLAIMED −2, new NIL) whose redo is the block's 32 bytes, durable before use (on a durable
