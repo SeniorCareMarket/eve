@@ -111,6 +111,18 @@ constructed inside a swap!": "Those rules applied before we just added these two
 
 ## The goose pass (2026-12-01, 5:20-7:30 PM ET, branch `claude/tender-knuth-rtvu66`)
 
+**REVERTED (`d3494c2`, 2026-12-01 evening): `a9aec23` (the in-place reduce) and `8f64f52` (the shared store).** The
+operator: "I never gave any permission for these views to be leaking open read pins into an eve host's heap space. If
+that happened, all of the decisions downstream of that decision need to be reversed." Both acted only where a read
+holds a pin of its own until the host GC collects its last view (read-end B). B became the default in `cd9cf63`
+(2026-11-19, an agent session) although the plan it implemented made it a spike behind a go/no-go
+(`docs/ds-in-eve/EVE-FIX-PLAN.md` X10 step 2: "B ships only if Eve's throughput and slab growth are not bounded by the
+host GC's schedule — the numbers decide, recorded here") whose numbers were never recorded; no operator ruling approves
+it. The rows of the tables below for reduce over a read and for `(reset! a @a)` describe the reverted code. What else
+rests on B (on `main`, and this branch's read door) is listed in open item 12. The fixes of this pass that involve no
+pin stand (`432425a`, `82c7ed6`, `c97d6d9`, `efb49fc`).
+
+
 The operator's direction for the view on eve's hosts: goose-like, allocation-free between an atom and an IO edge,
 transducers over views without intermediate allocation (ValueScript's `docs/binary-native.md` §5.2 is the plan it
 follows there). Five commits over `d9e7d25`; every number below is the JVM on this box (4 cores, 16 GB) unless named.
@@ -351,3 +363,13 @@ table times except the store's root test, which got cheaper.
 a side): about 30,400 bytes a construction -> 144. Cached-field reads (a primitive or a serialized field) are unchanged
 on every host. nbb and ClojureCLR were not timed (the CLR perf suite does not compile on `main` either:
 `eve/wire.cljc:80:9`). The raw lines are kept with the ValueScript perf seat's receipts.
+12. **What rests on read-end B (views holding read pins in the host heap until its GC), not approved by the operator.**
+    On `main`: `cd9cf63` (B the default; EVE_READ_END), `e9a3786` (views outside `$` released by the GC), `ce24729`
+    (views on every host). On this branch's line: the view kind's READ door — a deftype read out of an atom answering
+    `Type__View` over a `SlabSource` whose cell holds the read's pin (`eve.view/deftype-view`), and the collection views
+    a read answers. Not resting on B: a constructor's view outside a swap (it reads the values given; no pin), the
+    store's and the IO edge's handling of views, and `$` (its pins end deterministically at its exit). The plan's own
+    no-go branch is whole-value delivery per deref outside `$`, which the operator ruled against on 2026-11-19 ("not
+    going to work"); read-end C (no pin of its own; a read ends at its domain's next commit) is the other existing mode.
+    The operator's decision.
+

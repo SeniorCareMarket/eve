@@ -7,18 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- **Changed: a reduce over a collection a read answered walks it in place; nothing is packed.** `reduce`,
-  `reduce-kv` (and so `transduce`, `into`, `run!`) over a `ViewMap` / `ViewVec` / `ViewSet` read out of an atom hand
-  the reducing fn each element as a read answers it — a scalar as itself, a subtree as a child view of the same read —
-  where the read holds a pin of its own (read-end B, or inside `$`). Before, the whole subtree was packed to flat first
-  (JVM, a 1,000-long vector: 1.67 ms and 2.7 MB -> 0.105 ms and 0.29 MB; stopping at the first element 1.32 ms ->
-  3 us). **Changed (visible):** under B the elements a reduce hands out are views where they were flat values or flat
-  sisters. Read-end C and `seq` / `=` / `hash` / print are unchanged (packed once). On babashka `clojure.core/reduce`
-  over a view goes through `seq` (sci rejects `IReduceInit`), so bb keeps the packed reduce.
-- **Changed: a read stored back into its own domain is shared by its pointer.** A view of a pinned version (a deftype
-  view, a collection view) stored as an atom's root in the domain it was read from holds that block with one count
-  (`eve.deftype-proto.data/shared-value`) instead of being rebuilt or packed and rewritten (JVM, `(reset! a @a)` on a
-  1,000-entry map: 11.1 ms and 19.7 MB -> 18 us and 40 KB). Read-end B only.
 - **Changed: a deftype view's first field read no longer binds `*slab-values*` on hosts that do not read it** (all
   but babashka and Glojure): one view built from a block 2,008 -> 352 bytes on the JVM.
 - **Fixed: a packed element of a read, stored into another atom, is that element.** `chunk/root-handle?` read a batch
