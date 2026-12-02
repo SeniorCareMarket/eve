@@ -24,3 +24,6 @@ build/
 classpath.edn
 download-deps.sh
 __pycache__/
+
+# the slot-atom domain eve 5fd292e wrote: a test fixture (test/eve/atom_block_disk_test.clj), not a runtime domain
+!test/fixtures/main-slot-domain/**
