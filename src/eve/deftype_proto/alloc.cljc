@@ -462,8 +462,8 @@
 
      (defn- ctx-domain-bytes
        "The domain's total region bytes: every distinct region the ctx holds,
-        counted once (a heap class's data, bitmap and descriptor columns are
-        one region; an mmap class's are separate files). Computed only at
+        counted once (a class's data, bitmap and descriptor columns are each
+        their own region, heap or mmap; a region shared twice counts once). Computed only at
         growth time, where doubling makes the walk's cost noise. The
         distinctness walk is by identity over a plain vector — this section
         is shared by every host, so no java.util identity set here (it broke
@@ -500,12 +500,126 @@
          (or (not (pos? budget))
              (<= (+ (ctx-domain-bytes ctx) (long add-bytes)) budget))))
 
+     ;; ── A heap region grown in place ─────────────────────────────────────────
+     ;; A heap class grows by extension, never by copy: the grown region's first bytes ARE the region it grew from (the
+     ;; same memory), the rest is fresh heap memory. Another thread that read the class's region before the growth and
+     ;; writes through it — a bitmap claim, a block's bytes, a count, an atom's root CAS — writes the memory every later
+     ;; read finds. Before, a heap class grew by replacement (a new region, the old bytes copied in, the new one
+     ;; published) and such a write, landing in the old region after the copy, was lost (eve.heap-growth-race-test). A
+     ;; file-backed class already grew this way: its re-map reuses the old mapping's windows.
+
+     (defn- part-at
+       "The index of the part of a grown region (STARTS, each part's first byte) holding byte OFF."
+       ^long [starts ^long off]
+       (loop [i (dec (count starts))]
+         (if (or (zero? i) (>= off (long (nth starts i)))) i (recur (dec i)))))
+
+     (deftype GrownRegion [parts starts ^long size]
+       ;; PARTS, in order: the region never grown, then each growth's fresh heap region; STARTS: each part's first byte
+       ;; here. Every boundary is 4-aligned (a class's columns are), so an aligned word is never split; bulk and plain
+       ;; ops that span a boundary are split.
+       mem/IMemRegion
+       (-byte-length [_] size)
+       (-load-i32 [_ off] (let [i (part-at starts off)] (mem/-load-i32 (nth parts i) (- off (long (nth starts i))))))
+       (-store-i32! [_ off v] (let [i (part-at starts off)] (mem/-store-i32! (nth parts i) (- off (long (nth starts i))) v)))
+       (-cas-i32! [_ off e d] (let [i (part-at starts off)] (mem/-cas-i32! (nth parts i) (- off (long (nth starts i))) e d)))
+       (-add-i32! [_ off d] (let [i (part-at starts off)] (mem/-add-i32! (nth parts i) (- off (long (nth starts i))) d)))
+       (-sub-i32! [_ off d] (let [i (part-at starts off)] (mem/-sub-i32! (nth parts i) (- off (long (nth starts i))) d)))
+       (-exchange-i32! [_ off v] (let [i (part-at starts off)] (mem/-exchange-i32! (nth parts i) (- off (long (nth starts i))) v)))
+       (-load-i64 [_ off] (let [i (part-at starts off)] (mem/-load-i64 (nth parts i) (- off (long (nth starts i))))))
+       (-store-i64! [_ off v] (let [i (part-at starts off)] (mem/-store-i64! (nth parts i) (- off (long (nth starts i))) v)))
+       (-cas-i64! [_ off e d] (let [i (part-at starts off)] (mem/-cas-i64! (nth parts i) (- off (long (nth starts i))) e d)))
+       (-add-i64! [_ off d] (let [i (part-at starts off)] (mem/-add-i64! (nth parts i) (- off (long (nth starts i))) d)))
+       (-sub-i64! [_ off d] (let [i (part-at starts off)] (mem/-sub-i64! (nth parts i) (- off (long (nth starts i))) d)))
+       (-wait-i32! [_ off e ms] (let [i (part-at starts off)] (mem/-wait-i32! (nth parts i) (- off (long (nth starts i))) e ms)))
+       (-notify-i32! [_ off n] (let [i (part-at starts off)] (mem/-notify-i32! (nth parts i) (- off (long (nth starts i))) n)))
+       (-supports-watch? [_] (mem/-supports-watch? (nth parts 0)))
+       (-read-bytes [_ off len]
+         (let [off (long off) len (long len)
+               i (part-at starts off)
+               local (- off (long (nth starts i)))
+               plen (- (if (< (inc i) (count starts)) (long (nth starts (inc i))) size) (long (nth starts i)))]
+           (if (<= (+ local len) plen)
+             (mem/-read-bytes (nth parts i) local len)
+             (let [out (byte-array len)]
+               (loop [o off done 0]
+                 (when (< done len)
+                   (let [j (part-at starts o)
+                         lo (- o (long (nth starts j)))
+                         pl (- (if (< (inc j) (count starts)) (long (nth starts (inc j))) size) (long (nth starts j)))
+                         n (min (- len done) (- pl lo))]
+                     (enc/arraycopy (mem/-read-bytes (nth parts j) lo n) 0 out done n)
+                     (recur (+ o n) (+ done n)))))
+               out))))
+       (-write-bytes! [_ off src]
+         (let [off (long off)
+               len (long (alength ^bytes src))
+               i (part-at starts off)
+               local (- off (long (nth starts i)))
+               plen (- (if (< (inc i) (count starts)) (long (nth starts (inc i))) size) (long (nth starts i)))]
+           (if (<= (+ local len) plen)
+             (mem/-write-bytes! (nth parts i) local src)
+             (loop [o off done 0]
+               (when (< done len)
+                 (let [j (part-at starts o)
+                       lo (- o (long (nth starts j)))
+                       pl (- (if (< (inc j) (count starts)) (long (nth starts (inc j))) size) (long (nth starts j)))
+                       n (min (- len done) (- pl lo))
+                       b (byte-array n)]
+                   (enc/arraycopy src done b 0 n)
+                   (mem/-write-bytes! (nth parts j) lo b)
+                   (recur (+ o n) (+ done n))))))))
+       mem/IPlainLoad
+       (-plain-load-i32 [this off]
+         (let [off (long off)
+               i (part-at starts off)
+               local (- off (long (nth starts i)))]
+           (if (<= (+ local 4) (- (if (< (inc i) (count starts)) (long (nth starts (inc i))) size) (long (nth starts i))))
+             (mem/-plain-load-i32 (nth parts i) local)
+             (let [b (mem/-read-bytes this off 4)
+                   u (bit-or (bit-and (aget ^bytes b 0) 0xFF)
+                             (bit-shift-left (bit-and (aget ^bytes b 1) 0xFF) 8)
+                             (bit-shift-left (bit-and (aget ^bytes b 2) 0xFF) 16)
+                             (bit-shift-left (bit-and (aget ^bytes b 3) 0xFF) 24))]
+               (if (>= u 2147483648) (- u 4294967296) u)))))
+       (-plain-load-u8 [_ off]
+         (let [i (part-at starts off)] (mem/-plain-load-u8 (nth parts i) (- (long off) (long (nth starts i))))))
+       mem/IPlainStore
+       (-plain-store-i32! [this off v]
+         (let [off (long off)
+               i (part-at starts off)
+               local (- off (long (nth starts i)))]
+           (if (<= (+ local 4) (- (if (< (inc i) (count starts)) (long (nth starts (inc i))) size) (long (nth starts i))))
+             (mem/-plain-store-i32! (nth parts i) local v)
+             (let [b (byte-array 4)]
+               (aset b 0 (unchecked-byte (bit-and v 0xFF)))
+               (aset b 1 (unchecked-byte (bit-and (bit-shift-right v 8) 0xFF)))
+               (aset b 2 (unchecked-byte (bit-and (bit-shift-right v 16) 0xFF)))
+               (aset b 3 (unchecked-byte (bit-and (bit-shift-right v 24) 0xFF)))
+               (mem/-write-bytes! this off b)))))
+       (-plain-store-u8! [_ off v]
+         (let [i (part-at starts off)] (mem/-plain-store-u8! (nth parts i) (- (long off) (long (nth starts i))) v))))
+
+     (defn- grow-region
+       "A region of NEW-SIZE bytes whose first (byte-length R) bytes are R's own memory — writes through R and through
+        the answer are one write — and the rest fresh heap memory (zero, as a new heap region is)."
+       [r new-size]
+       (let [old (long (mem/-byte-length r))]
+         (if (<= (long new-size) old)
+           r
+           (let [fresh (region/make-heap-region (- (long new-size) old))]
+             (if (instance? GrownRegion r)
+               (GrownRegion. (conj (field ^GrownRegion r parts) fresh) (conj (field ^GrownRegion r starts) old)
+                             (long new-size))
+               (GrownRegion. [r fresh] [0 old] (long new-size)))))))
+
      (defn- grow-coalesc-once!
        "One growth step of ctx's class-6 (coalescing) region: double its data
         size (coalesc/grow-coalesc-region!), then make the ctx's region
         physically that big — an mmap region re-opened at the new size, a heap
-        region replaced by a larger copy. Under the regions lock; true when
-        the region grew, false when it is at its max or absent."
+        region grown in place (grow-region: its bytes are not copied). Under
+        the regions lock; true when the region grew, false when it is at its
+        max or absent."
        [^JvmSlabCtx ctx]
        (locking (field ctx regions)
          (let [^objects regions (field ctx regions)
@@ -534,13 +648,8 @@
                                                              (assoc :segment-bytes (long (field ctx segment-bytes)))
                                                              region
                                                              (assoc :reuse-from region)))
-                                  ;; Heap-backed: create larger region and copy
-                                  (let [old-r   (aget regions OVERFLOW_CLASS_IDX)
-                                        old-sz  (mem/-byte-length old-r)
-                                        new-sz  (+ data-off result)
-                                        new-rgn (region/make-heap-region new-sz)]
-                                    (mem/copy-region! old-r 0 new-rgn 0 old-sz)
-                                    new-rgn))]
+                                  ;; Heap-backed: grown in place, never copied (grow-region)
+                                  (grow-region (aget regions OVERFLOW_CLASS_IDX) (+ data-off result)))]
                    (aset regions OVERFLOW_CLASS_IDX new-r)
                    (slab/regions-changed! ctx)
                    true)))))))
@@ -639,14 +748,12 @@
          (ctx-alloc-flat-block! ctx size-bytes)))
 
      (defn- grow-heap-class!
-       "Grow heap bitmap class ci of ctx by replacement: a new heap region at
-        double the blocks (max-blocks caps it when positive), header, bitmap,
-        descriptor columns and data copied at the new layout's offsets —
-        block i stays block i, so no live reference moves. The class-6 heap
-        arm's shape (a larger region and a copy), for the bitmap classes.
-        A doubling past d/MAX_HEAP_CLASS_BYTES is refused (false: the caller
-        spills to the next class), never an int overflow in make-heap-region.
-        Under the caller's regions lock; true when grown."
+       "Grow heap bitmap class ci of ctx to double the blocks (max-blocks caps it when positive) in place: its data,
+        bitmap and descriptor-column regions each extended (grow-region) — their bytes are the same memory, not a
+        copy, so a claim, a write, a count or a CAS another thread makes through a region it read before the growth
+        is the class's — then the header's total and free count raised and the new total published after the regions
+        (try-alloc's snapshot order). Block i stays block i. A doubling past d/MAX_HEAP_CLASS_BYTES is refused (false:
+        the caller spills to the next class). Under the caller's regions lock; true when grown."
        [^JvmSlabCtx ctx ci]
        (let [^objects regions (field ctx regions)
              old-r              (aget regions ci)
@@ -654,53 +761,32 @@
              old-total          (long (aget ^ints (field ctx total-blocks) ci))
              max-blks           (long (aget ^ints (field ctx max-blocks) ci))
              new-total          (d/heap-class-growth-total blk-size old-total max-blks)
-             layout             (when new-total
-                                  (d/slab-layout blk-size (* (long new-total) blk-size)))]
+             layout             (when new-total (d/mmap-slab-layout blk-size (* (long new-total) blk-size)))
+             old-layout         (d/mmap-slab-layout blk-size (* old-total blk-size))]
          (when (and old-r new-total
-                    ;; a :mem-budget refuses the growth whose replacement
-                    ;; region would push the domain past it
-                    (budget-allows? ctx (- (long (:total-bytes layout))
-                                           (long (mem/-byte-length old-r)))))
-           (let [new-r      (region/make-heap-region (:total-bytes layout))
-                 old-bm-off (long (aget ^ints (field ctx bitmap-offsets) ci))
-                 old-desc   (long (aget ^ints (field ctx desc-offsets) ci))
-                 old-data   (long (aget ^ints (field ctx data-offsets) ci))
-                 new-bm-off (long (:bitmap-offset layout))
-                 new-desc   (long (:desc-offset layout))
-                 new-data   (long (:data-offset layout))]
-             ;; header: the old header's words, at the new layout's geometry
-             (mem/-store-i32! new-r d/SLAB_HDR_MAGIC
-                              (mem/-load-i32 old-r d/SLAB_HDR_MAGIC))
-             (mem/-store-i32! new-r d/SLAB_HDR_BLOCK_SIZE (int blk-size))
-             (mem/-store-i32! new-r d/SLAB_HDR_TOTAL_BLOCKS (int new-total))
-             (mem/-store-i32! new-r d/SLAB_HDR_FREE_COUNT
-                              (int (+ (mem/-load-i32 old-r d/SLAB_HDR_FREE_COUNT)
-                                      (- new-total old-total))))
-             (mem/-store-i32! new-r d/SLAB_HDR_ALLOC_CURSOR
-                              (mem/-load-i32 old-r d/SLAB_HDR_ALLOC_CURSOR))
-             (mem/-store-i32! new-r d/SLAB_HDR_CLASS_IDX (int ci))
-             (mem/-store-i32! new-r d/SLAB_HDR_BITMAP_OFFSET (int new-bm-off))
-             (mem/-store-i32! new-r d/SLAB_HDR_DATA_OFFSET (int new-data))
-             ;; bitmap: the old bitmap's bytes; past them the new region is
-             ;; zero-filled, and zero is a free bit
-             (mem/copy-region! old-r old-bm-off new-r new-bm-off
-                               (d/bitmap-byte-size old-total))
-             ;; descriptor columns COUNT, FLAGS, POINTER: column c sits at
-             ;; desc + c * 4 * total in each layout
-             (dotimes [c 3]
-               (mem/copy-region! old-r (+ old-desc (* c 4 old-total))
-                                 new-r (+ new-desc (* c 4 new-total))
-                                 (* 4 old-total)))
-             ;; data: block i at data + i * blk-size in each layout
-             (mem/copy-region! old-r old-data new-r new-data (* old-total blk-size))
-             (aset regions ci new-r)
-             (aset ^objects (field ctx bitmap-regions) ci new-r)
-             (aset ^objects (field ctx desc-regions) ci new-r)
-             (aset ^objects (field ctx desc-flags-regions) ci new-r)
-             (aset ^objects (field ctx desc-pointer-regions) ci new-r)
-             (aset ^ints (field ctx data-offsets) ci (int new-data))
-             (aset ^ints (field ctx bitmap-offsets) ci (int new-bm-off))
-             (aset ^ints (field ctx desc-offsets) ci (int new-desc))
+                    ;; a :mem-budget refuses the growth whose regions would push the domain past it
+                    (budget-allows? ctx (+ (- (long (:data-bytes layout)) (long (:data-bytes old-layout)))
+                                           (- (long (:bitmap-bytes layout)) (long (:bitmap-bytes old-layout)))
+                                           (* 3 (- (long (:desc-column-bytes layout))
+                                                   (long (:desc-column-bytes old-layout)))))))
+           (let [^objects bms (field ctx bitmap-regions)
+                 ^objects dcs (field ctx desc-regions)
+                 ^objects dfs (field ctx desc-flags-regions)
+                 ^objects dps (field ctx desc-pointer-regions)
+                 data-r (grow-region old-r (:data-bytes layout))
+                 bm-r   (grow-region (aget bms ci) (:bitmap-bytes layout))
+                 dc-r   (grow-region (aget dcs ci) (:desc-column-bytes layout))
+                 df-r   (grow-region (aget dfs ci) (:desc-column-bytes layout))
+                 dp-r   (grow-region (aget dps ci) (:desc-column-bytes layout))]
+             ;; the regions first, then the total (a reader pairs a total with regions at least that large)
+             (aset regions ci data-r)
+             (aset bms ci bm-r)
+             (aset dcs ci dc-r)
+             (aset dfs ci df-r)
+             (aset dps ci dp-r)
+             ;; the header is the same memory through either region: the new blocks are free
+             (mem/-store-i32! data-r d/SLAB_HDR_TOTAL_BLOCKS (int new-total))
+             (mem/-add-i32! data-r d/SLAB_HDR_FREE_COUNT (int (- (long new-total) old-total)))
              (aset ^ints (field ctx total-blocks) ci (int new-total))
              (slab/regions-changed! ctx)
              true))))
@@ -1477,25 +1563,29 @@
      ;; :capacities {class-idx capacity-bytes} to override.
 
      (defn init-jvm-heap-slab!
-       "Create a single in-memory slab for class-idx using a heap region.
-        Writes the slab header and returns the initialized region."
+       "Create a single in-memory slab for class-idx in heap regions, as a file-backed class lays out its files
+        (data.cljc mmap-slab-layout): the header and the blocks in one region, the bitmap and each descriptor column
+        in its own — so the class grows by extending each region in place (grow-region), never by moving a byte.
+        Writes the slab header; answers {:region :bm-region :desc-regions [count flags pointer]}."
        [class-idx & {:keys [capacity]}]
        (let [capacity   (long (or capacity (* 1 1024 1024)))   ; default 1 MB
              block-size (d/slab-size class-idx)
-             layout     (d/slab-layout block-size capacity)
-             {:keys [total-bytes bitmap-offset bitmap-size data-offset total-blocks]} layout
-             region     (region/make-heap-region total-bytes)]
+             {:keys [data-bytes bitmap-bytes desc-column-bytes total-blocks]} (d/mmap-slab-layout block-size capacity)
+             region     (region/make-heap-region data-bytes)]
          (mem/-store-i32! region d/SLAB_HDR_MAGIC d/SLAB_MAGIC)
          (mem/-store-i32! region d/SLAB_HDR_BLOCK_SIZE block-size)
          (mem/-store-i32! region d/SLAB_HDR_TOTAL_BLOCKS total-blocks)
          (mem/-store-i32! region d/SLAB_HDR_FREE_COUNT total-blocks)
          (mem/-store-i32! region d/SLAB_HDR_ALLOC_CURSOR 0)
          (mem/-store-i32! region d/SLAB_HDR_CLASS_IDX class-idx)
-         (mem/-store-i32! region d/SLAB_HDR_BITMAP_OFFSET bitmap-offset)
-         (mem/-store-i32! region d/SLAB_HDR_DATA_OFFSET data-offset)
-         ;; byte-array is zero-initialized by the JVM, so the bitmap (0 = free)
-         ;; is already correct — no explicit zeroing needed.
-         region))
+         (mem/-store-i32! region d/SLAB_HDR_BITMAP_OFFSET 0)
+         (mem/-store-i32! region d/SLAB_HDR_DATA_OFFSET d/SLAB_HEADER_SIZE)
+         ;; a new heap region reads zero, so the bitmap (0 = free) and the columns are already correct
+         {:region region
+          :bm-region (region/make-heap-region bitmap-bytes)
+          :desc-regions [(region/make-heap-region desc-column-bytes)
+                         (region/make-heap-region desc-column-bytes)
+                         (region/make-heap-region desc-column-bytes)]}))
 
      (defn make-jvm-heap-slab-ctx
        "Create a JvmSlabCtx from fresh in-memory heap slabs (no mmap files).
@@ -1506,10 +1596,11 @@
        ([] (make-jvm-heap-slab-ctx {}))
        ([{:keys [capacities coalesc-descriptors mem-budget]
           :or {capacities {} coalesc-descriptors coalesc/MAX_DESCRIPTORS}}]
-        (let [regions (mapv (fn [i]
-                              (let [cap (get capacities i (* 1 1024 1024))]
-                                (init-jvm-heap-slab! i :capacity cap)))
-                            (range d/NUM_SLAB_CLASSES))
+        (let [slabs (mapv (fn [i]
+                            (let [cap (get capacities i (* 1 1024 1024))]
+                              (init-jvm-heap-slab! i :capacity cap)))
+                          (range d/NUM_SLAB_CLASSES))
+              regions (mapv :region slabs)
               ;; class 6: the coalescing allocator for blocks over 1024 bytes;
               ;; its descriptor table is sized by the domain's
               ;; :coalesc-descriptors creation parameter
@@ -1517,10 +1608,10 @@
               layout       (coalesc/coalesc-layout coalesc-init coalesc-descriptors)
               coalesc-r    (region/make-heap-region (:total-bytes layout))]
           (coalesc/init-coalesc-region! coalesc-r coalesc-init coalesc-descriptors)
-          ;; Heap slabs: bitmap is embedded in same region (no separate file);
+          ;; Heap slabs: the bitmap and the descriptor columns each their own region (as an mmap class's files);
           ;; class 6 has none
-          (make-jvm-slab-ctx (conj regions coalesc-r) (conj regions nil)
-                             nil nil nil nil (long (or mem-budget 0))))))
+          (make-jvm-slab-ctx (conj regions coalesc-r) (conj (mapv :bm-region slabs) nil)
+                             nil nil nil (mapv :desc-regions slabs) (long (or mem-budget 0))))))
 
      (defn jvm-read-header-type-byte
        "Read the type-id byte at offset 0 of the slab block at slab-qualified offset.
