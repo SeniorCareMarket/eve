@@ -12,6 +12,9 @@
             [eve.flat.sister :as sister]
             [eve.flat.source :as src]
             [eve.host :refer [swap! reset!]]
+            ;; clojerl: its core has no volatile! (eve.host's is a process value), and a fn's return hint resolves in
+            ;; its caller's namespace (chunk/chunk-bytes's ^bytes)
+            #?(:clje [eve.host :refer [volatile! long double bytes shorts ints longs floats doubles objects booleans]])
             [eve.deftype-proto.data :as d]
             [eve.atom :as ea]
             [eve.tally :as tally]

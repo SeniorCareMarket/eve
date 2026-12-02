@@ -9,6 +9,8 @@
   (:require [clojure.test :as t :refer [deftest is testing use-fixtures]]
             [eve.alpha :as e]
             [eve.host :refer [swap! reset!]]
+            ;; clojerl resolves a fn's return hint in its caller's namespace (alloc/decode-class-idx's ^long)
+            #?(:clje [eve.host :refer [long double bytes shorts ints longs floats doubles objects booleans]])
             [eve.atom :as ea]
             [eve.tally :as tally]
             [eve.gc :as egc]

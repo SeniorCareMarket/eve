@@ -17,6 +17,9 @@
   (:refer-clojure :exclude [swap! reset!])
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [eve.host :refer [swap! reset!]]
+            ;; clojerl: its core has no volatile! (eve.host's is a process value), and a fn's return hint resolves in
+            ;; its caller's namespace (alloc/decode-class-idx's ^long)
+            #?(:clje [eve.host :refer [volatile! long double bytes shorts ints longs floats doubles objects booleans]])
             [eve.atom :as a]
             [eve.tally :as tally]
             [eve.deftype :as edt]
@@ -543,7 +546,8 @@
             _ (reset! x {:old 1})
             placed-box (clojure.core/atom nil)
             before (tally/placed-write-count)]
-        (is (thrown? #?(:cljs ExceptionInfo :lpy basilisp.lang.exception/ExceptionInfo :jank nil :default clojure.lang.ExceptionInfo)
+        (is (thrown? #?(:cljs ExceptionInfo :lpy basilisp.lang.exception/ExceptionInfo :jank nil :clje clojerl.ExceptionInfo
+                         :default clojure.lang.ExceptionInfo)
                      (binding [tally/*count-at-place* true]
                        (swap! x (fn [_]
                                   (let [sio d/*domain-sio*
