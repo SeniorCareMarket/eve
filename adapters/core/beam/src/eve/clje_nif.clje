@@ -88,6 +88,7 @@
 (defn bits-double [b] (erlang/nif_error :nif-not-loaded))
 (defn read-bytes [r off n] (erlang/nif_error :nif-not-loaded))
 (defn write-bytes! [r off bin] (erlang/nif_error :nif-not-loaded))
+(defn sync! [r off len] (erlang/nif_error :nif-not-loaded))
 (defn lock! [r off len] (erlang/nif_error :nif-not-loaded))
 (defn unlock! [r off len] (erlang/nif_error :nif-not-loaded))
 (defn wait-i32! [r off expected timeout-ms] (erlang/nif_error :nif-not-loaded))

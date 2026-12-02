@@ -6,8 +6,9 @@
  *   - a region: a MAP_SHARED file mapping (open/2) or zeroed memory from the
  *     BEAM's allocator (heap/1), with seq-cst i32/i64 loads, stores, CAS,
  *     fetch-add and exchange (__atomic), byte loads and stores, bulk copies
- *     to and from binaries and between regions, fcntl byte-range locks, and
- *     futex wait/wake (shared, so they work across processes on a file).
+ *     to and from binaries and between regions, fcntl byte-range locks,
+ *     futex wait/wake (shared, so they work across processes on a file), and
+ *     msync of a file mapping's range (durability: eve.jlog's commit force).
  *     eve's heap regions, and the host's byte, int and long arrays, are heap
  *     regions;
  *   - a term array (tarray/1): n slots each holding a copy of an Erlang term —
@@ -405,6 +406,25 @@ static ERL_NIF_TERM do_lock(ErlNifEnv *env, const ERL_NIF_TERM argv[], short typ
   if (errno == EACCES || errno == EAGAIN) return A_BUSY;
   return err(env, "fcntl");
 }
+
+/* ---- durability: (sync! r off len) -> ok | {error, msync, errno} ----
+ * msync(MS_SYNC) of the file mapping's pages that [off, off+len) touches,
+ * clamped to the region (eve.mem's ISyncableRegion: eve.jlog's commit force
+ * refuses a region without it). Heap memory has nothing to force: ok. Runs on
+ * a dirty I/O scheduler: the force waits for the device. */
+static ERL_NIF_TERM nif_sync(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
+  region_t *r; ErlNifUInt64 off, len; (void)argc;
+  if (!enif_get_resource(env, argv[0], REGION, (void **)&r) ||
+      !enif_get_uint64(env, argv[1], &off) || !enif_get_uint64(env, argv[2], &len))
+    return enif_make_badarg(env);
+  if (!r->mapped || len == 0 || off >= r->len) return A_OK;
+  if (len > r->len - off) len = r->len - off;
+  long page = sysconf(_SC_PAGESIZE);
+  size_t start = (size_t)off - ((size_t)off % (size_t)(page > 0 ? page : 4096));
+  if (msync(r->base + start, (size_t)(off + len) - start, MS_SYNC) != 0) return err(env, "msync");
+  return A_OK;
+}
+
 static ERL_NIF_TERM nif_lock(ErlNifEnv *env, int argc, const ERL_NIF_TERM argv[]) {
   (void)argc; return do_lock(env, argv, F_WRLCK);
 }
@@ -536,6 +556,7 @@ static ErlNifFunc funcs[] = {
   {"bits-double", 1, nif_bits_double, 0},
   {"read-bytes", 3, nif_read_bytes, 0},
   {"write-bytes!", 3, nif_write_bytes, 0},
+  {"sync!", 3, nif_sync, ERL_NIF_DIRTY_JOB_IO_BOUND},
   {"lock!", 3, nif_lock, 0},
   {"unlock!", 3, nif_unlock, 0},
   {"wait-i32!", 4, nif_wait_i32, ERL_NIF_DIRTY_JOB_IO_BOUND},
