@@ -33,16 +33,24 @@
       (let [^clojure.lang.MultiFn multifn @v]
         (.addMethod multifn t (get methods method))
         (when-not (:eve/logical-dispatch (meta v))
+          ;; never the protocol's :default: SCI's default re-dispatches a SciMap
+          ;; by its class, which is this method — a value with no implementation
+          ;; went round the two until the stack overflowed (MEASURED 2026-12-02
+          ;; ET, bb 1.13.229: eve.bb-logical-protocol-test's unstamped
+          ;; MapLikeOne, StackOverflowError through (apply f args) below), where
+          ;; it answers "No implementation of protocol method"
           (let [scimap (Class/forName "babashka.impl.SciMap")
-                previous (.getMethod multifn scimap)]
+                default (.getMethod multifn :default)
+                applicable (fn [m] (when-not (identical? m default) m))
+                previous (applicable (.getMethod multifn scimap))]
             (.addMethod multifn scimap
               (fn [& args]
                 (let [value (first args)
                       logical-type (type value)
                       own (when (not= logical-type scimap)
-                            (.getMethod multifn logical-type))
+                            (applicable (.getMethod multifn logical-type)))
                       f (or (extension value method) own previous
-                            (.getMethod multifn Object))]
+                            (applicable (.getMethod multifn Object)))]
                   (if f (apply f args)
                     (throw (ex-info "No implementation of protocol method"
                                     {:method method :type logical-type}))))))
