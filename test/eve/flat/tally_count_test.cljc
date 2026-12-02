@@ -29,8 +29,7 @@
             [eve.core :as e]
             [eve.slab-io :as slab]
             [eve.retire :as retire]
-            [eve.view :as view])
-  #?(:clj (:import [java.util Random])))
+            [eve.view :as view]))
 
 ;; These tests flush with no reader pinned and then ask what is freed, as eve.tally-test does. A swap!/reset! (and a
 ;; deref) answers a view that, in read-end :gc (B), holds its pin until the host GC collects it, so the tests' own
@@ -352,18 +351,41 @@
   (the-note [_] note))
 
 #?(:clj
-   (defn- gen-value [^Random r ^long depth]
-     (let [c (if (zero? depth) (mod (.nextInt r) 3) (mod (.nextInt r) 7))]
-       (case (int c)
-         0 (mod (.nextInt r) 1000)
-         1 (str "s-" (mod (.nextInt r) 50))
-         2 (keyword (str "k" (mod (.nextInt r) 20)))
-         3 (vec (repeatedly (mod (.nextInt r) 12) #(gen-value r (dec depth))))
-         4 (into {} (repeatedly (mod (.nextInt r) 8)
-                                (fn [] [(keyword (str "k" (mod (.nextInt r) 20)))
-                                        (gen-value r (dec depth))])))
-         5 (into #{} (repeatedly (mod (.nextInt r) 8) #(gen-value r (dec depth))))
-         6 (apply list (repeatedly (mod (.nextInt r) 8) #(gen-value r (dec depth))))))))
+   (do
+     ;; java.util.Random's generator in portable arithmetic: its documented 48-bit LCG (seed' = seed * 0x5DEECE66D +
+     ;; 0xB mod 2^48; nextInt answers the top 32 bits, signed), the seed kept in two 24-bit halves so every product
+     ;; stays below 2^53. The draws are java.util.Random's own (checked against it for 5,000 draws of seeds 7 and 99),
+     ;; so the generated cases are the values they always were -- on every host that reads this :clj branch: jank and
+     ;; Glojure have no java.util.Random (jank refused (.nextInt r) at analysis, so the namespace did not compile;
+     ;; Glojure's shim answered "no such field or method on *math.JavaRandom: nextInt").
+     (defn- java-random
+       "A generator seeded as (java.util.Random. seed), for a seed below 2^24: [hi lo] of (seed ^ 0x5DEECE66D)."
+       [seed]
+       (volatile! [0x5DE (bit-xor 0xECE66D seed)]))
+
+     (defn- next-int!
+       "(.nextInt r) of java.util.Random, from generator r."
+       [r]
+       (let [[hi lo] @r
+             p (+ (* lo 0xECE66D) 0xB)
+             lo2 (mod p 0x1000000)
+             hi2 (mod (+ (* hi 0xECE66D) (* lo 0x5DE) (quot p 0x1000000)) 0x1000000)
+             u (+ (* hi2 0x100) (quot lo2 0x10000))]
+         (vreset! r [hi2 lo2])
+         (if (>= u 0x80000000) (- u 0x100000000) u)))
+
+     (defn- gen-value [r depth]
+       (let [c (if (zero? depth) (mod (next-int! r) 3) (mod (next-int! r) 7))]
+         (case (int c)
+           0 (mod (next-int! r) 1000)
+           1 (str "s-" (mod (next-int! r) 50))
+           2 (keyword (str "k" (mod (next-int! r) 20)))
+           3 (vec (repeatedly (mod (next-int! r) 12) #(gen-value r (dec depth))))
+           4 (into {} (repeatedly (mod (next-int! r) 8)
+                                  (fn [] [(keyword (str "k" (mod (next-int! r) 20)))
+                                          (gen-value r (dec depth))])))
+           5 (into #{} (repeatedly (mod (next-int! r) 8) #(gen-value r (dec depth))))
+           6 (apply list (repeatedly (mod (next-int! r) 8) #(gen-value r (dec depth)))))))))
 
 (defn- install-nested! [x]
   (reset! x {:a [1 2 {:b #{"x" "y"}} (list 3 4)]
@@ -386,8 +408,8 @@
 
 #?(:clj
    (do
-     (defn- install-gen-7! [x] (reset! x (gen-value (Random. 7) 3)))
-     (defn- install-gen-99! [x] (reset! x (gen-value (Random. 99) 3)))))
+     (defn- install-gen-7! [x] (reset! x (gen-value (java-random 7) 3)))
+     (defn- install-gen-99! [x] (reset! x (gen-value (java-random 99) 3)))))
 
 (def ^:private cases
   "Z4.1's values: [label install!] -- each installs its value in the source
