@@ -1995,6 +1995,17 @@
     (scitype? a) (boolean (eve-equiv a b))
     (scitype? b) (boolean (eve-equiv b a))
     (sci-= a b) true
+    ;; one of eve's own maps (an unstamped SciMap: a read's ViewMap, an
+    ;; EveHashMap, a flat map) on the right of a host map: its own equiv,
+    ;; the one that answers when it is on the left. The host map's equiv
+    ;; walks its entries with clojure.lang.Util/equiv, which never reaches
+    ;; this presenter, and refused the map's nested vector, set and list
+    ;; views (SciTypes): (= {:v [1 2]} @a) was false where (= @a {:v [1 2]})
+    ;; was true (MEASURED 2026-12-02 ET, bb 1.13.229: eve.tally-test's
+    ;; (= v @y), eve.flat.tally-count-test's (= z42-value @x), equal
+    ;; printouts). A stamped map-mode type (a record) keeps the answers below.
+    (and (scimap? b) (nil? (map-mode-type b)) (not (eve-typed? a)) (map? a)
+         (sci-= b a)) true
     ;; a host collection holding Eve values: the host equiv refused the
     ;; SciType inside; compare host forms (same kind, same count only)
     :else (let [ka (host-coll-kind a)]
