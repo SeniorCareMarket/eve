@@ -589,6 +589,21 @@
       ([to xform from] (if (sorted? to) (transduce xform conj to from)
                            (core to xform (if (deftype-instance? from) (seq from) from)))))))
 
+;; glojure's coll-reduce (a multimethod by type) has methods for nil, IReduceInit, LazySeq, Vector and string — none
+;; for a seq in general: (reduce f init (seq m)) of a hash map past 8 entries (its *lang.ArrayNodeSeq) threw "No method
+;; in multimethod 'coll-reduce' for dispatch value: *lang.ArrayNodeSeq", and so did (into {} (seq m)) (MEASURED
+;; 2026-12-02 on glj-eve with no eve namespace loaded; a 5-entry map's seq reduced). A seq reduces by first / next,
+;; `reduced` stopping it, as Clojure's seq-reduce; a type with a method of its own (LazySeq) keeps it.
+(defmethod clojure.core.protocols/coll-reduce github.com:glojurelang:glojure:pkg:lang.ISeq
+  ([s f] (if-let [s (seq s)]
+           (clojure.core.protocols/coll-reduce (next s) f (first s))
+           (f)))
+  ([s f init] (loop [s (seq s) acc init]
+                (if s
+                  (let [acc (f acc (first s))]
+                    (if (reduced? acc) (deref acc) (recur (next s) acc)))
+                  acc))))
+
 (defn- cmp-of [sc]
   (let [f (.comparator sc)]
     (if (nil? f)
