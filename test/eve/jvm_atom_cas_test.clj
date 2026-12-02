@@ -19,7 +19,9 @@
        #'eve.atom/try-flush-retires! (fn [_ds] nil)
        #'eve.atom/cas-backoff! (fn [_attempt] nil)
        #'eve.atom/swap-attempt!
-       (fn [_ds _ptr-off _slot f _args _exclusive?]
+       ;; swap-attempt!'s contract since FORMAT-DECISIONS §13: [ds loc f args exclusive?] (the root word is found per
+       ;; access, a slot's or a block's, so no offset is passed)
+       (fn [_ds _loc f _args _exclusive?]
          (let [n (swap! seen inc)
                v (f (nth currents (dec n)))]
            ;; the delivery sentinel is eve.atom's own ::none
