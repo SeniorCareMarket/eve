@@ -5193,7 +5193,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatVec ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatColVec [ctx off mm _h _d]
   IFlatHandle
@@ -5250,7 +5250,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatColVec ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatList [ctx off mm _h _d]
   IFlatHandle
@@ -5296,7 +5296,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatList ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatBatch [ctx off mm _h _d]
   IFlatHandle
@@ -5353,7 +5353,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatBatch ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype ^:eve/map FlatMap [ctx off mm _h _d]
   IFlatHandle
@@ -5405,7 +5405,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatMap ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype ^:eve/map FlatRecord [ctx off mm _h _d tkey fp]
   IFlatHandle
@@ -5465,7 +5465,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatRecord ctx off m _h _d tkey fp))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype ^:eve/map FlatTagged [ctx off mm _h _d tkey fp]
   IFlatHandle
@@ -5521,7 +5521,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatTagged ctx off m _h _d tkey fp))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype ^:eve/map FlatRow [ctx off row mm _h _d]
   IFlatHandle
@@ -5575,7 +5575,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatRow ctx off row m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatSet [ctx off mm _h _d]
   IFlatHandle
@@ -5619,7 +5619,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatSet ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (defmethod print-method FlatVec [x w] (ecore/-pr-writer x w nil))
 (defmethod print-method FlatColVec [x w] (ecore/-pr-writer x w nil))
@@ -5698,7 +5698,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatVec ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatColVec [ctx off mm _h _d]
   IFlatHandle
@@ -5755,7 +5755,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatColVec ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatList [ctx off mm _h _d]
   IFlatHandle
@@ -5801,7 +5801,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatList ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatBatch [ctx off mm _h _d]
   IFlatHandle
@@ -5858,7 +5858,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatBatch ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatMap [ctx off mm _h _d]
   IFlatHandle
@@ -5910,7 +5910,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatMap ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatRecord [ctx off mm _h _d tkey fp]
   IFlatHandle
@@ -5970,7 +5970,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatRecord ctx off m _h _d tkey fp))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatTagged [ctx off mm _h _d tkey fp]
   IFlatHandle
@@ -6026,7 +6026,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatTagged ctx off m _h _d tkey fp))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatRow [ctx off row mm _h _d]
   IFlatHandle
@@ -6080,7 +6080,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatRow ctx off row m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatSet [ctx off mm _h _d]
   IFlatHandle
@@ -6124,7 +6124,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatSet ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (defmethod print-method FlatVec [x w] (ecore/-pr-writer x w nil))
 (defmethod print-method FlatColVec [x w] (ecore/-pr-writer x w nil))
@@ -6195,7 +6195,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatVec ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatColVec [ctx off mm _h _d]
   IFlatHandle
@@ -6252,7 +6252,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatColVec ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatList [ctx off mm _h _d]
   IFlatHandle
@@ -6298,7 +6298,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatList ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatBatch [ctx off mm _h _d]
   IFlatHandle
@@ -6355,7 +6355,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatBatch ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatMap [ctx off mm _h _d]
   IFlatHandle
@@ -6407,7 +6407,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatMap ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatRecord [ctx off mm _h _d tkey fp]
   IFlatHandle
@@ -6467,7 +6467,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatRecord ctx off m _h _d tkey fp))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatTagged [ctx off mm _h _d tkey fp]
   IFlatHandle
@@ -6523,7 +6523,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatTagged ctx off m _h _d tkey fp))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatRow [ctx off row mm _h _d]
   IFlatHandle
@@ -6577,7 +6577,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatRow ctx off row m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (deftype FlatSet [ctx off mm _h _d]
   IFlatHandle
@@ -6621,7 +6621,7 @@
   ecore/IWithMeta
   (-with-meta [_ m] (->FlatSet ctx off m _h _d))
   ecore/IPrintWithWriter
-  (-pr-writer [_ w _] (ecore/-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (ecore/-write w (pr-str (-rep this)))))
 
 (defmethod print-method FlatVec [x w] (ecore/-pr-writer x w nil))
 (defmethod print-method FlatColVec [x w] (ecore/-pr-writer x w nil))
@@ -6692,7 +6692,7 @@
   IWithMeta
   (-with-meta [_ m] (->FlatVec ctx off m _h _d))
   IPrintWithWriter
-  (-pr-writer [_ w _] (-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (-write w (pr-str (-rep this)))))
 )
 #?(:cljs (deftype FlatColVec [ctx off mm ^:mutable _h ^:mutable _d]
   IFlatHandle
@@ -6732,7 +6732,7 @@
   IWithMeta
   (-with-meta [_ m] (->FlatColVec ctx off m _h _d))
   IPrintWithWriter
-  (-pr-writer [_ w _] (-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (-write w (pr-str (-rep this)))))
 )
 #?(:cljs (deftype FlatList [ctx off mm ^:mutable _h ^:mutable _d]
   IFlatHandle
@@ -6766,7 +6766,7 @@
   IWithMeta
   (-with-meta [_ m] (->FlatList ctx off m _h _d))
   IPrintWithWriter
-  (-pr-writer [_ w _] (-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (-write w (pr-str (-rep this)))))
 )
 #?(:cljs (deftype FlatMap [ctx off mm ^:mutable _h ^:mutable _d]
   IFlatHandle
@@ -6806,7 +6806,7 @@
   (-invoke [this k] (-lookup this k))
   (-invoke [this k nf] (-lookup this k nf))
   IPrintWithWriter
-  (-pr-writer [_ w _] (-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (-write w (pr-str (-rep this)))))
 )
 #?(:cljs (deftype FlatSet [ctx off mm ^:mutable _h ^:mutable _d]
   IFlatHandle
@@ -6845,7 +6845,7 @@
   IWithMeta
   (-with-meta [_ m] (->FlatSet ctx off m _h _d))
   IPrintWithWriter
-  (-pr-writer [_ w _] (-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (-write w (pr-str (-rep this)))))
 )
 #?(:cljs (deftype FlatBatch [ctx off mm ^:mutable _h ^:mutable _d]
   IFlatHandle
@@ -6885,7 +6885,7 @@
   IWithMeta
   (-with-meta [_ m] (->FlatBatch ctx off m _h _d))
   IPrintWithWriter
-  (-pr-writer [_ w _] (-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (-write w (pr-str (-rep this)))))
 )
 #?(:cljs (deftype FlatRow [ctx off row mm ^:mutable _h ^:mutable _d]
   IFlatHandle
@@ -6927,7 +6927,7 @@
   (-invoke [this k] (-lookup this k))
   (-invoke [this k nf] (-lookup this k nf))
   IPrintWithWriter
-  (-pr-writer [_ w _] (-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (-write w (pr-str (-rep this)))))
 )
 #?(:cljs (deftype FlatTagged [ctx off mm ^:mutable _h ^:mutable _d tkey fp]
   ;; the generic record's marker, as the JVM's and bb's FlatTagged carry
@@ -6974,7 +6974,7 @@
   (-invoke [this k] (-lookup this k))
   (-invoke [this k nf] (-lookup this k nf))
   IPrintWithWriter
-  (-pr-writer [_ w _] (-write w (pr-str (-rep _)))))
+  (-pr-writer [this w _] (-write w (pr-str (-rep this)))))
 )
 #?(:cljs (deftype FlatRecord [ctx off mm ^:mutable _h ^:mutable _d tkey fp]
   IRecordInfo
@@ -7022,7 +7022,7 @@
   (-invoke [this k] (-lookup this k))
   (-invoke [this k nf] (-lookup this k nf))
   IPrintWithWriter
-  (-pr-writer [_ w _] (-write w (pr-str (-rep _))))))
+  (-pr-writer [this w _] (-write w (pr-str (-rep this))))))
 
 ;; --- collection-op completions (flat-all-hosts lane, Nov 16 2026):
 ;; cljs.core's conj / pop / empty / reduce dispatch DIRECTLY to
