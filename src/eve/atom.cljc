@@ -1295,7 +1295,8 @@
                          (if (pos? (i32/i32 (- label e-root))) label e-root))
         (mem/sync-region! root-r)))
     (let [next (if anchor
-                 (i32/i32 (+ (:seq anchor) 1 (count recs)))
+                 ;; the prefix follows the anchor's run of slots (a many-atom anchor is several)
+                 (i32/i32 (+ (:seq anchor) (:cnt anchor) (count recs)))
                  (i32/i32 (inc (or (jlog/max-seq (keep (fn [i] (jlog/read-slot log i)) (range (:n log)))) -1))))]
       ;; records at or past NEXT were never acknowledged: void them before anything new is written at NEXT, or a
       ;; later recovery would read them as the prefix's continuation

@@ -310,14 +310,17 @@
     ;; the prefix after the anchor names y only
     (swap! y inc)
     (plant-unwritten-root! ds x)
-    (halt! dom base)
-    (let [dom2 (reopen base)
-          x2 (a/lookup-or-create-mmap-atom! dom2 "t/x" 0)
-          y2 (a/lookup-or-create-mmap-atom! dom2 "t/y" 0)]
-      (is (= {:v [1 2 3] :s "acknowledged"} @x2) "x's word is the anchor's, not the one the slab kept")
-      (is (= 1 @y2) "y's delta in the prefix replays over the anchor")
-      (swap! x2 assoc :after true)
-      (a/close-atom-domain! dom2))
+    (let [y-seq (last-seq dom)]
+      (halt! dom base)
+      (let [dom2 (reopen base)
+            x2 (a/lookup-or-create-mmap-atom! dom2 "t/x" 0)
+            y2 (a/lookup-or-create-mmap-atom! dom2 "t/y" 0)]
+        (is (= {:v [1 2 3] :s "acknowledged"} @x2) "x's word is the anchor's, not the one the slab kept")
+        (is (= 1 @y2) "y's delta in the prefix replays over the anchor")
+        (is (pos? (#'jlog/serial- (jlog/anchor-seq (log-of dom2)) y-seq))
+            "recovery's fresh anchor follows every record it replayed (the prefix starts after the anchor's run)")
+        (swap! x2 assoc :after true)
+        (a/close-atom-domain! dom2)))
     (let [dom3 (reopen base)
           x3 (a/lookup-or-create-mmap-atom! dom3 "t/x" 0)]
       (is (= {:v [1 2 3] :s "acknowledged" :after true} @x3) "a commit after the recovery lands on the restored root")
