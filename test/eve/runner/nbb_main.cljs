@@ -83,7 +83,14 @@
   (-> (reduce (fn [p n]
                 (.then p (fn [_]
                            (t/do-report {:type :begin-test-ns :ns n})
-                           (reduce (fn [p v] (.then p (fn [_] (t/test-vars [v]) (next-macrotask))))
+                           ;; each var as cljs.test's block, awaited: an async test (cljs.test/async) ends — its
+                           ;; assertions and the :once fixtures' :after — before the next var or namespace starts
+                           (reduce (fn [p v] (.then p (fn [_]
+                                                        (-> (js/Promise.
+                                                             (fn [resolve _]
+                                                               (t/run-block (concat (t/test-vars-block [v])
+                                                                                    [(fn [] (resolve nil))]))))
+                                                            (.then (fn [_] (next-macrotask)))))))
                                    (js/Promise.resolve nil) (test-vars-of n)))))
               (js/Promise.resolve nil) nses)
       (.then (fn [_] (t/report (assoc (:report-counters (t/get-current-env)) :type :end-run-tests))))))

@@ -45,7 +45,7 @@
 
 ;; gc: the GC hook's token (eve.gc/token), held by the cell alone, so the read
 ;; ends when the cell is collected
-(deftype Cell [release open? acc gc])
+(deftype Cell [release open? acc gc domain])
 
 ;; The host's GC hook (feature gc: eve.gc, one adapter per host capability,
 ;; adapters/gc): what ends a read whose last view the program dropped (read
@@ -109,11 +109,11 @@
   [ctx]
   (let [open? (volatile! true)]
     (if (and (= :commit @read-end) (not (rr/active?)))
-      [(Cell. (fn []) open? (select-keys ctx [:enter :exit :epoch]) nil) (fn [])]
+      [(Cell. (fn []) open? (select-keys ctx [:enter :exit :epoch]) nil (:domain ctx)) (fn [])]
       (let [once (release-once open? ((:hold ctx)))
             region? (rr/active?)
             ;; the GC hook's token, held by the cell alone: collected with it
-            c (Cell. once open? nil (when-not region? (gc/token once)))]
+            c (Cell. once open? nil (when-not region? (gc/token once)) (:domain ctx))]
         (when region? (rr/on-exit! once))
         [c once]))))
 
@@ -131,8 +131,11 @@
 ;; 6f52953 and d9e7d25: "An Eve value allocated in a different slab domain cannot
 ;; be put in this one"). Every other host's reads answer eve's type unbound
 ;; (Glojure's answer its own collections by design and are left so).
-(defn- slab-read [f]
+(defn- slab-read [^Cell cell f]
   #?(:bb (binding [record-context/*slab-values* true] (f))
+     ;; ClojureScript: every in-process domain is the one module slab, so an atom reference a read decodes is told its
+     ;; domain by the read (eve.atom/*reading-domain*, FORMAT-DECISIONS §13); elsewhere a domain's slab names it
+     :cljs (if-let [ds (.-domain cell)] (binding [ea/*reading-domain* ds] (f)) (f))
      :default (f)))
 
 ;; a reducing fn handed elements from inside a read runs with the caller's
@@ -156,10 +159,10 @@
       (try
         (when (or (not @(.-open? cell)) (not= now (:epoch acc)))
           (ended! cell))
-        (slab-read f)
+        (slab-read cell f)
         (finally ((:exit acc)))))
     (do (when-not @(.-open? cell) (ended! cell))
-        (slab-read f))))
+        (slab-read cell f))))
 
 ;; ---------------------------------------------------------------------------
 ;; consuming: the subtree packed once, flat (under the read's pin)
@@ -180,7 +183,7 @@
 ;; The cell of every view over the VALUES GIVEN (a constructor with no domain
 ;; bound; below): open for good, it pins and releases nothing. A view is such
 ;; a view exactly when this is its cell — one identical? test.
-(def ^:private values-cell (Cell. (fn []) (volatile! true) nil nil))
+(def ^:private values-cell (Cell. (fn []) (volatile! true) nil nil nil))
 
 (defn- values? [cell] (identical? cell values-cell))
 

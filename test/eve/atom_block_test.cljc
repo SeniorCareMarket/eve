@@ -19,10 +19,14 @@
 ;; The counts below are read with no view holding a pin of its own: in read-end :gc (B) a swap!'s discarded answer
 ;; holds its pin until the host GC collects it, and a held pin keeps every flush from freeing (eve.tally-test states
 ;; the same premise). Read-end :commit (C) is the premise; the fixture runs the namespace in it.
-(use-fixtures :once
-  (fn [f]
-    #?(:lpy (f)
-       :default (let [mode (view/read-end-mode)]
+#?(:lpy nil
+   ;; ClojureScript: a namespace with an async test (the GC test below) takes its fixtures as a map
+   :cljs (let [mode (volatile! nil)]
+           (use-fixtures :once {:before (fn [] (vreset! mode (view/read-end-mode)) (view/set-read-end! :commit))
+                                :after (fn [] (view/set-read-end! @mode))}))
+   :default (use-fixtures :once
+              (fn [f]
+                (let [mode (view/read-end-mode)]
                   (view/set-read-end! :commit)
                   (try (f) (finally (view/set-read-end! mode)))))))
 
@@ -30,12 +34,15 @@
 (defn- flush! [a] (#'ea/flush-zero-queue! (ds-of a)))
 
 (defn- refusal
-  "The message f's refusal carries, or nil when f returns."
+  "The message f's refusal carries, or nil when f returns. (The try answers a keyword when f returns, never a literal
+   nil: ClojureScript's compiler infers a fn whose try body ends in nil to answer nil, and folds (str x) of its result
+   to \"\".)"
   [f]
-  (try (f) nil
-       (catch #?(:cljs :default :cljr Exception :lpy python/Exception :glj go/any :jank jank.runtime.object_ref
-                 :default Throwable) ex
-         (or (ex-message ex) (str ex)))))
+  (let [r (try (f) ::returned
+               (catch #?(:cljs :default :cljr Exception :lpy python/Exception :glj go/any :jank jank.runtime.object_ref
+                         :default Throwable) ex
+                 (or (ex-message ex) (str ex))))]
+    (when-not (= r ::returned) r)))
 
 ;; ---------------------------------------------------------------------------
 ;; Many atoms: nothing bounds a domain's atoms but its slab
@@ -195,21 +202,21 @@
   (let [other (ea/atom-domain {})
         x (e/atom {:n 1})]
     (testing "a default-domain atom stored into another domain's value"
-      (let [msg (refusal (fn [] (swap! other assoc :x x)))]
-        (is (some? msg))
-        (is (re-find #"different slab domain" (str msg)) msg)))
+      (let [refused (refusal (fn [] (swap! other assoc :x x)))]
+        (is (some? refused))
+        (is (re-find #"different slab domain" (str refused)) (str "refused with: " refused))))
     (testing "an atom made in another domain stored into a default-domain atom"
       (swap! other (fn [m] (assoc m :inner (e/atom 7))))
       (let [inner (e/get @other :inner)
             holder (e/atom {})]
         (is (= 7 @inner))
         (is (not (identical? (ds-of inner) (ds-of holder))))
-        (let [msg (refusal (fn [] (swap! holder assoc :y inner)))]
-          (is (some? msg))
-          (is (re-find #"different slab domain" (str msg)) msg))))))
+        (let [refused (refusal (fn [] (swap! holder assoc :y inner)))]
+          (is (some? refused))
+          (is (re-find #"different slab domain" (str refused)) (str "refused with: " refused)))))))
 
 (deftest an-atom-does-not-cross-an-io-edge
   (let [x (e/atom 1)
-        msg (refusal (fn [] (eve.flat.chunk/pack {:a x})))]
-    (is (some? msg))
-    (is (re-find #"atom" (str msg)) msg)))
+        refused (refusal (fn [] (eve.flat.chunk/pack {:a x})))]
+    (is (some? refused))
+    (is (re-find #"atom" (str refused)) (str "refused with: " refused))))

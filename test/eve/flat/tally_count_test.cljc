@@ -481,7 +481,9 @@
                            (tally/register-placed! sio (:root placed) (:kinds placed) (:edges placed))
                            (clojure.core/swap! placements conj placed)
                            (when (== n 1)
-                             @(future (reset! x {:other 1})))
+                             ;; another write lands inside this attempt, so its CAS loses (on every host:
+                             ;; no thread needed)
+                             (reset! x {:other 1}))
                            (reopen sio (:root placed))))))
             (is (= 2 @attempts) "the first attempt lost its CAS and the swap retried")
             (is (= (+ before 2) (tally/placed-write-count))
@@ -501,7 +503,7 @@
             _ (reset! x {:old 1})
             placed-box (clojure.core/atom nil)
             before (tally/placed-write-count)]
-        (is (thrown? clojure.lang.ExceptionInfo
+        (is (thrown? #?(:cljs ExceptionInfo :default clojure.lang.ExceptionInfo)
                      (binding [tally/*count-at-place* true]
                        (swap! x (fn [_]
                                   (let [sio d/*domain-sio*

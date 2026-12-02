@@ -1627,6 +1627,8 @@
       ;; answering its release), or per-access pins (:enter / :exit) checked
       ;; against the epoch the read was taken at
         (h raw {:epoch epoch
+                ;; the domain the read is of: an atom reference the view decodes later is this domain's
+                :domain ds
                 :hold (fn [] (view-pin! ds pin-e) (fn [] (view-unpin! ds pin-e)))
                 :enter (fn [] (let [e (mem/-load-i32 root-r d/ROOT_EPOCH_OFFSET)]
                                 (pin-epoch! ds e)
