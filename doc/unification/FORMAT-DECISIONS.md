@@ -383,3 +383,56 @@ under CAS, unbounded); what bounded a domain to 256 atoms was the slot table: 25
 * **Who.** VS's `src/vs/eve_disk.vs` (`claim-atom-slot!`, `grow-slots!`, `ensure-root-capacity!`, `slot-capacity`) and
   `eve/src/eve/atom.cljc` / `deftype_proto/data.cljc` (`claim-atom-slot!`, `init`) — the same words, the same
   formula; `test/coop-atom` is where the participants prove they agree.
+
+## 13. An atom is a block: tag 0x21 (2026-12-02, DRAFT — the change list below is frozen before the build)
+
+The operator (2026-12-01/02 ET), verbatim: "What if we let you — when you create an atom within another atom (unless
+specifying a new atom domain) — we let you store that 8 bytes in the actual atom. And the root pointer and everything
+else would be stored in the blob store with everything else. That we can store infinitely many. And the idea of
+storing atoms in atoms and passing them around between each other becomes more fluid. We need to ensure we don't
+break things though... We don't allow pointers to leak between domains." · "If … a user … does `(e/atom ::blah
+{:stuff :k})` … It's being kept alive by a slot in the default atom domain. So those are kept alive forever." ·
+"'ephemeral atoms' that have no id, we could open the option of gc'ing those … they would die when the host gc lets go
+of them, unless you store them in some atom in some domain somewhere, that keeps them alive." · "Atom value references
+will live in atoms like other references and be allocated and reclaimed the same ways and nothing needs special
+treatment."
+
+Why: §12's table lives in the `.root` header, and eve's participant opens that header at a fixed 8,320 bytes
+(`ROOT_BYTES` = `ATOM_TABLE_START` + 256 × 8): 255 atoms a domain (MEASURED 2026-12-01 on `main`'s code: the 256th
+`(e/atom v)` throws "mmap-atom: no free atom slot"). §12's growth landed in VS's `eve_disk.vs` only.
+
+* **The block.** An atom is a slab block of its domain, allocated where the atom is created (the bound swap's domain,
+  else the default heap domain in process): `+0` u8 `0x21` (the block kind, at byte 0 as every eve block's header
+  tag), `+4` i32 the root pointer — the CAS target a slot's bytes 0–3 are today (NIL −1 an atom holding nil), `+8`
+  u32 the FNV-1a hash of its name (0 anonymous), `+12` reserved. One class-0 (32-B) block.
+* **The reference.** `[0xEE 0xDB 0x21][block:i32LE]`, a slab pointer like a map's or a deftype's: it is one of the
+  domain's pointers, so the store's same-domain check refuses it in another domain's value (no pointer leaks between
+  domains). Read, it answers the atom (a handle over the domain and the block), never its value.
+* **The tally.** A new kind, `:atom`: an atom block references exactly one thing, its root (by the root's own header
+  tag, as an atom slot's root is read today). It is held like any block: by each value that references it, by the
+  registry for a named atom, by the host object for an anonymous one (one count, dropped when the host GC collects the
+  handle — eve.gc, the adapters every host has). At 0 it is parked and flushed as any block; its flush drops its root.
+* **Writes.** `swap!` / `reset!` / `compare-and-set!` on a block atom are the slot protocol on the block's `+4` word:
+  the new root held before the CAS, a won CAS drops the old root, a lost one the new; pins are the domain's.
+* **Names.** A named atom is a block the registry (slot 0's map, already unbounded) holds: name → `0x21` reference.
+  The registry keeps it alive for good. Slots 1–255 of an existing domain stay readable and writable as they are;
+  every atom created after this is a block. Nothing bounds the count but the slab.
+* **The commit log.** A block atom's commit is an in-place CAS into a block its writer did not allocate, so its record
+  names the block offset where a slot commit names the slot (a delta keyed by block); recovery replays it onto the
+  block's `+4` word. The anchor's atom table keeps slots 0–255 only.
+* **ValueScript.** `eve_disk.vs` reads and writes `0x21` and swaps through blocks, the same words; `test/coop-atom`
+  proves the two agree.
+
+**Change list (rule 22: frozen before the build).**
+1. `deftype_proto/serialize.cljc`: `FAST_TAG_ATOM 0x21`; every host's codec (byte-array, js, jank, squint, vs…)
+   encodes an atom handle as the reference and decodes the reference as a handle.
+2. `eve.atom`: an atom block (create, read root, CAS root); `MmapAtom` over a slot or a block; `e/atom` creates a
+   block — named: registered in the default heap domain (in process) or the disk domain; anonymous: held by the host
+   object through eve.gc; created inside a swap: in that swap's domain.
+3. `eve.tally`: the `:atom` kind (`refs` = its root), in `kind-of-tag`, `readable?`, the flush.
+4. `eve.jlog`: the block-keyed delta record; recovery.
+5. Tests, every host this box runs and ClojureCLR via Perf-C: 100,000 named in-process atoms in one domain; the
+   operator's case (`(swap! b conj (first (:maps @a)))` shares, does not throw); an atom stored in an atom, held and
+   freed by counts; an anonymous atom freed after the host GC; an atom refused in another domain's value; a disk
+   domain's block-atom commit recovered after a kill; a domain with slot atoms opened and written by this build.
+6. Docs: atom-domains.md, architecture.md, api-guide.md, data-structures.md, CHANGELOG.
