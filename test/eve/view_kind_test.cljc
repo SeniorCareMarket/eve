@@ -12,7 +12,10 @@
             [eve.flat.sister :as sister]
             [eve.flat.source :as src]
             [eve.host :refer [swap! reset!]]
-            [eve.deftype-proto.data :as d]))
+            [eve.deftype-proto.data :as d]
+            [eve.atom :as ea]
+            [eve.tally :as tally]
+            #?@(:lpy [] :default [[eve.view :as vw]])))
 
 (defprotocol IVK
   (vk-n [this])
@@ -167,12 +170,86 @@
       (let [r (read-of nested)]
         (is (= [1 2] (into [] (map :a) r)))
         (is (= [[1 2] [3 4]] (mapv vec (into [] (map :b) r))))
-        (is (= 10 (reduce (fn [acc x] (+ acc (reduce + 0 (:b x)))) 0 r)))))
+        (is (= 10 (reduce (fn [acc x] (+ acc (reduce + 0 (:b x)))) 0 r)))
+        ;; where the read holds a pin of its own (read-end B) the walk is in place: each nested element is a child view
+        ;; of the read, not a packed flat copy. Under read-end C (no GC hook) the subtree is packed, as before.
+        #?(:lpy nil
+           :default (when (and (vw/view? r) (= :gc (vw/read-end-mode)))
+                      (is (every? vw/view? (into [] r)) "the elements a reduce hands out are views of the read")))))
     (testing "eve-deftype elements"
       (let [gs (mapv (fn [i] (->VKGadget i "g")) (range 10))
             r (read-of gs)]
         (is (= 45 (reduce (fn [acc g] (+ acc (vk-n g))) 0 r)))
         (is (= (repeat 10 "g") (into [] (map vk-label) r)))))))
+
+(defn- pinned?
+  "Reads hold a pin of their own here (read-end B, on a host whose reads are views): a read may be used after a later
+   commit. Under read-end C a read ends at its domain's next commit and a later use throws :eve/read-ended — by design —
+   so no row reuses a read across a commit unless this holds."
+  [x]
+  #?(:lpy false
+     :default (and (or (vw/view? x) (src/view-kind? x)) (= :gc (vw/read-end-mode)))))
+
+(deftest storing-a-read-shares-what-it-reads
+  ;; a view of a pinned version stored into the same domain is held by its pointer (eve.deftype-proto.data/shared-value:
+  ;; one count, nothing built). What the store answers is what was read, and — where the read holds its pin — both stay
+  ;; readable after the versions they came from are superseded and dropped: the count keeps them.
+  (let [a (e/atom ::vk-share nil)
+        w (widget)]
+    (testing "an eve-deftype read, stored as the root"
+      (reset! a {:w w :n 1})
+      (let [r (get @a :w)
+            pin? (pinned? r)]
+        (reset! a r)
+        (let [x @a]
+          (is (= [1 "one" 10 "g1"] [(vk-n x) (vk-label x) (vk-n (vk-part x)) (vk-label (vk-part x))])
+              "a read of what the store held answers the same fields"))
+        (when pin?
+          ;; supersede and drop the version r was read from, and the one that shared it, many times over
+          (dotimes [i 20] (reset! a {:i i :junk (vec (range 50))}))
+          (reset! a r)
+          (dotimes [i 20] (reset! a {:i i}))
+          (is (= [1 "one" 10 "g1"] [(vk-n r) (vk-label r) (vk-n (vk-part r)) (vk-label (vk-part r))])
+              "the read is still what was stored")
+          (reset! a r)
+          (let [x @a]
+            (is (= [1 "one" 10 "g1"] [(vk-n x) (vk-label x) (vk-n (vk-part x)) (vk-label (vk-part x))]))
+            ;; the store held the read's own block: the root a read answers now is that block, not a copy of it
+            #?(:lpy nil
+               :default (when (src/view-kind? r)
+                          (let [block (fn [v] (d/-root-header-off (vw/-shared (src/-view-source v))))]
+                            (is (= (block r) (block x)) "the stored root is the block the read pinned"))))))))
+    (testing "a root read whose block is superseded and parked on the zero queue, then stored back by its pointer"
+      ;; the interleaving the tally must hold: read at epoch E (the read's pin), superseded (the slot drops it to 0:
+      ;; parked, queued, kept from the flush by that pin), then re-stored by pointer (a parked 0 taken back to 1)
+      (reset! a (widget))
+      (let [r @a]
+        (when (pinned? r)
+          (reset! a {:other 1})
+          #?(:lpy nil
+             :default (when (src/view-kind? r)
+                        (let [sio (ea/atom-sio a)
+                              off (d/-root-header-off (vw/-shared (src/-view-source r)))]
+                          (is (= 0 (tally/count-of sio off)) "superseded: parked at 0, kept by the read's pin")
+                          (reset! a r)
+                          (is (= 1 (tally/count-of sio off)) "stored back by its pointer: taken back, the slot holds it"))))
+          (reset! a r)
+          (dotimes [i 20] (reset! a {:i i :junk (vec (range 50))}))
+          (reset! a r)
+          (let [x @a]
+            (is (= [1 "one" 10 "g1"] [(vk-n x) (vk-label x) (vk-n (vk-part x)) (vk-label (vk-part x))])
+                "what the store holds answers the read's fields")))))
+    (testing "a collection read, stored as the root"
+      (reset! a {:m (into {} (map (fn [k] [k (str "v" k)])) (range 40)) :v [1 2 3]})
+      (let [m (get @a :m)
+            pin? (pinned? m)]
+        (reset! a m)
+        (is (= (into {} (map (fn [k] [k (str "v" k)])) (range 40)) (into {} @a)) "the store answers what was read")
+        (when pin?
+          (let [m2 @a]
+            (dotimes [i 20] (reset! a {:i i :junk (vec (range 50))}))
+            (is (= "v7" (get m 7)) "the first read stays readable after both versions are superseded")
+            (is (= 40 (count (into {} m2))) "and so does the read of what the store shared")))))))
 
 ;; babashka: a flat value stored in an atom reads back as eve.flat.freeze's FrozenValue, which answers eve.core's
 ;; protocols but not clojure.core/get or a keyword (sci admits clojure.lang.ILookup on a map-mode type only): (:b x)
