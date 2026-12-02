@@ -1393,8 +1393,12 @@
                   (aset desc-offs i (int (d/slab-desc-offset (aget bm-offs i) (aget tot-blocks i))))))))
           (slab/domain
             (JvmSlabCtx.
-              (into-array regions-vec)
-              (into-array bm-regions-vec)
+              ;; Object arrays, never an array typed by its first region: a class's region can be replaced by a
+              ;; region of another type (grow-region's GrownRegion over a heap one)
+              (let [a (object-array n)] (dotimes [i n] (aset a i (nth regions-vec i))) a)
+              (let [a (object-array (count bm-regions-vec))]
+                (dotimes [i (count bm-regions-vec)] (aset a i (nth bm-regions-vec i)))
+                a)
               data-offs bm-offs tot-blocks blk-sizes fpaths bm-fpaths max-blks
               desc-rgns desc-flags-rgns desc-pointer-rgns desc-offs
               (long mem-budget) (long segment-bytes))))))
