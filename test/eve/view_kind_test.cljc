@@ -297,3 +297,41 @@
       #?(:bb nil :default (is (= [[1 2] [1 2] [3 4]] (mapv (comp vec :b) out))))
       #?(:lpy nil
          :default (is (= [(first stored) (first stored) (second stored)] (vec (d/eve->clj out))))))))
+
+(deftest a-collection-view-seqs-to-what-the-stored-value-seqs-to
+  ;; seq over a read's collection view (first, map, filter, sort-by, for, keys, vals, doseq) walks the pinned version
+  ;; in place where the read holds its pin; what each consumer answers is what it answers over the stored value
+  (let [v (vec (range 100))
+        m (into {} (map (fn [k] [(str "k" k) (* 3 k)])) (range 60))
+        s (set (range 40))
+        nested [{:a 1 :b [1 2]} {:a 2 :b [3 4]} {:a 3 :b []}]
+        a (e/atom ::vk-seq nil)
+        read-of (fn [x] (reset! a x) @a)]
+    (testing "a vector"
+      (let [r (read-of v)]
+        (is (= v (vec (seq r))))
+        (is (= 0 (first r)))
+        (is (= (map inc v) (map inc r)))
+        (is (= (filter odd? v) (filter odd? r)))
+        (is (= (take 5 (drop 10 v)) (take 5 (drop 10 r))))
+        (is (= (for [x v :when (zero? (mod x 25))] x) (for [x r :when (zero? (mod x 25))] x)))
+        (is (nil? (seq (read-of []))) "an empty view seqs to nil")))
+    (testing "a map"
+      (let [r (read-of m)]
+        (is (= (sort-by key m) (sort-by key r)))
+        (is (= (set (keys m)) (set (keys r))))
+        (is (= (reduce + (vals m)) (reduce + (vals r))))
+        (is (= (into {} (seq m)) (into {} (seq r))))))
+    (testing "a set"
+      (let [r (read-of s)]
+        (is (= (sort s) (sort r)))
+        (is (= s (set (seq r))))))
+    (testing "nested collections"
+      (let [r (read-of nested)
+            out (atom [])]
+        (doseq [x r] (swap! out conj [(:a x) (vec (:b x))]))
+        (is (= [[1 [1 2]] [2 [3 4]] [3 []]] @out))
+        (is (= [1 2 3] (map :a r)))
+        #?(:lpy nil
+           :default (when (and (vw/view? r) (= :gc (vw/read-end-mode)))
+                      (is (every? vw/view? (seq r)) "the elements a seq hands out are views of the read")))))))
