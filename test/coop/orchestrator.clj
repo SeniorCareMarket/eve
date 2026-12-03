@@ -81,8 +81,12 @@
 ;; A worker's line is read as eve reads EDN on every host (eve.numeric/read-edn): a runtime with no BigDecimal, BigInt
 ;; or Ratio prints one it read as eve's tagged form (#eve/M, #eve/N, #eve/ratio — eve.numeric/host-pr-number), which
 ;; clojure.edn alone refuses ("No reader function for tag eve/M": round-trip-semantics' node turn, MEASURED 2026-12-03
-;; on eve main 550a469 and on its parent)
-(defn- worker-edn [line] (numeric/read-edn line))
+;; on eve main 550a469 and on its parent). A JS runtime prints a char it read (EVE tag 0x14) as #char "a" (eve.codec's
+;; EveChar: "On the JVM the same literal reads as a java.lang.Character"), which eve gives the JVM no reader for: it is
+;; here (the next refusal of the same line, MEASURED 2026-12-03 once #eve/M read)
+(def ^:private worker-readers {'char (fn [^String s] (.charAt s 0))})
+
+(defn- worker-edn [line] (numeric/read-edn line {:readers worker-readers}))
 
 (defn- first-edn [r] (worker-edn (first (str/split-lines (:out r)))))
 
