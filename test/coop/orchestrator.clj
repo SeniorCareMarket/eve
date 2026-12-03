@@ -14,6 +14,7 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [eve.atom :as atom]
+            [eve.numeric :as numeric]
             [eve.tally]
             [eve.deftype-proto.alloc]
             [coop.scenario :as sc]
@@ -77,7 +78,13 @@
   (is (zero? (:exit r)) (str (str/join " " (:cmd r)) " exited " (:exit r) "\n" (:err r) (:out r)))
   r)
 
-(defn- first-edn [r] (edn/read-string (first (str/split-lines (:out r)))))
+;; A worker's line is read as eve reads EDN on every host (eve.numeric/read-edn): a runtime with no BigDecimal, BigInt
+;; or Ratio prints one it read as eve's tagged form (#eve/M, #eve/N, #eve/ratio — eve.numeric/host-pr-number), which
+;; clojure.edn alone refuses ("No reader function for tag eve/M": round-trip-semantics' node turn, MEASURED 2026-12-03
+;; on eve main 550a469 and on its parent)
+(defn- worker-edn [line] (numeric/read-edn line))
+
+(defn- first-edn [r] (worker-edn (first (str/split-lines (:out r)))))
 
 (defn- plain [x]
   (cond (map? x) (into {} (map (fn [[k v]] [(plain k) (plain v)])) x)
@@ -431,7 +438,7 @@
 (defn- jvm-rt-read [b] (with-jvm-atom b #(sc/rt-view @%)))
 
 (defn- two-edn [r]
-  (let [[l1 l2] (str/split-lines (:out r))] [(edn/read-string l1) (edn/read-string l2)]))
+  (let [[l1 l2] (str/split-lines (:out r))] [(worker-edn l1) (worker-edn l2)]))
 
 (defn- writer-divergences
   "Where writer tag's semantics turn, as the JVM reads it back (r: jvm-sem-read), differs from the JVM's own."
