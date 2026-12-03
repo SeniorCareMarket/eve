@@ -79,10 +79,16 @@ WASM="$WORK/coop_worker.wasm"
 stale=
 [ -s "$WASM" ] || stale=1
 for f in "$HERE/workers/coop_worker.vs" "$VS/src/vs/atom.vs" "$VS/src/vs/base/atom.vs" "$VS/src/vs/region.vs" \
-         "$VS/src/vs/base/region.vs" "$VS/src/vs/kernel/wasm/valuescript.wasm"; do
+         "$VS/src/vs/base/region.vs" "$VS/src/vs/kernel/wasm/valuescript.wasm" "$VS/toolchain/eve-closure.txt"; do
   [ -e "$f" ] || die "no $f: not the ValueScript tree these scenarios are written for"
   [ "$f" -nt "$WASM" ] && stale=1
 done
+# ...and the records it is compiled from: the compile reads eve's namespaces (and the Java class shims they name) from
+# ValueScript's records tree in eve-closure.txt's order, so a re-mint of the eve family is a new worker even when no
+# source above changed (MEASURED 2026-12-03: a worker built before java.util.zip.CRC32 joined the closure kept
+# answering "No matching ctor found for class java.util.zip.CRC32" after the re-mint that added it)
+[ -d "$VS/records" ] || die "no $VS/records: not the ValueScript tree these scenarios are written for"
+[ -z "$stale" ] && [ -n "$(find "$VS/records" -type f -newer "$WASM" -print -quit)" ] && stale=1
 if [ -n "$stale" ]; then
   # compiled from ValueScript's tree: ValueScript takes the working directory's deps.edn :paths as library roots, so
   # from here eve's own src/ would stand in for the eve ValueScript vendors (MEASURED 2026-12-02: "Could not locate
