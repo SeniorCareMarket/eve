@@ -1,16 +1,22 @@
 (ns eve.host-completion
-  "ClojureErlang's completion of its core to Clojure's, loaded first by
-   eve.host (HOST-CONTRACT §10): what clojerl's clojure.core lacks and
-   Eve's shared code calls. ClojureErlang's core is a real mutable
-   core, so the binding is interned into clojure.core at load — the
-   shape jank's and let-go's completions use for the same name.
+  "ClojureErlang's completion of its core to Clojure's (HOST-CONTRACT §10):
+   what clojerl's clojure.core lacks and Eve's shared code calls.
+
+   Nothing is interned into clojure.core here: clojerl's intern is
+   unimplemented (clojure.core/intern throws `unimplemented intern`,
+   core.clje:5043; measured 2026-12-02), so a completion that interned at
+   load stopped every namespace that requires it (eve.overflow-test, and
+   with it `bb test:clje`, red at load). Eve's shared code calls no
+   clojure.core/requiring-resolve on clojerl — eve.flat.sister's chunk-var,
+   eve.flat.transfer and eve.array take static :clje arms — so the
+   completion has nothing to install into clojure.core.
 
    - requiring-resolve: the var a fully-qualified symbol names,
-     requiring its namespace first if it is not yet loaded
-     (Clojure's; clojerl's core has none — eve.flat.sister's
-     chunk-var calls clojure.core/requiring-resolve).")
+     requiring its namespace first if it is not yet loaded (Clojure's;
+     clojerl's core has none), defined in this namespace for a caller
+     that names it here.")
 
-(intern 'clojure.core 'requiring-resolve
-        (fn [sym] (or (resolve sym)
-                      (do (require (symbol (namespace sym)))
-                          (resolve sym)))))
+(defn requiring-resolve [sym]
+  (or (resolve sym)
+      (do (require (symbol (namespace sym)))
+          (resolve sym))))
