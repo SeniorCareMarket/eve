@@ -1924,6 +1924,12 @@
     #?(:clj (instance? ConcatBatch v) :cljs false :lg (instance? ConcatBatch v) :lpy (instance? ConcatBatch v) :cljr (instance? ConcatBatch v)
                                                                                                                :clje (instance? ConcatBatch v)) v
     (chunk/flat-handle? v) v
+    ;; a list or a seq delivers as a flat LIST (FORMAT-V1 0x25): one chunk however long (a wide one past the 64 KiB
+    ;; target), as chunk/pack writes it. The stream arm below roots each chunk at a vector of its values, so a list
+    ;; through it came back a vector (MEASURED 2026-12-03 on the JVM, on this tree and on main's 5fd292e lineage
+    ;; alike: a list read out of an atom was an eve.flat.chunk.FlatVec, vector? true and list? false — test/coop's
+    ;; round-trip-semantics, every writer's () and (1 [2]), which Node and the wasm participant read as lists)
+    (or (list? v) (seq? v)) (chunk/pack v)
     (sequential? v) (open-stream (chunk/pack-all v))
     (coll? v) (chunk/pack v)
     ;; a slab instance of a sister-registered type that is not

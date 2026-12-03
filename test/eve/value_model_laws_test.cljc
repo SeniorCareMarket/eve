@@ -229,6 +229,20 @@
     (swap! a (fn [m] (assoc m :back (:arr r))))
     (is (= [1 2 3] (vec (e/array-seq (:back @a)))) "a view stored back into its own atom")))
 
+(deftest v9-a-list-reads-back-a-list
+  ;; a list read out of an atom is delivered flat (eve.view/wrap → eve.flat.freeze/deliver-flat), and on the JVM it
+  ;; came back a flat VECTOR, vector? true: deliver-flat's stream arm roots its chunks at vectors (MEASURED 2026-12-03,
+  ;; test/coop's round-trip-semantics: every writer's () and (1 [2]), which Node and the wasm participant read as lists)
+  (let [a (e/atom {})]
+    (swap! a (fn [_] {:empty () :l '(1 [2]) :in [{:a '(3)}]}))
+    (let [r @a]
+      (doseq [[k x] [[:empty (:empty r)] [:l (:l r)] [:in (get-in r [:in 0 :a])]]]
+        (is (sequential? x) (str k " reads back sequential"))
+        (is (not (vector? x)) (str k " reads back a list, not a vector")))
+      (is (= '(1 [2]) (:l r)))
+      (is (zero? (count (:empty r))))
+      (is (vector? (second (:l r))) "a vector inside the list stays a vector"))))
+
 (deftest v10-a-view-ends-with-its-region
   (let [a (db-atom)
         leak (volatile! nil)]
