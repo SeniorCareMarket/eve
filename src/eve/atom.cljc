@@ -2749,8 +2749,33 @@
 ;; SharedAtom compat alias (tests reference a/SharedAtom)
 (def SharedAtom MmapAtom)
 
-;; an atom's handle is a reference (FORMAT-DECISIONS §13): eve->clj, a read and the IO edge know it by this
-(d/register-atom-ref-pred! (fn [x] (instance? MmapAtom x)))
+;; an atom's handle is a reference (FORMAT-DECISIONS §13): eve->clj, a read and the IO edge know it by this (a defn:
+;; clojerl runs a fn a top-level form makes in its Core Erlang interpreter at every call, doc/hosts/clojerl.md)
+(defn- mmap-atom? [x] (instance? MmapAtom x))
+(d/register-atom-ref-pred! mmap-atom?)
+
+;; The registry's names this process has read (name -> loc): a host atom over a map, per domain state (:names). Not
+;; kept on clojerl, where a host atom's value is an ETS row that every deref and swap! copies whole: with every named
+;; in-process atom in the one default domain (FORMAT-DECISIONS §13), each name made copied every name before it —
+;; MEASURED 2026-12-02 at 64ba7eb, (e/atom (keyword "ab" (str "a" i)) i) took 1.7 s per thousand at the first
+;; thousand and 17 s at the 22nd (eve.atom-block-test's 100,000 would take about an hour), and with the cache's writes
+;; left out a flat 1.3-1.7 s through 8,000. There a name's loc is read from the registry itself (registry-lookup: one
+;; key, under a pin), so a lookup by name also finds a name another process registered.
+(declare registry-lookup)
+
+(defn- cached-loc
+  "The loc cache (a domain's :names) has for kw-str, or nil (always nil on clojerl)."
+  [cache kw-str]
+  #?(:clje nil :default (get @cache kw-str)))
+
+(defn- cache-loc! [cache kw-str loc]
+  #?(:clje nil :default (swap! cache assoc kw-str loc)))
+
+(defn- known-loc
+  "The loc of the atom named kw-str that this process knows in domain state ds: its cache's, or on clojerl the
+   registry's."
+  [ds cache kw-str]
+  #?(:clje (registry-lookup ds kw-str) :default (cached-loc cache kw-str)))
 
 (eve/host-deftype MmapAtomDomain [domain-state registry-cache]
   clojure.lang.IDeref
@@ -2781,7 +2806,7 @@
   clojure.lang.ILookup
   (valAt [this k] (.valAt this k nil))
   (valAt [_ k not-found]
-    (if-let [slot-idx (get @registry-cache (str (namespace k) "/" (name k)))]
+    (if-let [slot-idx (known-loc domain-state registry-cache (str (namespace k) "/" (name k)))]
       (MmapAtom. domain-state slot-idx nil)
       not-found))
   IEveAtom
@@ -2795,7 +2820,7 @@
   ([domain k] (domain-lookup domain k nil))
   ([domain k not-found]
    (let [registry-cache (-registry-cache domain)]
-     (if-let [slot-idx (get @registry-cache (str (namespace k) "/" (name k)))]
+     (if-let [slot-idx (known-loc (atom-domain-state domain) registry-cache (str (namespace k) "/" (name k)))]
        (MmapAtom. (atom-domain-state domain) slot-idx nil)
        not-found))))
 
@@ -3082,7 +3107,7 @@
         blk (create-block-atom! ds (fnv-1a-hash kw-str) initial-val)
         loc (register-name! ds kw-str (MmapAtom. ds (block-loc blk) nil))]
     (tally/drop! (:sio ds) blk :atom (park-fn ds))
-    (swap! (-registry-cache domain) assoc kw-str loc)
+    (cache-loc! (-registry-cache domain) kw-str loc)
     (MmapAtom. ds loc nil)))
 
 (defn- create-mmap-atom!
@@ -3094,10 +3119,10 @@
   [domain kw-str initial-val]
   (let [cache (-registry-cache domain)
         ds (atom-domain-state domain)]
-    (if-let [cached (get @cache kw-str)]
+    (if-let [cached (cached-loc cache kw-str)]
       (MmapAtom. ds cached nil)
       (if-let [loc (registry-lookup ds kw-str)]
-        (do (swap! cache assoc kw-str loc)
+        (do (cache-loc! cache kw-str loc)
             (MmapAtom. ds loc nil))
         (create-mmap-atom! domain kw-str initial-val)))))
 
