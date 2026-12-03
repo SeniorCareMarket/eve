@@ -305,7 +305,10 @@
   [reduce-fn raw fl cell]
   (cond
     (values? cell) (seq raw)
-    (own-pin? cell) (seq (persistent! (reduce-fn raw fl cell conj! (transient []))))
+    ;; clojerl has no transients: eve.view did not compile there, and eve.alpha, which requires it, did not load
+    ;; (MEASURED 2026-12-03 ET: view.cljc:308 "Unable to resolve symbol: persistent!")
+    (own-pin? cell) #?(:clje (seq (reduce-fn raw fl cell conj []))
+                       :default (seq (persistent! (reduce-fn raw fl cell conj! (transient [])))))
     :else (seq (consume raw fl cell))))
 
 (defn view?
