@@ -2,7 +2,7 @@
   "eve's types on clojerl (the BEAM): its protocols, its mutable fields as
    cells; it prints a type through str.
    The entry points eve's macros call (every eve.types has them):
-     host-type, plain-type, slab-type, eve-type, extend-eve-type,
+     host-type, plain-type, slab-type, eve-type, flat-type, view-type, extend-eve-type,
      existing-def, rename-fields, reader-of, print-form, vector-types."
   (:require [clojure.string :as str]
             [eve.deftype-proto.vocab :as v :refer [impls->forms interface-sym? strip-cljs-core
@@ -249,7 +249,7 @@
 
 (def clje-hash-caches
   "Mutable fields that only cache a hash: clojerl never sets them."
-  '#{__hash hash__ __hasheq hasheq__ _hash_val hash-cache__})
+  '#{__hash hash__ __hasheq hasheq__ _hash_val hash-cache__ sister-hash__})
 
 (defn- clje-mutable? [f]
   (let [m (meta f)] (or (:mutable m) (:unsynchronized-mutable m) (:volatile-mutable m))))
@@ -436,6 +436,21 @@
 
 (defn slab-type "An eve/deftype type (eve.deftype-proto.macros/deftype)." [m] (host-math-calls (sio/slab-type m (hooks))))
 (defn eve-type "An eve-deftype (eve.deftype.macros/eve-deftype*)." [ctx] (host-math-calls (sio/eve-type ctx (hooks))))
+(defn flat-type
+  "An eve-deftype's generated flat sister on clojerl (FORMAT-V1 §6, lane H5):
+   the shared generator (eve.deftype-proto.sio/flat-type) with this host's
+   steps. Without it emission/flat-forms answered nil here: a type registered
+   its layout alone, a packed value read as the generic eve.flat.chunk/FlatTagged
+   and a constructor outside a swap! answered that, which carries none of the
+   type's protocols (eve.view-kind-test: 20 errors, `No implementation of
+   method: 'vk-n' ... found for type: eve.flat.chunk.FlatTagged`, 2026-12-02).
+   Its hash cache, sister-hash__, is one clojerl never sets."
+  [ctx] (host-math-calls (sio/flat-type ctx (hooks))))
+(defn view-type
+  "An eve-deftype's generated VIEW on clojerl (John, 2026-12-01: what a value of
+   the type is outside a swap!): the shared generator
+   (eve.deftype-proto.sio/view-type) with the steps the flat sister takes."
+  [ctx] (host-math-calls (sio/view-type ctx (hooks))))
 (defn extend-eve-type "eve-extend-type." [ctx] (sio/extend-eve-type ctx))
 
 (defn existing-def
