@@ -673,3 +673,29 @@
         (is (= 1499 (e/nth v 1489)))
         (is (= (range 10 1500) (e/seq v)))
         (is (= (reduce + (range 10 1500)) (e/reduce + v)))))))
+
+;; A value's seq packs it flat: each vector in it is then read through its
+;; flat sister, whose tail and range tables are flat vectors, not eve arrays —
+;; coop's capstone reads its per-writer logs this way (test/coop/mix.cljc).
+;; MEASURED 2026-12-02 ET: on babashka a flat vector was not vector?, and
+;; eve.deftype.array/alength took it to the host's alength ("Argument is not
+;; an array"); on Basilisp RRBChunkedSeq lost its meta field to its IMeta
+;; property, and every seq of a vector refused its own constructor.
+(deftest vectors-met-through-an-atoms-seq-test
+  (testing "the vectors of a value read through the value's seq: count, nth, seq"
+    (let [a (atom/atom {:id ::rrb-vectors-through-a-seq} nil)]
+      (swap! a (fn [_] {:nums (fv/vec (range 40))
+                        :rows (reduce e/conj (fv/vector) (map (fn [i] {:i i}) (range 40)))}))
+      (swap! a update :nums #(fv/catvec (fv/subvec % 7) (fv/subvec % 0 7)))
+      (is (= #{:nums :rows}
+             (set (map (fn [[k v]]
+                         (is (= 40 (e/count v)) (str k))
+                         (case k
+                           :nums (do (is (= 7 (e/nth v 0)))
+                                     (is (= 6 (e/nth v 39)))
+                                     (is (= (concat (range 7 40) (range 7)) (e/seq v))))
+                           :rows (do (is (= 0 (:i (e/nth v 0))))
+                                     (is (= 39 (:i (e/nth v 39))))
+                                     (is (= (range 40) (map :i (e/seq v))))))
+                         k)
+                       @a)))))))
