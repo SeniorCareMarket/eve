@@ -277,6 +277,16 @@
 
 (declare make-array-in)
 
+;; A delivered (flat) eve array is a flat vector handle (eve.flat.chunk): a host
+;; vector on the JVM, ClojureScript and Basilisp, which aget and alength read
+;; through vector?. On babashka the handles are eve.core types (FlatVec,
+;; FlatColVec, FlatBatch), not host vectors, so a stored RRB vector read
+;; through its flat sister took its tail to the host's alength: "Argument is not
+;; an array" (MEASURED 2026-12-02 ET, bb, coop's mix-snapshot). They are
+;; sequential to eve.core (ISequential, which bb's eve.core extends to no host
+;; class) and read through its count and nth.
+#?(:bb (defn- flat-array? [a] (satisfies? e/ISequential a)))
+
 (defn make-array
   "A new eve array of n slots (each nil): in the current eve domain inside an
    atom (a swap!, an explicit domain context); outside every atom, its flat
@@ -306,6 +316,7 @@
   (cond
     (value-array? a) (read-slot (-va-sio a) (-va-off a) (-va-count a) i)
     (vector? a) (nth a i)
+    #?@(:bb [(flat-array? a) (e/nth a i)])
     :else (eve.host/aget a (int i))))
 
 (defn aset
@@ -322,6 +333,7 @@
   (cond
     (value-array? a) (-va-count a)
     (vector? a) (count a)
+    #?@(:bb [(flat-array? a) (e/count a)])
     :else (eve.host/alength a)))
 
 (defn aclone
