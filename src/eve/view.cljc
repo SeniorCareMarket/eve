@@ -274,6 +274,40 @@
   (let [r (reduce-fn raw fl cell (fn [acc x] (if (identical? acc no-seed) x (f acc x))) no-seed)]
     (if (identical? r no-seed) (f) r)))
 
+;; ---------------------------------------------------------------------------
+;; seq in place: what `first`, `map`, `filter`, `sort-by`, `for`, `doseq`,
+;; `keys`, `vals` consume
+;; ---------------------------------------------------------------------------
+;; The same rule as the reduce above: where the read holds a pin of its own, a
+;; seq over a read's collection view walks the pinned version in place and
+;; answers each element as a read answers it — a scalar as itself, a subtree a
+;; child view of the same read — instead of packing the whole subtree to flat
+;; first. Under read-end C it packs, as before (a child view ends at the next
+;; commit).
+
+(defn- seq-vec-view
+  "(seq view) for a vector view: lazy, chunked by range as Clojure's seqs are,
+   each element read in place when its chunk is realized — `first`, `some`,
+   `take` read only what they consume."
+  [raw fl cell]
+  (cond
+    (values? cell) (seq raw)
+    (own-pin? cell) (let [n (in cell (fn [] (count raw)))]
+                      (when (pos? n)
+                        (seq (map (fn [i] (wrap (in cell (fn [] (nth raw i))) cell)) (range n)))))
+    :else (seq (consume raw fl cell))))
+
+(defn- seq-walked
+  "(seq view) for a map or set view: one in-place walk (reduce-fn: the map's or
+   the set's reduce above) into a vector of what the read answers for each
+   element; the persistent kind's own seq realizes its entries whole, so a lazy
+   walk here would buy nothing."
+  [reduce-fn raw fl cell]
+  (cond
+    (values? cell) (seq raw)
+    (own-pin? cell) (seq (persistent! (reduce-fn raw fl cell conj! (transient []))))
+    :else (seq (consume raw fl cell))))
+
 (defn view?
   "x is a view (a window onto a pinned version, outside `$`)."
   [x]
@@ -375,7 +409,7 @@
   clojure.lang.Counted
   (count [_] (in cell (fn [] (count raw))))
   clojure.lang.Seqable
-  (seq [_] (seq (consume raw fl cell)))
+  (seq [_] (seq-walked reduce-map-view raw fl cell))
   clojure.lang.IMeta
   (meta [_] (when (values? cell) (meta raw)))
   clojure.lang.IObj
@@ -410,7 +444,7 @@
   (invoke [_ k nf] (if (in cell (fn [] (contains? raw k))) (wrap (in cell (fn [] (get raw k))) cell) nf))
   clojure.lang.MapEquivalence
   java.lang.Iterable
-  (iterator [_] (clojure.lang.SeqIterator. (seq (consume raw fl cell))))
+  (iterator [_] (clojure.lang.SeqIterator. (seq-walked reduce-map-view raw fl cell)))
   java.util.Map
   (size [_] (in cell (fn [] (count raw))))
   (isEmpty [_] (zero? (in cell (fn [] (count raw)))))
@@ -445,7 +479,7 @@
   clojure.lang.Counted
   (count [_] (in cell (fn [] (count raw))))
   clojure.lang.Seqable
-  (seq [_] (seq (consume raw fl cell)))
+  (seq [_] (seq-vec-view raw fl cell))
   clojure.lang.IMeta
   (meta [_] (when (values? cell) (meta raw)))
   clojure.lang.IObj
@@ -485,7 +519,7 @@
   clojure.lang.IReduce
   (reduce [_ f] (reduce1-view reduce-view raw fl cell f))
   java.lang.Iterable
-  (iterator [_] (clojure.lang.SeqIterator. (seq (consume raw fl cell))))
+  (iterator [_] (clojure.lang.SeqIterator. (seq-vec-view raw fl cell)))
   java.lang.Object
   (toString [_] (pr-str (consume raw fl cell)))
   (equals [_ o] (= (consume raw fl cell) (flat o)))
@@ -507,7 +541,7 @@
   clojure.lang.Counted
   (count [_] (in cell (fn [] (count raw))))
   clojure.lang.Seqable
-  (seq [_] (seq (consume raw fl cell)))
+  (seq [_] (seq-walked reduce-view raw fl cell))
   clojure.lang.IMeta
   (meta [_] (when (values? cell) (meta raw)))
   clojure.lang.IObj
@@ -533,11 +567,15 @@
   (invoke [_ k] (when (in cell (fn [] (contains? raw k))) (wrap (in cell (fn [] (get raw k))) cell)))
   (invoke [_ k nf] (if (in cell (fn [] (contains? raw k))) (wrap (in cell (fn [] (get raw k))) cell) nf))
   java.lang.Iterable
-  (iterator [_] (clojure.lang.SeqIterator. (seq (consume raw fl cell))))
+  (iterator [_] (clojure.lang.SeqIterator. (seq-walked reduce-view raw fl cell)))
   java.util.Set
   (size [_] (in cell (fn [] (count raw))))
   (isEmpty [_] (zero? (in cell (fn [] (count raw)))))
   (containsAll [_ c] (in cell (fn [] (every? (fn [x] (contains? raw x)) c))))
+  ;; java.util.Collection's toArray: what clojure.core/sort, to-array and the JVM's collections call (RT.toArray). It
+  ;; was never implemented, so (sort @a) of a set threw AbstractMethodError (MEASURED 2026-12-02 on main 6f52953, JVM)
+  (^objects toArray [this] (clojure.lang.RT/seqToArray (seq this)))
+  (^objects toArray [this ^objects a] (clojure.lang.RT/seqToPassedArray (seq this) a))
   (add [_ _] (throw (UnsupportedOperationException.)))
   (remove [_ _] (throw (UnsupportedOperationException.)))
   (addAll [_ _] (throw (UnsupportedOperationException.)))

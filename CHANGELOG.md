@@ -52,6 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   3 us). **Changed (visible):** under B the elements a reduce hands out are views where they were flat values or flat
   sisters. Read-end C and `seq` / `=` / `hash` / print are unchanged (packed once). On babashka `clojure.core/reduce`
   over a view goes through `seq` (sci rejects `IReduceInit`), so bb keeps the packed reduce.
+- **Changed: a `seq` over a collection a read answered walks it in place.** `seq` (so `first`, `map`, `filter`,
+  `sort-by`, `for`, `doseq`, `keys`, `vals`) of a `ViewMap` / `ViewVec` / `ViewSet` read out of an atom hands out each
+  element as a read answers it, where the read holds a pin of its own (read-end B, or inside `$`); a vector's seq is
+  lazy and chunked. Before, the whole subtree was packed to flat first (the museum's `snapshot_to_sink`, a `sort-by`
+  over a read: babashka 3.85×, jolt 1.38×). **Fixed:** `(sort @a)` of a set read threw `AbstractMethodError` on the
+  JVM (`ViewSet` lacked `toArray`; on `main` too).
 - **Changed: a read stored back into its own domain is shared by its pointer.** A view of a pinned version (a deftype
   view, a collection view) stored as an atom's root in the domain it was read from holds that block with one count
   (`eve.deftype-proto.data/shared-value`) instead of being rebuilt or packed and rewritten (JVM, `(reset! a @a)` on a
@@ -70,6 +76,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does, so storing one into an atom no longer raises `KeyError`.
 - **Fixed (babashka): a nested collection read through a view is eve's type**, a child view, not a host collection
   holding another domain's raw values that a store into any other atom refused.
+- **Fixed (jank): printing a flat value or a read printed through the options map.** 36 printers in
+  `eve/flat/chunk.cljc` named both their receiver and their options argument `_`, so `-rep` was called on the options
+  (`nil` on jank: "No implementation of method: -rep … found for type: nil"); `pr-str` and `sort` of a read threw (on
+  `main` too). jank's core `sort` over an eve collection is handed a vector.
+- **Fixed (Glojure): `reduce` over a Glojure seq** (`(into {} (seq r))` of a read map) threw "No method in multimethod
+  'coll-reduce'"; eve's Glojure completion reduces any `ISeq`, honoring `reduced`.
   [doc/view-kind-STATUS.md](doc/view-kind-STATUS.md) §"The goose pass" has the receipts and the open items found on
   the way (jank and Glojure's cross-domain store of a read's element, Basilisp's `reduced`, a ClojureCLR test hang).
 
