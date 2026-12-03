@@ -485,10 +485,14 @@
   [[:F1 "every writer" "eve's format has no tag for sortedness or metadata: a sorted map/set is written as a hash
     map/set, metadata dropped — silently, by every runtime"
     (fn [[k _ s]] (and (= k :lost) (#{:x-sorted-map :x-sorted-set :x-meta-vec :x-meta-map} s)))]
-   [:F2 "jvm bb wasm" "eve's format has no tag for a BigInt, a Ratio or a BigDecimal: refused (eve's JVM and bb throw
-    value->eve-bytes: unsupported type; vs.eve-disk refuses alike). A char has one since 2026-10-16 (0x14, eve
-    FORMAT-DECISIONS §4): the JVM, bb and the wasm participant write it"
-    (fn [[k w s]] (and (= k :refused) (#{"jvm" "bb" "wasm"} w) (untagged s)))]
+   ;; F2 (the JVM, bb and the wasm participant refused a BigInt, a Ratio and a BigDecimal: no tag) is gone: eve
+   ;; FORMAT-DECISIONS §8 (2026-10-18) gave them BIGINT 0x16, RATIO 0x17 and BIGDEC 0x18, as §4 gave a char 0x14
+   ;; (2026-10-16). MEASURED 2026-12-03: no :refused from the three, and 1/3, 1.5M and \a arrive as written.
+   [:F3 "jvm bb wasm" "an integer is written by its magnitude, whatever its host type (FORMAT-DECISIONS §8: canonical by
+    value, as (= 5 5N) with one hash): a BigInt inside ±2^63 — 4294967296123N, 1N — is written INT64 or INT32 and reads
+    back as a Long"
+    (fn [[k w s got]] (and (= k :wrote) (#{"jvm" "bb" "wasm"} w) (#{:x-bigint :x-bigint-small} s)
+                           (instance? Long got) (= got (get sc/x-shapes s))))]
    [:C1 "node" "CLJS has no BigInt, Ratio, BigDecimal or char: not expressible (scenario.cljc writes a :cljs/no-*
     keyword), and a char literal is a one-character string"
     (fn [[k w s]] (and (= k :wrote) (= w "node") (untagged s)))]
@@ -496,8 +500,9 @@
     (fn [[k w s]] (and (= k :wrote) (= w "node") (cljs-numbers s)))]
    [:C3 "node" "CLJS numbers are doubles, reading: a FLOAT64 2.0 or -0.0 prints as 2 or 0, an INT64 past ±2^53 rounds"
     (fn [[k w p]] (and (= k :read) (= w "node") (= :shapes (second p)) (cljs-numbers (get p 2))))]
-   [:C5 "node" "CLJS has no char, reading: a char another runtime wrote (0x14) reads as a one-character string"
-    (fn [[k w p]] (and (= k :read) (= w "node") (= :shapes (second p)) (= :x-char (get p 2))))]
+   ;; C5 (Node read a char another runtime wrote, 0x14, as a one-character string) is gone: eve's ClojureScript codec
+   ;; reads it as its EveChar, printed #char "a", which worker-edn reads as the char it is (MEASURED 2026-12-03: no
+   ;; [:read "node" [_ :shapes :x-char] _] divergence)
    [:C4 "node" "CLJS semantics: no chars (\\a is \"a\", (= \\a \"a\") true), (= 1 1.0) true, no BigInt/Ratio/BigDecimal,
     no overflow (a long past 2^63 rounds to a double), (int \\a) 0"
     (fn [[k w s]] (and (= k :probe) (= w "node") (cljs-probes s)))]
@@ -506,9 +511,9 @@
    ;; the eve unification (main 3cf77f1b — one byte format, keys flat on every host, bb on eve's map type), K3 on its
    ;; JVM, bb and Node sides there and on the wasm side by vs.eve-disk's canonical order (eve FORMAT-DECISIONS.md §2).
    ;; MEASURED on main, before vs.eve-disk followed it (1:47 AM ET 2026-10-16): K1 0, K2 0, K3 3, every K3 the wasm's.
-   [:V1 "wasm (VS)" "a string's count and nth are code points in VS, UTF-16 units in Clojure: (count \"𝄞\") 1 vs 2,
-    (int (nth \"𝄞\" 0)) 119070 vs 55348"
-    (fn [[k w s]] (and (= k :probe) (= w "wasm") (#{:count-astral :nth-astral} s)))]
+   ;; V1 (a VS string's count and nth were code points: (count "𝄞") 1, Clojure's 2) is gone: VS's text counts UTF-16
+   ;; units, as Clojure (the operator's 2026-11-24 ruling, ValueScript docs/binary-native.md §3 item 1, row B1).
+   ;; MEASURED 2026-12-03: the wasm participant's :count-astral and :nth-astral probes are the JVM's.
    [:V2 "wasm (VS)" "the overflow message: VS throws \"integer overflow\", Clojure 1.12.0 (and bb 1.13.226) \"long
     overflow\" — an ArithmeticException either way"
     (fn [[k w s]] (and (= k :probe) (= w "wasm") (#{:inc-max :long-overflow} s)))]])
