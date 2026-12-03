@@ -691,6 +691,28 @@
 ;; an EveSortedSet is a set to eve.set's set gates (eve.set/eve-set?), on every host
 (eve.set/register-set-kind! (fn [x] (instance? EveSortedSet x)))
 
+(defn- host-sorted-empty
+  "The host's own empty sorted map (m? true) or sorted set ordered by
+   comparison c; nil on a host this was not run on."
+  [m? c]
+  #?(:clj (if m? (clojure.core/sorted-map-by c) (clojure.core/sorted-set-by c))
+     :cljs (if m? (clojure.core/sorted-map-by c) (clojure.core/sorted-set-by c))
+     :clje (if m? (clojure.core/sorted-map-by c) (clojure.core/sorted-set-by c))
+     :default nil))
+
+;; what eve->clj answers for a sorted map or set: the host's own, ordered by
+;; the comparison this tree is ordered by (cmp-of, default-compare for none),
+;; each key and value through f — never the host's hash map or set, whose
+;; order is not this one (d/register-sorted-of!). nil on a host with no
+;; sorted collection of its own above: eve->clj answers as before there.
+(d/register-sorted-of!
+ (fn [v f]
+   (when (or (instance? EveSortedSet v) (instance? EveSortedMap v))
+     (when-let [h (host-sorted-empty (-map? v) (cmp-of (-cmp v)))]
+       (if (-map? v)
+         (into h (map (fn [[k x]] [(f k) (f x)])) (e/seq v))
+         (into h (map f) (e/seq v)))))))
+
 (defn sorted-set
   "An eve sorted set of the keys, ordered by compare: in the running swap!'s
    domain; with no domain bound, its view over the values given

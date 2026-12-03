@@ -604,6 +604,19 @@
   (swap! collection-preds assoc kind pred)
   pred)
 
+(defonce ^:private sorted-of-hook
+  ;; eve.sorted's registration (it requires this namespace): (fn [v f] -> v,
+  ;; an eve sorted map or set, as the host's own sorted map or set in v's
+  ;; order, each key and value through f; nil for any other value, or on a
+  ;; host with no sorted collection of its own)
+  (atom nil))
+
+(defn register-sorted-of!
+  "eve.sorted's registration of the sorted arm eve->clj consults first (see
+   sorted-of-hook)."
+  [f]
+  (reset! sorted-of-hook f))
+
 (defonce ^:private values-view-hook
   ;; eve.view registers it at load: a built-in collection's view over the
   ;; values a constructor was given (kind :map, :vector or :set)
@@ -745,11 +758,19 @@
         (eve->clj u)
     (let [preds @collection-preds
           vp (:vector preds)
-          sp (:set preds)]
+          sp (:set preds)
+          so @sorted-of-hook
+          ;; a sorted map or set as the host's own sorted one, in its order:
+          ;; the map and set arms below answer a hash map or set, which loses
+          ;; it (MEASURED 2026-12-03 ET: test/coop's capstone, where clojerl,
+          ;; Node and nbb deref plain data, read coop.mix's :members — an
+          ;; eve.sorted set — as a hash set, ["node1:37" "node0:37"])
+          sv (when (fn? so) (so v eve->clj))]
       ;; Collection arms before flat-of: an EveHashSet is also a slab
       ;; value, and flat-of would answer a tagged form whose slots print
       ;; as {:cnt :root-off} instead of a host set (glojure, 2026-11-24 ET).
       (cond
+        (some? sv) sv
         (and vp (vp v)) (mapv eve->clj v)
         (and sp (sp v)) (into #{} (map eve->clj) v)
         :else

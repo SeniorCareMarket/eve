@@ -260,6 +260,26 @@
         ;; clojerl's = of its set with another set checks only containment ((= #{1 2} #{1 2 3}) is true there)
         #?(:clje nil :default (is (not (eq #{1 2} st))))))))
 
+;; eve->clj (what a deref answers where it materializes plain data: clojerl, and ClojureScript with no eve.view
+;; loaded) answers the host's own sorted map and set, in the tree's order and by its comparison. MEASURED before
+;; (2026-12-03 ET): a hash set and map, the order lost — test/coop's capstone, where clojerl, Node and nbb read
+;; coop.mix's :members, an eve.sorted set, as ["node1:37" "node0:37"]. On a host with no sorted collection of its
+;; own wired in eve.sorted/host-sorted-empty, eve->clj answers as before.
+(deftest eve->clj-answers-the-host-s-sorted-collection
+  (if-not #?(:clj true :cljs true :clje true :default false)
+    (is (some? (d/eve->clj (s/sorted-set 1))))
+    (let [st (d/eve->clj (s/sorted-set "node1:37" "node0:37" "bb0:37"))
+          by (d/eve->clj (s/sorted-set-by > 3 1 2))
+          m (d/eve->clj (s/sorted-map-by > 1 :a 3 :c 2 :b))
+          nested (d/eve->clj (s/sorted-map "k" (s/sorted-set 2 1)))]
+      (is (sorted? st))
+      (is (= ["bb0:37" "node0:37" "node1:37"] (vec (seq st))))
+      (is (= [3 2 1] (vec (seq by))))
+      (is (contains? by 2) "a lookup in the host's set by the same comparison")
+      (is (= [[3 :c] [2 :b] [1 :a]] (mapv vec (seq m))))
+      (is (= :b (get m 2)))
+      (is (= [1 2] (vec (seq (get nested "k")))) "a sorted value inside one is the host's too"))))
+
 #?(:clj
    (deftest against-clojure-core
      (testing "random operation sequences answer as clojure.core's sorted map and set"
