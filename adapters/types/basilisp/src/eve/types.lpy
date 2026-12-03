@@ -895,9 +895,18 @@
    the type's print-method (print-forms) instead of being emitted as a
    bare head basilisp cannot resolve (\"unable to resolve symbol
    'IPrintWithWriter'\" at macroexpansion). JVM-named sections pass
-   through unchanged, as they did raw."
+   through unchanged, as they did raw. The fields take plain-type's
+   renames first (sio/plain-renames with lpy-field-renames): a field
+   named as a member of a basilisp type (meta, first, rest, key) is that
+   member there, so the class lost the field — eve.rrb-vector.rrbt's
+   RRBChunkedSeq [vec node i off meta __hash], whose IMeta is the meta
+   property, was built as (vec, node, i, off, __hash) and refused its own
+   6-argument constructor (MEASURED 2026-12-02 ET, basilisp, coop's
+   mix-snapshot: \"__init__() takes 6 positional arguments but 7 were
+   given\"); with the renames it is (vec, node, i, off, meta__f, hash__)."
   [_env type-name fields parsed]
-  (let [{:keys [impls print]} (v/jvm-translate-protos parsed)
+  (let [[fields parsed] (sio/plain-renames fields parsed lpy-field-renames)
+        {:keys [impls print]} (v/jvm-translate-protos parsed)
         translated (lpy-translate-protos type-name impls)
         fixups (lpy-protocol-arity-fixups type-name translated)
         carriers (lpy-carrier-forms translated)
