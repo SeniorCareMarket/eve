@@ -64,7 +64,9 @@ now_ms() { date +%s%3N; }
 
 for cfg in $CONFIGS; do
   rts=(${cfg//+/ }); [ ${#rts[@]} -eq 1 ] && rts=("${rts[0]}" "${rts[0]}")
-  lead=5000; [[ " ${rts[*]} " == *" jvm "* ]] && lead=12000
+  # the writers start together after the slowest runtime has loaded: jolt compiles eve from source at every start
+  # (MEASURED 2026-12-04 ET, idle box: 33.6 s to INIT; a 5 s lead left every jolt writer past its window, trying nothing)
+  lead=5000; [[ " ${rts[*]} " == *" jvm "* ]] && lead=12000; [[ " ${rts[*]} " == *" jolt "* ]] && lead=60000
   for it in $(seq 1 "$ITERS"); do
     disk_ok || exit 3
     d="$OUT/$cfg/$it"; mkdir -p "$d"; base="$d/dom"

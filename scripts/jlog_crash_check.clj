@@ -3,7 +3,9 @@
 ;; Per iteration: every runtime's check ran to CHECKED and they agree; for each
 ;; writer, its own vector is exactly 0..n-1 with every acknowledged item in it
 ;; and nothing beyond what it tried; its shared count is between the swaps it
-;; saw acknowledged and the ones it tried.
+;; saw acknowledged and the ones it tried. Every writer tried at least once: one
+;; that reached its start after the window (or after the kill) tested nothing,
+;; and an iteration of writers that tried nothing passes every other rule.
 (require '[clojure.string :as str]
          '[babashka.fs :as fs])
 
@@ -35,7 +37,8 @@
                   (when-not (apply = (vals checks)) ["the runtimes' checks disagree"])
                   (for [[tag {:keys [tried own-acked shared-acked]}] facts
                         :let [[n shape] (get own tag) s (get shared tag 0)]
-                        p [(when (and (pos? own-acked) (nil? n)) (str tag ": acknowledged items but no vector"))
+                        p [(when (zero? tried) (str tag ": tried nothing (it reached its start after its window: the lead is short for its runtime)"))
+                           (when (and (pos? own-acked) (nil? n)) (str tag ": acknowledged items but no vector"))
                            (when (and n (not= shape "exact")) (str tag ": vector not 0..n-1"))
                            (when (and n (< n own-acked)) (str tag ": " own-acked " acked, " n " present (LOST)"))
                            (when (and n (> n tried)) (str tag ": " n " present, " tried " tried"))
