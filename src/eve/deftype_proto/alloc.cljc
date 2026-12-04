@@ -306,8 +306,10 @@
 
      (deftype GrownRegion [^objects parts ^ints starts ^long size]
        ;; PARTS, in order: the region never grown, then each growth's fresh heap region; STARTS: each part's first byte
-       ;; here. Every boundary is a block boundary of the class (and 4-aligned), so a block, and an aligned word, lies
-       ;; in one part; bulk and plain ops that span a boundary are split.
+       ;; here. Every boundary is 4-aligned, so an aligned word lies in one part. A bitmap class's boundary is a block
+       ;; boundary (each growth adds whole blocks), so its blocks lie in one part; the coalescing class's is not: its
+       ;; growth merges the new space into the free block at the region's end (coalesc/grow-coalesc-region!), and a
+       ;; block allocated there spans the boundary. Bulk ops and plain loads that span a boundary are split.
        mem/IMemRegion
        (-byte-length [_] size)
        (-load-i32 [_ off] (let [i (part-at starts off)] (mem/-load-i32 (aget parts i) (- (long off) (aget starts i)))))
@@ -487,12 +489,15 @@
              ;; read is the correct semantics. Real atomic words (root
              ;; fields, doorbells, CAS) go through mem/ directly, aligned.
              ;; IPlainLoad's i32: plain, any alignment, little-endian -- the same bytes. A class grown in place loads
-             ;; from the part holding the block (a block lies in one part)
+             ;; from the part holding the word; a word across a part boundary (a coalescing block spans one) through
+             ;; the grown region's own load, which splits it
              (let [g (+ base (long field-off))]
                (if (instance? GrownRegion region)
                  (let [^ints st (field ^GrownRegion region starts)
                        i (part-at st g)]
-                   (mem/-plain-load-i32 (aget ^objects (field ^GrownRegion region parts) (int i)) (- g (aget st (int i)))))
+                   (if (<= (+ g 4) (part-end st (field ^GrownRegion region size) i))
+                     (mem/-plain-load-i32 (aget ^objects (field ^GrownRegion region parts) (int i)) (- g (aget st (int i))))
+                     (mem/-plain-load-i32 region g)))
                  (mem/-plain-load-i32 region g))))))
 
        (-sio-write-i32! [_ slab-offset field-off val]
@@ -1852,8 +1857,12 @@
           #?(:jolt (logging-sio? s) :default (instance? LoggingSlabIO s)) (recur (field ^LoggingSlabIO s inner))
           :else nil)))
 
-;; A node's region, offset and heap array name the same memory: the class's region — or, for a class grown in place
-;; (GrownRegion), the part holding the block (a block lies in one part) — and the block's offset in it.
+;; A node's region, offset and heap array name the same memory: the class's region — or, for a bitmap class grown in
+;; place (GrownRegion), the part holding the block (its blocks lie in one part) — and the block's offset in it. A
+;; coalescing (class 6) block is read through the grown region itself: a growth merges the new space into the free
+;; block at the region's end, so a block allocated there spans two parts (MEASURED 2026-12-03 ET at e31789b: six
+;; 12,000-character values in one map node read past the first part's end — the JVM's AIOOBE "Index 531018 out of bounds
+;; for length 524352", clojerl's NIF slice :badarg; eve.big-value-test, eve.collection-hash-test).
 
 (defn- node-block-off
   "The byte offset in its class's data region of the block at slab-off."
@@ -1864,12 +1873,19 @@
     (+ (aget ^ints (field ctx data-offsets) ci)
        (* bi (aget ^ints (field ctx block-sizes) ci)))))
 
+(defn- part-resolved?
+  "Is the block at slab-off read through the part of its class's grown region holding it: r (its class's region) grown
+   in place and the class a bitmap class, whose blocks each lie in one part."
+  [r ^long slab-off]
+  (and (instance? GrownRegion r)
+       (not (== (unsigned-bit-shift-right (bit-and slab-off 0xFFFFFFFF) BLOCK_IDX_BITS) OVERFLOW_CLASS_IDX))))
+
 (defn- node-region
   "The IMemRegion holding the block at slab-off in ctx's domain (a grown class's part holding it)."
   [^JvmSlabCtx ctx ^long slab-off]
   (let [r (aget ^objects (field ctx regions)
                 (int (unsigned-bit-shift-right (bit-and slab-off 0xFFFFFFFF) BLOCK_IDX_BITS)))]
-    (if (instance? GrownRegion r)
+    (if (part-resolved? r slab-off)
       (aget ^objects (field ^GrownRegion r parts) (int (part-at (field ^GrownRegion r starts) (node-block-off ctx slab-off))))
       r)))
 
@@ -1885,7 +1901,7 @@
         r (aget ^objects (field ctx regions)
                 (int (unsigned-bit-shift-right (bit-and slab-off 0xFFFFFFFF) BLOCK_IDX_BITS)))]
     (+ field-off
-       (if (instance? GrownRegion r)
+       (if (part-resolved? r slab-off)
          (let [^ints starts (field ^GrownRegion r starts)] (- b (aget starts (int (part-at starts b)))))
          b))))
 
@@ -1964,7 +1980,7 @@
          (long (-sio-read-i32 sio slab-off field-off))
          (let [r (class-region ctx slab-off)
                o (+ (node-block-off ctx slab-off) field-off)]
-           (if (instance? GrownRegion r)
+           (if (part-resolved? r slab-off)
              (let [^ints st (field ^GrownRegion r starts)
                    i (part-at st o)
                    part (aget ^objects (field ^GrownRegion r parts) (int i))
@@ -2021,7 +2037,7 @@
     (when ctx
       (let [r (class-region ctx slab-off)
             o (node-block-off ctx slab-off)]
-        (if (instance? GrownRegion r)
+        (if (part-resolved? r slab-off)
           (let [^ints st (field ^GrownRegion r starts)
                 i (part-at st o)
                 part (aget ^objects (field ^GrownRegion r parts) (int i))]
