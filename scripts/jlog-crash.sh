@@ -47,7 +47,15 @@ JCWD="$(mktemp -d)"
 trap 'rm -rf "$JCWD"' EXIT
 NODE_JS="$EVE/target/jlog-crash/main.js"
 export JCP LCP JCWD NODE_JS
-if [[ "$CONFIGS" == *node* ]] && [ ! -f "$NODE_JS" ]; then
+# every runtime the configurations name is on the PATH, or the run stops here (a missing one read as "recovery threw?")
+for rt in $(echo "$CONFIGS" | tr ' +' '\n\n' | sort -u); do
+  case "$rt" in jvm) cmd=java ;; *) cmd="$rt" ;; esac
+  command -v "$cmd" > /dev/null || { log "$cmd not on the PATH (configuration runtime $rt)"; exit 2; }
+done
+# the node driver is rebuilt when a source it is compiled from is newer than it: a driver left from an older tree
+# writes that tree's format (2026-12-04 ET: with a driver built 12-02, every jvm+node iteration at 9c5b000 failed)
+if [[ "$CONFIGS" == *node* ]] && { [ ! -f "$NODE_JS" ] || [ -n "$(cd "$EVE" && find src apps adapters test shadow-cljs.edn \
+     deps.edn \( -name '*.clj*' -o -name '*.edn' \) -newer "$NODE_JS" -print -quit 2>/dev/null)" ]; }; then
   log "building the node driver"
   (cd "$EVE" && npx shadow-cljs release jlog-crash) > "$OUT/node-build.log" 2>&1 || { log "node build failed"; exit 2; }
 fi
