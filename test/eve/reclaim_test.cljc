@@ -166,8 +166,10 @@
           before (plain origin)
           [x allocs] (logged sio (fn [_] (e/persistent! (build (e/transient origin)))))]
       (is (= before (plain origin)) (str label ": the value it began from is untouched"))
-      (is (= allocs (blocks ((cond (so/sorted-coll? x) so/collect-retire-diff-offsets
-                                   :else em/collect-retire-diff-offsets) x origin)))
+      ;; `if`, not `cond`: clojerl compiles a call whose head is a cond or when form to an :undef error (MEASURED
+      ;; 2026-12-03 ET: ((cond false dec :else inc) 1) and ((when true inc) 1) → :undef; ((if false dec inc) 1) → 2)
+      (is (= allocs (blocks ((if (so/sorted-coll? x) so/collect-retire-diff-offsets em/collect-retire-diff-offsets)
+                             x origin)))
           (str label ": what it allocated and kept is exactly what the result holds that the origin does not")))))
 
 (deftest a-constructor-keeps-only-its-tree
