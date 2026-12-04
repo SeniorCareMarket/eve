@@ -62,21 +62,28 @@ fi
 
 now_ms() { date +%s%3N; }
 
+# Each runtime is launched its own lead before the writers' common start: the time it takes to load and open the
+# domain. jolt compiles eve from source at every start (MEASURED 2026-12-04 ET, idle box: 33.6 s to INIT; a 5 s lead left
+# every jolt writer past its window, trying nothing). No writer waits long once it has opened: a Node writer's wait
+# blocks the event loop its heartbeat timer runs on, and a writer silent past HEARTBEAT_TIMEOUT_MS (30 s) is judged dead
+# while alive (MEASURED 2026-12-04 ET: one 60 s lead for every runtime made the Node writers look dead).
+lead_of() { case "$1" in jolt) echo 45000 ;; jvm) echo 12000 ;; *) echo 5000 ;; esac; }
+
 for cfg in $CONFIGS; do
   rts=(${cfg//+/ }); [ ${#rts[@]} -eq 1 ] && rts=("${rts[0]}" "${rts[0]}")
-  # the writers start together after the slowest runtime has loaded: jolt compiles eve from source at every start
-  # (MEASURED 2026-12-04 ET, idle box: 33.6 s to INIT; a 5 s lead left every jolt writer past its window, trying nothing)
-  lead=5000; [[ " ${rts[*]} " == *" jvm "* ]] && lead=12000; [[ " ${rts[*]} " == *" jolt "* ]] && lead=60000
+  lead=0; for rt in "${rts[@]}"; do l=$(lead_of "$rt"); (( l > lead )) && lead=$l; done
   for it in $(seq 1 "$ITERS"); do
     disk_ok || exit 3
     d="$OUT/$cfg/$it"; mkdir -p "$d"; base="$d/dom"
     (run "${rts[0]}" init "$base" "$SLOTS") > "$d/init.txt" 2>&1 || { log "$cfg/$it init failed"; continue; }
     start=$(( $(now_ms) + lead ))
-    pids=(); tags=(); k=0
-    for rt in "${rts[@]}"; do
-      tag="$rt$k"; tags+=("$tag")
-      (run "$rt" writer "$base" "$tag" "$start" "$DUR_MS") > "$d/w.$tag.log" 2>&1 &
-      pids+=($!); k=$((k + 1))
+    pids=(); tags=()
+    for k in "${!rts[@]}"; do tags[$k]="${rts[$k]}$k"; done
+    for k in $(for k in "${!rts[@]}"; do echo "$(lead_of "${rts[$k]}") $k"; done | sort -rn | awk '{print $2}'); do
+      at=$(( start - $(lead_of "${rts[$k]}") ))
+      while [ "$(now_ms)" -lt "$at" ]; do sleep 0.02; done
+      (run "${rts[$k]}" writer "$base" "${tags[$k]}" "$start" "$DUR_MS") > "$d/w.${tags[$k]}.log" 2>&1 &
+      pids[$k]=$!
     done
     if (( it % 2 == 1 )); then
       mode=one; victim=$(( RANDOM % ${#pids[@]} )); at=$(( start + 500 + RANDOM % 4500 ))
@@ -92,7 +99,7 @@ for cfg in $CONFIGS; do
     for p in "${pids[@]}"; do wait "$p" 2>/dev/null; done
     [ "$mode" = all ] && (run "${rts[0]}" age "$base") > "$d/age.txt" 2>&1
     for rt in $(printf '%s\n' "${rts[@]}" | sort -u); do
-      timeout 120 "$0" __run "$rt" check "$base" > "$d/check.$rt.txt" 2>&1
+      timeout 120 "$0" __run "$rt" check "$base" "${tags[@]}" > "$d/check.$rt.txt" 2>&1
       echo "exit $?" >> "$d/check.$rt.txt"
     done
     [ -n "${KEEP:-}" ] || rm -rf "$base" "$base".*

@@ -284,6 +284,32 @@
       (is (= [30 30] [@x2 @y2]) "an anchor folded from the ring, then the prefix after it")
       (a/close-atom-domain! dom2))))
 
+;; A checkpointer judged dead while it waits (its heartbeat stale while it lives: a Node writer whose event loop is
+;; blocked) no longer holds the watermark back: its run is voided, the commits behind it go on, their checkpoints move
+;; the anchor and the ring laps the anchor it would fold from. MEASURED 2026-12-04 ET (the jlog crash suite,
+;; jvm+jolt+node): three writers died of a nil anchor body in the checkpoint's fold.
+(deftest a-checkpointer-judged-dead-folds-from-the-newest-anchor-or-not-at-all
+  (let [base (fresh-base)
+        dom (a/persistent-atom-domain base :jlog-slots 16)
+        x (a/lookup-or-create-mmap-atom! dom "t/x" 0)
+        _ (swap! x inc)
+        log (log-of dom)
+        since #'a/jlog-since-anchor
+        a0 (jlog/anchor-seq log)
+        ;; worker 200 reserves a checkpoint's seq and goes silent (its heartbeat never written: stale)
+        {run :seq} (jlog/reserve! log 0 200 (constantly false) 30000)
+        [anchor recs] (since log run)]
+    (is (= a0 (:seq anchor)) "while the newest anchor is before its run, the checkpoint folds from it")
+    (is (= (- run a0 (:cnt anchor)) (count recs)) "and every record between, each read whole")
+    (dotimes [_ 40] (swap! x inc))
+    (is (pos? (- (jlog/anchor-seq log) run)) "the commits voided its run, and a later checkpoint passed it")
+    (is (nil? (since log run)) "a checkpoint whose run the anchor has passed folds nothing (it writes ABORT, no anchor)")
+    (halt! dom base)
+    (let [dom2 (reopen base)
+          x2 (a/lookup-or-create-mmap-atom! dom2 "t/x" 0)]
+      (is (= 41 @x2) "every commit is recovered")
+      (a/close-atom-domain! dom2))))
+
 ;; A block atom's root word lives in the slab (FORMAT-DECISIONS §13): recovery must not trust it where no delta of the
 ;; prefix names the atom (doc/jlog-redo-spec.md §2). A commit's CAS lands before its record is written, so a process
 ;; that dies between the two can leave the word naming a root whose blocks never reached the disk; the anchor states

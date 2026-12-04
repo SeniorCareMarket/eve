@@ -1173,16 +1173,45 @@
   (into [] (keep (fn [[loc [root hash]]] (when (reads-as-atom? sio (loc-block loc) hash) [loc root hash])))
         (sort-by key blocks)))
 
+(defn- jlog-newest-anchor
+  "[a anchor]: the newest anchor's seq and the anchor, read whole. A read that finds a slot of it holding a later lap
+   reads again: the ring laps an anchor's slots only once a newer anchor is the newest (the reservation gate)."
+  [log]
+  (loop []
+    (let [a (jlog/anchor-seq log)]
+      (when (== a -1) (throw (ex-info "eve.jlog: the log has no anchor" {})))
+      (if-let [anchor (jlog/read-anchor log a)] [a anchor] (recur)))))
+
+(defn- jlog-since-anchor
+  "[anchor recs]: the newest anchor and every record after it before SEQ (a checkpoint's run), each read whole; nil
+   when the newest anchor is at or past SEQ (the checkpointer was judged dead while it waited, its run voided, and a
+   later checkpoint finished). The records from the newest anchor on are kept from the next lap while it stays the
+   newest; one found lapped means a newer anchor has become the newest, and the read starts again from it. (A
+   checkpointer judged dead while alive no longer holds the watermark back, so the ring may lap the anchor it is
+   reading: MEASURED 2026-12-04 ET, the jlog crash suite's jvm+jolt+node, three writers dead of a nil anchor body.)"
+  [log seq]
+  (loop []
+    (let [[a anchor] (jlog-newest-anchor log)]
+      (when (neg? (i32/i32 (- a seq)))
+        (let [recs (loop [s (i32/i32 (+ a (:cnt anchor)))
+                          acc []]
+                     (if (not (neg? (i32/i32 (- s seq))))
+                       acc
+                       (when-let [rec (jlog/read-record log s)]
+                         (recur (i32/i32 (inc s)) (conj acc rec)))))]
+          (if recs [anchor recs] (recur)))))))
+
 (defn- jlog-checkpoint!
   "A checkpoint (half the ring past the newest anchor, sync!, close; doc/jlog-redo-spec.md §5): reserve a run of
    seqs, wait until every seq before it is durable, force the whole domain, then write an ANCHOR there — the newest
    anchor's table folded with every delta between, and a statement of every live block atom's root word (the newest
    anchor's statements folded with the deltas keyed by block, less the atoms the tally freed) — wait until it is
    durable and advance the anchor. The run is as wide as the anchor can be: the statements the newest anchor holds and
-   one per record since at most (the ring's slots). A batch's deferred drops go after."
+   one per record since at most (the ring's slots). A checkpointer judged dead while it waited finds the anchor past
+   its run (jlog-since-anchor): what of the run it still owns is written ABORT. A batch's deferred drops go after."
   [ds]
   (let [log (:log (:journal ds))
-        bound (+ (count (jlog/anchor-blocks (jlog/read-anchor log (jlog/anchor-seq log)))) (:n log))
+        bound (+ (count (jlog/anchor-blocks (second (jlog-newest-anchor log)))) (:n log))
         cnt (jlog/parts-for (jlog/anchor-max-bytes bound))
         _ (when (> cnt (quot (:n log) 2))
             (throw (ex-info (str "eve.jlog: an anchor stating this domain's block atoms takes " cnt " slots, past half"
@@ -1191,17 +1220,15 @@
         seq (jlog-reserve! ds true cnt)]
     (jlog-await! ds (i32/i32 (dec seq)))
     (jlog-force-domain! ds)
-    (let [a (jlog/anchor-seq log)
-          anchor (jlog/read-anchor log a)
-          recs (loop [s (i32/i32 (+ a (or (:cnt anchor) 1))) acc []]
-                 (if (== s seq) acc (recur (i32/i32 (inc s)) (conj acc (jlog/read-record log s)))))
-          lrecs (jlog/logical (remove nil? recs))
-          [table label] (jlog/fold anchor lrecs)
-          rids (merge-with max (jlog/fold-rids anchor lrecs) (some-> (:rids (:journal ds)) deref))
-          blocks (live-block-statements (:sio ds) (jlog/fold-blocks anchor lrecs))]
-      (when (jlog-write! ds seq jlog/K_ANCHOR label (jlog/encode-anchor-body table rids blocks) cnt)
-        (jlog-await! ds (i32/i32 (+ seq (dec cnt))))
-        (jlog/advance-anchor! log seq)))
+    (if-let [[anchor recs] (jlog-since-anchor log seq)]
+      (let [lrecs (jlog/logical recs)
+            [table label] (jlog/fold anchor lrecs)
+            rids (merge-with max (jlog/fold-rids anchor lrecs) (some-> (:rids (:journal ds)) deref))
+            blocks (live-block-statements (:sio ds) (jlog/fold-blocks anchor lrecs))]
+        (when (jlog-write! ds seq jlog/K_ANCHOR label (jlog/encode-anchor-body table rids blocks) cnt)
+          (jlog-await! ds (i32/i32 (+ seq (dec cnt))))
+          (jlog/advance-anchor! log seq)))
+      (jlog-write! ds seq jlog/K_ABORT 0 (byte-array 0) cnt))
     (jlog-drop-pending! ds)))
 
 (defn- jlog-anchor-fresh!
