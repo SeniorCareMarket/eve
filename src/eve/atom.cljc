@@ -1228,7 +1228,7 @@
         (when (jlog-write! ds seq jlog/K_ANCHOR label (jlog/encode-anchor-body table rids blocks) cnt)
           (jlog-await! ds (i32/i32 (+ seq (dec cnt))))
           (jlog/advance-anchor! log seq)))
-      (jlog-write! ds seq jlog/K_ABORT 0 (byte-array 0) cnt))
+      (jlog-write! ds seq jlog/K_ABORT 0 (eve.host/byte-array 0) cnt))
     (jlog-drop-pending! ds)))
 
 (defn- jlog-anchor-fresh!
