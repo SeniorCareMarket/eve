@@ -156,11 +156,20 @@ namespace eve_slab {
 
 ;; The fused primitive: the compare in place, in C++ over the region the slab offset names —
 ;; no read-back copy (the protocol adapter's default reads the bytes out and compares arrays).
+;; The base address a fused primitive works on, or nil: a Lustre region (its atomics are fcntl locks) and a region of
+;; a class grown in place (eve.deftype-proto.alloc's GrownRegion: parts in separate memory, no base address) keep
+;; eve.mem's portable forms. MEASURED 2026-12-04 ET: a grown class's bitmap handed the C++ scan a nil base — "Objects
+;; of type 'nil' do not support the 'number_like' behavior" — and ended eve.atom-block-test's hundred thousand atoms
+;; on jank (passed at a6f140a, before heap classes grew in place; failed from 9eb8df3).
+(defn fused-base
+  [r]
+  (when-not (eve.region/lustre-region? r) (eve.region/region-base r)))
+
 (defn bytes-equal-in-region?
   [r off b]
-  (if (eve.region/lustre-region? r)
-    (eve.encoding/bytes= (eve.mem/-read-bytes r off (eve.host/alength b)) b)
-    (== 1 (cpp/eve_slab.bytes_equal (eve.region/region-base r) (long off) b))))
+  (if-let [base (fused-base r)]
+    (== 1 (cpp/eve_slab.bytes_equal base (long off) b))
+    (eve.encoding/bytes= (eve.mem/-read-bytes r off (eve.host/alength b)) b)))
 
 (defmacro bytes-equal-at?
   "Do the (alength b) bytes at slab-off + field-off equal byte array b.
@@ -218,21 +227,21 @@ namespace eve_slab {
 
 (defn bitmap-find-free*
   [r bm-off total-bits start-bit]
-  (if (eve.region/lustre-region? r)
-    (eve.mem/imr-bitmap-find-free r bm-off total-bits start-bit)
-    (cpp/eve_slab.bitmap_find_free (eve.region/region-base r) (long bm-off) (long total-bits) (long start-bit))))
+  (if-let [base (fused-base r)]
+    (cpp/eve_slab.bitmap_find_free base (long bm-off) (long total-bits) (long start-bit))
+    (eve.mem/imr-bitmap-find-free r bm-off total-bits start-bit)))
 
 (defn bitmap-alloc-cas!*
   [r bm-off bit]
-  (if (eve.region/lustre-region? r)
-    (eve.mem/imr-bitmap-alloc-cas! r bm-off bit)
-    (== 1 (cpp/eve_slab.bitmap_alloc_cas (eve.region/region-base r) (long bm-off) (long bit)))))
+  (if-let [base (fused-base r)]
+    (== 1 (cpp/eve_slab.bitmap_alloc_cas base (long bm-off) (long bit)))
+    (eve.mem/imr-bitmap-alloc-cas! r bm-off bit)))
 
 (defn bitmap-free!*
   [r bm-off bit]
-  (if (eve.region/lustre-region? r)
-    (eve.mem/imr-bitmap-free! r bm-off bit)
-    (== 1 (cpp/eve_slab.bitmap_free (eve.region/region-base r) (long bm-off) (long bit)))))
+  (if-let [base (fused-base r)]
+    (== 1 (cpp/eve_slab.bitmap_free base (long bm-off) (long bit)))
+    (eve.mem/imr-bitmap-free! r bm-off bit)))
 
 (defmacro bitmap-find-free
   "The first clear bit at or after start-bit of the total-bits bitmap at

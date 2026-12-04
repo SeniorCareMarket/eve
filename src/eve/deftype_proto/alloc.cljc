@@ -384,6 +384,19 @@
        (-plain-store-u8! [_ off v]
          (let [i (part-at starts off)] (mem/-plain-store-u8! (aget parts i) (- (long off) (aget starts i)) v))))
 
+     (defn contiguous-at
+       "[region off]: a region whose own memory holds the LEN bytes at OFF of region R in one piece — R itself, or the
+        part of a grown region (GrownRegion) holding them — or nil when they span two parts (a coalescing block across
+        a growth boundary). For a caller that works on a region's mapping directly (jank's typed views)."
+       [r off len]
+       (if (instance? GrownRegion r)
+         (let [off (long off)
+               ^ints st (field ^GrownRegion r starts)
+               i (part-at st off)]
+           (when (<= (+ off (long len)) (part-end st (field ^GrownRegion r size) i))
+             [(aget ^objects (field ^GrownRegion r parts) (int i)) (- off (aget st (int i)))]))
+         [r off]))
+
      (deftype JvmSlabCtx
        [^objects regions         ;; IMemRegion[6+] — one per slab class (data files)
         ^objects bitmap-regions  ;; IMemRegion[6+] — one per slab class (bitmap files)
@@ -566,8 +579,18 @@
          (let [class-idx (decode-class-idx slab-offset)
                block-idx (decode-block-idx slab-offset)
                base      (+ (aget data-offsets class-idx)
-                            (* block-idx (aget block-sizes class-idx)))]
-           [(aget regions class-idx) (+ base field-off)])))
+                            (* block-idx (aget block-sizes class-idx)))
+               g         (+ base field-off)
+               region    (aget regions class-idx)]
+           ;; a bitmap class grown in place: the part holding the block (its blocks lie in one part), so a caller that
+           ;; works on a region's own mapping gets one that has it (jank's in-place compare and typed views take the
+           ;; region's base address: a GrownRegion has none). A coalescing block may span two parts: the grown region,
+           ;; whose word ops find the part (an aligned word lies in one).
+           (if (and (instance? GrownRegion region) (not (== class-idx OVERFLOW_CLASS_IDX)))
+             (let [^ints st (field ^GrownRegion region starts)
+                   i (part-at st g)]
+               [(aget ^objects (field ^GrownRegion region parts) (int i)) (- g (aget st (int i)))])
+             [region g]))))
 
      ;; The allocator: JvmSlabCtx's -sio-alloc! / -sio-free!, and what a host's
      ;; slab-io calls for a domain directly (eve.slab-io alloc! / free!). Its
