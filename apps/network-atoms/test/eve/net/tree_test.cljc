@@ -111,5 +111,5 @@
 (deftest a-scalar-is-never-read-as-a-slot
   (doseq [x [nil true false 0 -1 2147483647 4294967296 2.5 "" "s" (apply str (repeat 61 "a")) :k :ns/k 'sym \c]]
     (let [bs (snap/serialize-scalar x)]
-      (is (not (snap/ref-slot? bs)) (pr-str x))
+      (is (not (snap/slot? bs)) (pr-str x))
       (is (= x (snap/unserialize bs)) (pr-str x)))))

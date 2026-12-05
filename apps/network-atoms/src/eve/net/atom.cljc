@@ -301,7 +301,7 @@
           (let [{:keys [key rec blocks]} (if-let [t (tree-of ra)]
                                            ((:encode t) v (:rec h) (fn [x] (contains? (:counts (st ra)) x)))
                                            (let [[r acc] (codec/encode-rec v (:rec h))] {:key (codec/rec-key r) :rec r :blocks acc}))]
-            {:kb kb :vb (snap/ref-slot key) :sk sk :key key :rec rec :val v :blocks blocks})
+            {:kb kb :vb (snap/slot key) :sk sk :key key :rec rec :val v :blocks blocks})
           {:kb kb :vb (snap/trunk-bytes v) :sk sk :key nil :rec nil :val v})))))
 
 (defn- image-fn
@@ -329,7 +329,7 @@
                          parsed)
         now-kbs (set (map :kb parsed))
         removed (filterv (fn [[_ e]] (not (contains? now-kbs (:kb e)))) held)
-        roots (keep (fn [{:keys [x]}] (when (snap/ref? x) (second x))) changed)
+        roots (keep (fn [{:keys [x]}] (when (snap/by-content? x) (second x))) changed)
         skel (snap/skeleton-keys (:skeleton-blob dr))]
     (r/then (hydrate-step ra skel (or (:imgs s) {}))
             (fn [imgs]
@@ -338,7 +338,7 @@
                         (let [get-block (fn [k] (or (get imgs k) (throw (ex-info "eve.net.atom: a block not fetched" {:key k}))))
                               read1 (fn [{:keys [kb vb k x]}]
                                       (let [sk (b/hex (prim/xxh3-128 kb))]
-                                        (if (snap/ref? x)
+                                        (if (snap/by-content? x)
                                           (let [rk (second x)
                                                 [v rec] (if t
                                                           [((:open t) cfg rk) nil]
@@ -398,11 +398,11 @@
   [cfg blob cache]
   (let [entries (if (and (seq blob) (<= 8 (count blob))) (snap/unframe blob) [])
         parsed (map (fn [[kb vb]] [(snap/trunk-value kb) (snap/unserialize vb)]) entries)
-        roots (keep (fn [[_ v]] (when (snap/ref? v) (second v))) parsed)]
+        roots (keep (fn [[_ v]] (when (snap/by-content? v) (second v))) parsed)]
     (r/then (fetch-tree-step cfg roots cache {})
             (fn [cache]
               (let [get-block (fn [k] (or (get cache k) (throw (ex-info "eve.net.atom: a block not fetched" {:key k}))))
-                    value (into {} (map (fn [[k v]] [k (if (snap/ref? v) (first (codec/decode-rec (b/unhex (second v)) get-block)) v)]) parsed))
+                    value (into {} (map (fn [[k v]] [k (if (snap/by-content? v) (first (codec/decode-rec (b/unhex (second v)) get-block)) v)]) parsed))
                     reached (loop [ks (vec roots) seen #{}]
                               (if (empty? ks) seen
                                   (let [k (peek ks)]

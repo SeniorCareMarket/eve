@@ -112,7 +112,7 @@
 (deftest a-non-canonical-tree-is-refused
   (let [[_ s p] (setup)
         kb (snap/trunk-bytes :x)
-        blob-of (fn [k] (snap/frame [[kb (snap/ref-slot k)]]))
+        blob-of (fn [k] (snap/frame [[kb (snap/slot k)]]))
         {:keys [root blocks]} (codec/encode [1 2])
         img (get blocks root)
         ;; the vector root with its count off by one: decodes as blocks, is not the image the codec writes for it

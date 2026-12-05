@@ -1,6 +1,6 @@
 # The network atom's wire
 
-The protocol between a network atom (`eve.net.atom`, and ValueScript's `vs.net.remote-atom`) and a broker: the
+The protocol between a network atom (`eve.net.atom`, on ValueScript too: `vs.atom/at`'s `:net` rung) and a broker: the
 routes, their bodies and answers, the blob formats, and the rules for the object store the blobs live in. Every client
 and every broker in eve tests against it. Its executable form on eve's side is `eve.net.broker` (§3), wrapped with an
 in-process object store by `test/eve/net/stand_in.cljc` and driven by `test/eve/net/wire_test.cljc` and
@@ -82,7 +82,7 @@ one presigned GET each, the batch at once (VSv1's phase 4: every branch resident
 `{type "root-changed", atom_id, root_key, epoch, delta_keys [], root_blob? (when its base64 is ≤ 4096 characters),
 skeleton_blob?, skeleton_sha?, freelist_sha?}`, sent to every socket watching the atom after a successful cas-root. A
 client may send `{type "ping"}`. A peer takes the pushed skeleton in (eve.net.atom/on-push!; ValueScript's
-vs.atom/on-push!): the branch blocks it lacks are fetched from the store before its next deref. The broker never
+vs.atom/net-on-push!): the branch blocks it lacks are fetched from the store before its next deref. The broker never
 serves a block: every peer fetches the blocks it reads from the store itself.
 
 ## 7. The blob wire
@@ -130,15 +130,11 @@ serves a block: every peer fetches the blocks it reads from the store itself.
 * **Encryption** (optional, default on for network atoms): a block's body is AES-256-CTR under the per-block HKDF key
   (`eve.net.crypto`); the key (`<sha>`) stays the plaintext's SHA.
 
-**The codec fold (trunk consolidation, Nov 14 2026).** Its one surviving wire change, inside the root blob's
-entry forms (its second — a collection entry as a whole-image reference — is deleted: a collection entry is its root
-block's slot, above):
-
-1. **Scalar entries are the trunk's canonical scalar bytes** (eve.codec/value->eve-bytes), not the
-   hand-copied fast-tag forms. Byte forms change for: nil (was [0xEE 0xDB 0], now empty), keyword and
-   symbol (dedicated trunk tags 0x07–0x0D), and integers outside int32 (trunk INT64 tag 0x0F; the old
-   hand copy used tag 7 with the same 8-byte little-endian payload). int32, double, string, boolean
-   and char forms are byte-identical to before.
+**The codec fold (trunk consolidation, Nov 14 2026).** Its one wire change, inside the root blob's entry forms:
+**scalar entries are the trunk's canonical scalar bytes** (eve.codec/value->eve-bytes), not the hand-copied fast-tag
+forms. Byte forms change for: nil (was [0xEE 0xDB 0], now empty), keyword and symbol (dedicated trunk tags
+0x07–0x0D), and integers outside int32 (trunk INT64 tag 0x0F; the old hand copy used tag 7 with the same 8-byte
+little-endian payload). int32, double, string, boolean and char forms are byte-identical to before.
 
 Trust: a fetched block is believed iff its SHA-256 is its key (the store's address check; a set root's XOR 0xEE…).
 A reader that decodes a tree (eve.net.atom's own read) checks it canonical first (MD-2's rule, eve.net.codec

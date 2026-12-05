@@ -14,7 +14,7 @@
    value. The root key is the hex SHA-256 of the blob.
 
    `snapshot` writes one (every collection encoded whole, for a writer with no record: eve.net.gateway); `entries`,
-   `ref-keys` and `value-of` read one."
+   `root-keys` and `value-of` read one."
   (:require [eve.net.bytes :as b]
             [eve.net.codec :as codec]
             [eve.codec :as ec]
@@ -22,8 +22,8 @@
             [eve.host :as host]))
 
 (def MAGIC 0x56534E50)
-(def REF-SIZE "a collection reference: the kernel's 64-byte slot" 64)
-(def REF-VERSION "the slot's VERSION byte @22 (ExtCID v3)" 3)
+(def SLOT-SIZE "a collection entry: the kernel's 64-byte slot" 64)
+(def VERSION "the kernel slot's VERSION byte @22" 3)
 
 ;; ── the byte bridge: eve.codec speaks the host's byte arrays; eve.net speaks byte vectors (0..255) ──
 
@@ -43,20 +43,20 @@
 
 ;; ── references by content: the kernel's slot ──
 
-(defn ref-slot
+(defn slot
   "the 64-byte slot naming the root block under key (64 hex: its SHA-256, a set root's XOR 0xEE…) by content"
   [key-hex]
-  (b/join [(repeat 22 0) [REF-VERSION 0] (b/u32le 1) (repeat 4 0) (b/unhex key-hex)]))
+  (b/join [(repeat 22 0) [VERSION 0] (b/u32le 1) (repeat 4 0) (b/unhex key-hex)]))
 
 (defn slot-key "the key a slot carries @32" [slot] (b/hex (subvec (vec slot) 32 64)))
 
-(defn ref-slot?
+(defn slot?
   "is bs a reference by content: 64 bytes, page-CID and inner offset zero, VERSION 3, FLAGS ACTIVE alone, a key @32"
   [bs]
   (let [v (vec bs)]
-    (and (= REF-SIZE (count v))
+    (and (= SLOT-SIZE (count v))
          (every? zero? (subvec v 0 22))
-         (= REF-VERSION (nth v 22)) (zero? (nth v 23))
+         (= VERSION (nth v 22)) (zero? (nth v 23))
          (= 1 (b/read-u32le v 24)) (zero? (b/read-u32le v 28))
          (not (every? zero? (subvec v 32 64))))))
 
@@ -87,13 +87,13 @@
           (recur ve (dec k) (conj out [(subvec v (+ i 4) ke) (subvec v (+ ke 4) ve)])))))))
 
 (defn unserialize
-  "the value a serial form names, or [::ref key] for a collection (the kernel's slot naming its root block). A 256-byte
+  "the value a serial form names, or [::block key] for a collection (the kernel's slot naming its root block). A 256-byte
    reference — the whole-image reference of the Nov 14 fold, or the band root before it — is refused: that atom restarts
    at genesis"
   [bs]
   (let [v (vec bs) n (count v)]
     (cond
-      (ref-slot? v) [::ref (slot-key v)]
+      (slot? v) [::block (slot-key v)]
       (= 256 n) (throw (ex-info "snapshot: a 256-byte collection reference, written before the per-block layout; restart this atom at genesis"
                                 {:type :old-reference}))
       :else (trunk-value v))))
@@ -103,7 +103,7 @@
   [blob]
   (boolean (and (seq blob) (<= 8 (count blob)) (some (fn [[_ vb]] (= 256 (count vb))) (unframe blob)))))
 
-(defn ref? "is x a reference by content (unserialize's [::ref key])" [x] (and (vector? x) (= ::ref (first x))))
+(defn by-content? "is x a reference by content (unserialize's [::block key])" [x] (and (vector? x) (= ::block (first x))))
 
 (defn- collection? [v] (or (map? v) (vector? v) (set? v) (seq? v)))
 
@@ -111,7 +111,7 @@
   "[the serial form of v, the blocks a collection value needs ({key image})]: a collection encoded whole (eve.net.codec)"
   [v]
   (if (collection? v)
-    (let [{:keys [root blocks]} (codec/encode v)] [(ref-slot root) blocks])
+    (let [{:keys [root blocks]} (codec/encode v)] [(slot root) blocks])
     [(serialize-scalar v) {}]))
 
 (defn snapshot
@@ -125,21 +125,21 @@
     {:blob blob :key (b/hex (prim/sha256 blob)) :blocks (apply merge {} (map :blocks parts))}))
 
 (defn entries
-  "the [key value] pairs of a VSNP blob, each scalar read and each collection [::ref key]; none for an empty or short
+  "the [key value] pairs of a VSNP blob, each scalar read and each collection [::block key]; none for an empty or short
    blob"
   [blob]
   (if (and (seq blob) (<= 8 (count blob)))
     (map (fn [[kb vb]] [(unserialize kb) (unserialize vb)]) (unframe blob))
     []))
 
-(defn ref-keys "the keys of the collections a VSNP blob's entries name: the roots a reader fetches" [blob]
-  (keep (fn [[_ v]] (when (ref? v) (second v))) (entries blob)))
+(defn root-keys "the keys of the collections a VSNP blob's entries name: the roots a reader fetches" [blob]
+  (keep (fn [[_ v]] (when (by-content? v) (second v))) (entries blob)))
 
 (defn value-of
   "the map a VSNP blob names, each collection decoded from its blocks through get-block, a function of a key hex → its
    image (bytes the store addressed by that key: their SHA-256 is the key, checked by the fetch)"
   [blob get-block]
-  (into {} (map (fn [[k v]] [k (if (ref? v) (codec/value-of-band (b/unhex (second v)) get-block) v)]) (entries blob))))
+  (into {} (map (fn [[k v]] [k (if (by-content? v) (codec/value-of-band (b/unhex (second v)) get-block) v)]) (entries blob))))
 
 ;; ── the skeleton (WIRE.md §4) ──
 
