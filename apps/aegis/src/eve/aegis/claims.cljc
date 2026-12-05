@@ -9,9 +9,13 @@
                [:key k :value v]  (key-assoc / dissoc)  [:lockbox lb]  (a lockbox write)}
    A claim carries no opening. An append (:p/merkle-tail-append), a key-assoc and a key-dissoc bind the digests of the
    atom's state before and after the write (the caller's old_key / new_key) as their two roots, and the evaluator reads
-   the write itself from those two states — the append through ctx :append-of, the map write through ctx :map-of; a
-   session is read in the registry's value (ctx :session-registry), a remote atom's member in that atom's value (ctx
-   :cross-atom). A claim carrying :siblings, a :witness (the retired frontier, key-assoc, key-dissoc and remote-atom
+   the write itself through its context — the append through ctx :append-of, the map write through ctx :map-of (the
+   key's entry on each side and whether the rest of the map is unchanged: a path check, never a whole-map compare); a
+   session is read in the registry (ctx :session-registry), a remote atom's member in that atom (ctx :cross-atom). The
+   broker builds that context from the write's REGION OPENING (atom.broker aegis/docs/extcid-v3/FORMAT.md §2.9: the
+   images of the blocks a walk from each root enters down the claimed paths, sent BESIDE the claim), never from a
+   stored state; the context's maps and sets then hold exactly the entries the opening proves, at the keys this
+   namespace reads. A claim carrying :siblings, a :witness (the retired frontier, key-assoc, key-dissoc and remote-atom
    openings) or a session auth's :opening (the retired registry opening) is refused :malformed.
    and   :auth    {:kind :ed25519 :sig}                  a named branch: the principal's signature over the digest
                   {:kind :ballot :token-pk :token-sig :sig} (eve.aegis.ballot/spend)   anonymous, Option 1
@@ -27,10 +31,13 @@
                                                                              string segments — holds old-count records
                                                                              before the write and new-count after;
                                                                              leaf is the record leaf of the last)
-                 :map-of (fn [path] {:old m :new m'})                       (a key-assoc / key-dissoc, read from the
-                                                                             two states: the map at path — string
-                                                                             segments, as :append-of's — before the
-                                                                             write ({} where there is none) and after)
+                 :map-of (fn [path k] {:old e :new e' :others-unchanged b}) (a key-assoc / key-dissoc, a path check:
+                                                                             the map at path — string segments, as
+                                                                             :append-of's — at the key k before and
+                                                                             after the write, each e {:present bool
+                                                                             :value v}, and whether every other entry
+                                                                             of the map is unchanged; nil where the
+                                                                             new state holds no map there)
                  :digest-of (fn [v] digest)                                 (the 32-byte block digest of a value the
                                                                              evaluator read from this context: a
                                                                              :groups roster, an :issuers record, the
@@ -165,7 +172,10 @@
           {:aegis {:spent {} :ballot-spends {}}}
           (branches spec)))
 
-(def RELEASE "eve.aegis.claims 1 (2026-10-23)")
+(def RELEASE
+  "the evaluator release a spec id binds. 2 (2026-12-05): ctx :map-of is a path check (the key's entry and the rest
+   unchanged), read from the write's region opening (FORMAT.md §2.9); 1 (2026-10-23) compared the whole map"
+  "eve.aegis.claims 2 (2026-12-05)")
 
 (defn release-hash "SHA-256 of the evaluator release identifier" [] (crypto/sha256 (b/utf8 RELEASE)))
 
@@ -270,22 +280,24 @@
     :p/semaphore-membership nil ; the anonymous gate is checked with the ACL below
 
     (:p/key-assoc :p/key-dissoc)
-    ;; read like an append: the map at the path in the two states (ctx :map-of); the claim's roots are the two state
-    ;; digests, bound by the caller (the gate's :claim/state-roots)
+    ;; a path check (release 2): the map at the path read at the claim's key in the two states (ctx :map-of) — the
+    ;; key's entry before and after, and whether every other entry is unchanged; never the whole map. The claim's roots
+    ;; are the two state digests, bound by the caller (the gate's :claim/state-roots)
     (let [k (when (some? (:key claim)) (seg (:key claim))) v (:value claim)
           read-map (:map-of ctx)
-          m (when read-map (read-map (mapv seg (:path-vec args))))
-          old (:old m) new (:new m)]
+          m (when (and read-map (string? k)) (read-map (mapv seg (:path-vec args)) k))
+          old (:old m) new (:new m) ps (path-string (:path-vec args))]
       (cond (not (string? k)) (fail :no-key)
             (and (= name :p/key-assoc) (not (hex-pubkey? v))) (fail :member-value-not-a-key)
-            (not (and (map? old) (map? new))) (fail :no-map-state {:path (path-string (:path-vec args))})
+            (not (and (map? old) (map? new))) (fail :no-map-state {:path ps})
             (= name :p/key-assoc)
-            (cond (contains? old k) (fail :key-present {:key k})
-                  (not= new (assoc old k v)) (fail :map-change {:path (path-string (:path-vec args))})
+            (cond (true? (:present old)) (fail :key-present {:key k})
+                  (not (and (true? (:present new)) (= v (:value new)) (true? (:others-unchanged m))))
+                  (fail :map-change {:path ps})
                   :else nil)
             :else
-            (cond (not (contains? old k)) (fail :key-absent {:key k})
-                  (not= new (dissoc old k)) (fail :map-change {:path (path-string (:path-vec args))})
+            (cond (not (true? (:present old))) (fail :key-absent {:key k})
+                  (or (true? (:present new)) (not (true? (:others-unchanged m)))) (fail :map-change {:path ps})
                   :else nil)))
 
     :p/lockbox-write
@@ -494,14 +506,18 @@
         {:old-count (count o) :new-count (count n) :leaf (when (seq n) (record-leaf schema (peek n)))}))))
 
 (defn map-of
-  "ctx :map-of for a key-assoc / key-dissoc between the state values old and new (THE CONTEXT above): (fn [segs] {:old
-   m :new m'}) — the map at the branch's path, given as string segments and read at the state's keywords, before the
-   write ({} where old holds none) and after; nil where new holds no map there"
+  "ctx :map-of for a key-assoc / key-dissoc between two state values old and new held whole (THE CONTEXT above; a
+   broker builds it from the region opening instead): (fn [segs k] {:old e :new e' :others-unchanged b}) — the map at
+   the branch's path, given as string segments and read at the state's keywords ({} where old holds none), at the key
+   k: e {:present bool :value v} on each side, and whether every other entry is equal; nil where new holds no map there"
   [old new]
-  (fn [segs]
+  (fn [segs k]
     (let [p (kpath segs)
-          o (get-in old p) n (get-in new p)]
-      (when (map? n) {:old (if (map? o) o {}) :new n}))))
+          o (get-in old p) n (get-in new p)
+          entry (fn [m] (if (contains? m k) {:present true :value (get m k)} {:present false}))]
+      (when (map? n)
+        (let [o (if (map? o) o {})]
+          {:old (entry o) :new (entry n) :others-unchanged (= (dissoc o k) (dissoc n k))})))))
 
 ;; Every signer answers {:claim c :principal-commit pc}: the signed claim, and the principal commitment the evaluator's
 ;; verdict will carry (the ns docstring's THE VERDICT) — what the client attests the record with.
