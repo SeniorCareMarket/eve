@@ -18,7 +18,11 @@ here and its result line is quoted beside it.*
 
 ## 1. The correspondence
 
-The store is the slab; the broker is the journal and the root table. Sources: `doc/jlog-redo-spec.md` (§ numbers
+The store is the slab; the broker is the journal and the root table. The broker arbitrates the root pointer (`cas-root`)
+and distributes each new root and its skeleton to the peers over the watch socket (WIRE §6); it never serves a block.
+Every peer fetches the blocks it reads from the store itself, by SHA (operator, 2026-12-05: "The atom broker is mostly
+just for arbitrating the root pointer and distributing root pointer and skeleton updates via websocket"). A block's
+hash is XXH3-128 everywhere (eve, VSv1 and VSv2); a 32-bit hash is only a truncated view of it, kept for cohost. Sources: `doc/jlog-redo-spec.md` (§ numbers
 below), `doc/atom-domains.md`, `doc/network-atoms/WIRE.md`.
 
 | disk (eve domain + jlog v2) | network (store + atom broker) |
@@ -61,7 +65,10 @@ Durable Object broker under workerd (`valuescript test/hosts/workerd/`), then th
 disk seating moves the clock into a shared atom (`seat-clock!`) and each ref's cell and commit lock into its own domain
 (`make-ref :seat`). NTM is the same seating on network atoms: the clock is a network atom; each ref's cell and its lock
 are network atoms, each ref on its own broker (its own Durable Object). There is no coordinator: every peer runs the
-same lock / validate / claim / install code against the atoms, as threads do against refs.
+same lock / validate / claim / install code against the atoms, as threads do against refs. Each peer reads a ref's cell
+by fetching its blocks from the store; it learns new roots and skeletons from the brokers' watch pushes (a peer without
+a socket derefs). An earlier STM-over-network run in this campaign was locally simulated, "probably using the fake network semantics"
+(operator, 2026-12-05; not yet located and re-derived); the N checks are built on the store-fetching peers and replace it.
 
 | # | semantic | disk/memory test | network check |
 |---|---|---|---|
