@@ -35,13 +35,26 @@
 
    The wire and store exchanges are STEPS (eve.net.run), run over the handle's platform — by default the host's own
    (eve.net.platform: a Clojure-like host plugs in its http adapter, adapters/http, and gets the rest from eve). Every
-   operation is synchronous on every host: deref and swap! answer the value, never a promise. Config: eve.net.wire's {:endpoint :domain-id :atom-id :api-key}, plus :gak to encrypt (eve.net.blobs)."
+   operation is synchronous on every host: deref and swap! answer the value, never a promise. Config: eve.net.wire's {:endpoint :domain-id :atom-id :api-key}, plus :gak to encrypt (eve.net.blobs).
+
+   THE NETWORK TIER (U7–U9, eve.net.lazy; 2026-12-05). A collection entry may be a BLOCK TREE (eve.net.snapshot v4:
+   eve.net.codec's blocks, the kernel's layouts, each under its own key). deref answers such an entry as a lazy
+   collection over the handle's tier — no block fetched; `get` / `nth` fault in their path, a miss fetches its
+   siblings in the same batch, a vector read fetches the next chunk ahead — so deref fetches the snapshot alone. The
+   writer writes block trees under :layout :tree in the config (the default, :trunk, writes trunk images: a reader of
+   v3 alone refuses a v4 reference); either reader reads both. :siblings, :ahead, :ahead-depth and :ahead-blocks tune
+   the tier (eve.net.lazy). A swap whose f returns a lazy collection unchanged keeps its root key (nothing re-imaged,
+   nothing fetched); one that changes it realizes it first (eve.net.lazy's consuming operations). NAMED LIMIT: a tree
+   entry's retired keys are its root, not the inner blocks it no longer shares — the store keeps them (the broker
+   deletes none today; s3_delete is the port plan's U13)."
   (:refer-clojure :exclude [deref swap! reset! compare-and-set!])
   (:require [eve.net.run :as r]
             [eve.net.wire :as wire]
             [eve.net.blobs :as blobs]
             [eve.net.snapshot :as snap]
             [eve.net.graft :as graft]
+            [eve.net.codec :as codec]
+            [eve.net.lazy :as lazy]
             [eve.net.platform :as platform]
             [eve.net.bytes :as b]
             [eve.read-region :as rr]
@@ -79,7 +92,10 @@
    (NetAtom. cfg platform
              (atom {:value nil :root-key nil :epoch 0 :lease-id nil :lease-at 0 :blocks {}
                     :entries nil
+                    :tier (lazy/tier cfg platform)
                     :rng (r/rng (or (:seed platform) 1))}))))
+
+(defn tier "the handle's block tier (eve.net.lazy): its stats, the blocks it holds" [ra] (:tier (clojure.core/deref (.-state ra))))
 
 (defn- run [ra step] (r/run (.-platform ra) step))
 (defn- now [ra] ((or (:now-ms (.-platform ra)) (fn [] 0))))
@@ -90,7 +106,7 @@
 
 (def snapshot "{:blob :key :blocks} of a map (eve.net.snapshot/snapshot)" snap/snapshot)
 
-(defn- collection? [v] (or (map? v) (vector? v) (set? v) (seq? v)))
+(defn- collection? [v] (or (lazy/lazy? v) (map? v) (vector? v) (set? v) (seq? v)))
 
 ;; ── the fetch walk's seen-set: key folds, not keys (merkle plan §6/§8.2, Phase 7) ────────────────────────────────
 ;; The walk only ever asks membership of `reached`, but keyed by the 64-char hex block keys the set retained
@@ -181,6 +197,15 @@
       (r/done cache)
       (r/then (blobs/fetch-blocks cfg want) (fn [got] (r/done (merge cache got)))))))
 
+(defn- tree-step
+  "a step answering cache with every block of the trees under keys ks fetched: a level a batch (eve.net.codec's
+   child keys), each block checked against its key — a tree read whole (value-step: a gateway reads a writer's value)"
+  [cfg ks cache]
+  (if (empty? ks)
+    (r/done cache)
+    (r/then (fetch-images-step cfg ks cache)
+            (fn [cache] (tree-step cfg (vec (distinct (mapcat (fn [k] (codec/child-keys (get cache k))) ks))) cache)))))
+
 (defn- decode-image
   "a fetched trunk image, checked before its value is trusted: the fetch checked its address (SHA-256 = the
    key, eve.net.blobs); here the image must decode and re-encode to itself — the canonical form's check, the
@@ -203,22 +228,48 @@
 ;; value no longer reaches (the retired keys). An unchanged entry is never re-imaged: its value compares equal
 ;; and its image key — the SHA-256 of its canonical bytes — is its digest.
 
+(defn- same-value?
+  "is v the value entry record h holds: the identical one, a lazy collection over the same root, or (neither lazy) an
+   equal one — never a comparison that would read a lazy collection whole"
+  [h v]
+  (and h (let [x (:val h)]
+           (or (identical? v x)
+               (if (or (lazy/lazy? v) (lazy/lazy? x))
+                 (and (lazy/lazy? v) (lazy/lazy? x) (= (lazy/root-key v) (lazy/root-key x)))
+                 (= v x))))))
+
+(defn- kind-of [v] (cond (lazy/lazy? v) (lazy/kind v) (map? v) :map (set? v) :set (vector? v) :vec :else :list))
+
+(defn- lazy-known "eve.net.codec's known: a lazy collection is its root's band, its blocks in the store already" [x]
+  (when (lazy/lazy? x) {:band (b/unhex (lazy/root-key x))}))
+
 (defn- image-of-entry
   "the entry record of k → v, against the held entries: an unchanged value keeps its record (no imaging, no
-   hashing — equality is the digest comparison's front door); a changed or new collection is imaged whole and
-   addressed by its SHA-256; a scalar is its trunk bytes inline"
-  [held k v]
+   hashing — equality is the digest comparison's front door); a lazy collection is a tree reference to its root (its
+   blocks the store's already); a changed or new collection is, under tree? (:layout :tree), its block tree
+   (eve.net.codec: :tree its blocks, each under its key; a lazy collection inside it kept at its root), else imaged
+   whole and addressed by its SHA-256 (a lazy collection inside it realized first); a scalar is its trunk bytes inline"
+  [tree? held k v]
   (let [h (get held k)]
-    (if (and h (= v (:val h)))
+    (if (same-value? h v)
       h
       (let [kb (snap/trunk-bytes k)
             sk (b/hex (prim/xxh3-128 kb))]
-        (if (collection? v)
-          (let [img (snap/trunk-bytes v) ik (b/hex (prim/sha256 img))]
+        (cond
+          (lazy/lazy? v)
+          {:kb kb :vb (snap/tree-slot (lazy/root-key v) (lazy/kind v)) :sk sk :img (lazy/root-key v) :tree? true :val v}
+          (and tree? (collection? v))
+          (let [[rec acc] (codec/encode-rec v nil lazy-known)
+                ik (codec/rec-key rec)]
+            (if (and h (= ik (:img h)))
+              h
+              {:kb kb :vb (snap/tree-slot ik (kind-of v)) :sk sk :img ik :tree? true :tree acc :val v}))
+          (collection? v)
+          (let [img (snap/trunk-bytes (lazy/realize v)) ik (b/hex (prim/sha256 img))]
             (if (and h (= ik (:img h)))
               h
               {:kb kb :vb (snap/ref-slot ik) :sk sk :img ik :img-bytes img :val v}))
-          {:kb kb :vb (snap/trunk-bytes v) :sk sk :img nil :val v})))))
+          :else {:kb kb :vb (snap/trunk-bytes v) :sk sk :img nil :val v})))))
 
 (defn- img-counts "the {image key → count} an entries map names" [entries]
   (frequencies (keep :img (vals entries))))
@@ -249,17 +300,25 @@
                           parsed)
         now-kbs (set (map :kb parsed))
         removed (filterv (fn [[_ e]] (not (contains? now-kbs (:kb e)))) held)
-        ref-keys (keep (fn [{:keys [vb]}] (let [x (snap/unserialize vb)] (when (snap/ref? x) (second x)))) changed)]
+        ref-keys (keep (fn [{:keys [vb]}] (let [x (snap/unserialize vb)] (when (snap/ref? x) (second x)))) changed)
+        ;; the snapshot's tree roots: one root's siblings (eve.net.lazy's batch on a miss)
+        roots (vec (keep (fn [{:keys [vb]}] (let [x (snap/unserialize vb)] (when (snap/tree? x) (second x)))) parsed))
+        tier (:tier s)]
     (r/then (fetch-images-step cfg ref-keys (:blocks s))
             (fn [cache]
               (let [decode (fn [{:keys [kb vb k]}]
                              (let [x (snap/unserialize vb)
                                    sk (b/hex (prim/xxh3-128 kb))]
-                               (if (snap/ref? x)
+                               (cond
+                                 (snap/ref? x)
                                  (let [ik (second x)
                                        img (or (get cache ik) (throw (ex-info "eve.net.atom: an image not fetched" {:key ik})))]
                                    [k {:kb kb :vb vb :sk sk :img ik :val (decode-image ik img)}])
-                                 [k {:kb kb :vb vb :sk sk :img nil :val x}])))
+                                 ;; a block tree: a lazy collection over the tier, nothing fetched (U7)
+                                 (snap/tree? x)
+                                 [k {:kb kb :vb vb :sk sk :img (second x) :tree? true
+                                     :val (lazy/coll tier (second x) (nth x 2) (fn [] roots))}]
+                                 :else [k {:kb kb :vb vb :sk sk :img nil :val x}])))
                     fresh-entries (into {} (map decode changed))
                     gone-ks (set (map first removed))
                     entries (into {} (concat (remove (fn [[k _]] (or (gone-ks k) (contains? fresh-entries k))) held)
@@ -302,11 +361,19 @@
   [cfg blob cache]
   (let [entries (if (and (seq blob) (<= 8 (count blob))) (snap/unframe blob) [])
         parsed (map (fn [[kb vb]] [(snap/trunk-value kb) (snap/unserialize vb)]) entries)
-        roots (keep (fn [[_ v]] (when (snap/ref? v) (second v))) parsed)]
+        roots (keep (fn [[_ v]] (when (snap/ref? v) (second v))) parsed)
+        trees (keep (fn [[_ v]] (when (snap/tree? v) (second v))) parsed)
+        image (fn [cache k] (or (get cache k) (throw (ex-info "eve.net.atom: an image not fetched" {:key k}))))]
     (r/then (fetch-images-step cfg roots cache)
             (fn [cache]
-              (let [value (into {} (map (fn [[k v]] [k (if (snap/ref? v) (decode-image (second v) (or (get cache (second v)) (throw (ex-info "eve.net.atom: an image not fetched" {:key (second v)})))) v)]) parsed))]
-                (r/done {:value value :cache cache :reached (see-all (empty-reached) roots)}))))))
+              (r/then (tree-step cfg trees cache)
+                      (fn [cache]
+                        (let [value (into {} (map (fn [[k v]]
+                                                    [k (cond (snap/ref? v) (decode-image (second v) (image cache (second v)))
+                                                             (snap/tree? v) (codec/decode (second v) (= :set (nth v 2)) (fn [x] (image cache x)))
+                                                             :else v)])
+                                                  parsed))]
+                          (r/done {:value value :cache cache :reached (see-all (empty-reached) (concat roots trees))}))))))))
 
 (defn release!
   "releases the held lease, if any"
@@ -350,14 +417,18 @@
                                  (pr-str new-value))
                             {:type :not-a-map :value new-value})))
         held (or (:entries s) {})
-        entries (into {} (map (fn [[k v]] [k (image-of-entry held k v)])) new-value)
+        tree? (= :tree (:layout (.-cfg ra)))
+        entries (into {} (map (fn [[k v]] [k (image-of-entry tree? held k v)])) new-value)
         {:keys [fresh gone]} (recount held entries)
+        tree-roots (set (keep (fn [e] (when (:tree? e) (:img e))) (vals entries)))
+        ;; a block tree imaged by this swap: every block of it, each HEADed (the store holds the unchanged ones)
+        tree-blocks (apply merge {} (keep :tree (vals entries)))
         blob (snap/frame (map (fn [[_ e]] [(:kb e) (:vb e)]) (sort-by (fn [[_ e]] (:sk e)) entries)))
         key (b/hex (prim/sha256 blob))
         upload (into {} (map (fn [ik] [ik (or (some (fn [[_ e]] (when (= ik (:img e)) (:img-bytes e))) entries)
                                               (get (:blocks s) ik)
                                               (throw (ex-info (str "eve.net.atom: no image for the counted key " (subs ik 0 16) "…") {:key ik})))])
-                             fresh))
+                             (remove tree-roots fresh)))
         retired (vec (sort gone))
         old-key (:root-key dr)
         branch (vec (sort fresh))
@@ -372,7 +443,7 @@
                              :retired retired})
         gsha (b/hex (prim/sha256 gblob))
         cfg (.-cfg ra)]
-    (run ra (blobs/upload-blocks cfg (assoc upload key blob) {gsha gblob}))
+    (run ra (blobs/upload-blocks cfg (merge tree-blocks (assoc upload key blob)) {gsha gblob}))
     (let [res (run ra
                    (wire/cas-root cfg
                                   {:old-key old-key
@@ -386,8 +457,9 @@
       (release! ra)
       (if (= "ok" (:status res))
         (do
+          (clojure.core/swap! (:blocks (:tier s)) merge tree-blocks)
           (st! ra assoc :epoch (:epoch res) :root-key key :value new-value :entries
-               entries :blocks
+               (into {} (map (fn [[k e]] [k (dissoc e :tree)])) entries) :blocks
                (into {} (filter (fn [[ik _]] (pos? (get (img-counts entries) ik 0))))
                      (merge (:blocks (st ra)) upload)))
           {:status "ok" :value new-value})

@@ -1107,3 +1107,89 @@
     (cond (and (seq u) (= 0x3A (first u))) (keyword (utf8-text (subvec u 1)))
           (and (seq u) (= 1 (first u))) (symbol (utf8-text (subvec u 1)))
           :else (utf8-text u))))
+
+;; ── point reads: one key or one index through a tree, a block at a time (eve.net.lazy, U7 of the network-atoms port
+;; plan) ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+;; A lazy reader holds the blocks it has fetched and asks these for the next step of a path: which child a key's slice
+;; or an index's digit names in the block in hand. Each reads the one block it is given; none fetches.
+
+(defn- band-key "the key hex a band names, nil for an empty band" [bd] (when-not (empty-band? bd) (b/hex bd)))
+
+(defn band-read
+  "what a 32-byte band names: [:scalar v] (a scalar inline), [:block key-hex] (a value block or a collection root), or
+   nil for an empty band (no child)"
+  [bd]
+  (let [bd (vec bd)]
+    (when-not (empty-band? bd)
+      (let [s (scalar-of-band bd)] (if (= s ::none) [:block (b/hex bd)] [:scalar s])))))
+
+(defn image-text
+  "[true v] when img is a value block — v its string, keyword, symbol or char — else nil (a collection's block)"
+  [img]
+  (let [v (value-of-image (vec img))] (when (not= v ::none) [true v])))
+
+(defn root-read
+  "the shape of the collection root image img, fetched by key: {:t :map|:set|:list :n count :child key|nil}, or
+   {:t :vec :n count :shift s :tail-n n :tail key|nil :trie key|nil} (the vector's last 1..32 elements in its tail
+   node, the rest in full 32-element leaves under the trie; shift 0 when the trie is one leaf)"
+  [key img]
+  (let [img (root-image! (vec img)) tag (first img)]
+    (if (= tag T-VEC)
+      {:t :vec :n (b/read-u32le img 1) :shift (b/read-u32le img 5) :tail-n (b/read-u32le img 9)
+       :tail (band-key (band-at img 17)) :trie (band-key (band-at img (+ 17 SLOT)))}
+      {:t (cond (= tag T-LIST) :list (set-key? key img) :set :else :map)
+       :n (b/read-u32le img 1) :child (band-key (band-at img 5))})))
+
+(defn hamt-key
+  "[key-bytes hash] a map key or set element k is filed under (its slices: the hash's), or nil for a value no hamt
+   holds as a key"
+  [k]
+  (when (or (string? k) (keyword? k) (symbol? k) (number? k))
+    (let [kb (key-bytes k)] [kb (key-hash kb)])))
+
+(defn key-value "the key a hamt entry's key bytes name" [kb] (key-of-bytes (vec kb)))
+
+(defn- below "how many bits of bm are set below bit f" [bm f] (count (filter (fn [i] (bm-bit? bm i)) (range f))))
+
+(defn node-step
+  "one step of a key's path through the hamt node image img at shift (kb, h: hamt-key's): [:child key] when the key's
+   slice is a child node, [:entry band] when the slice is the key's own data entry, nil when the node holds no such
+   key"
+  [img kb h shift]
+  (let [img (vec img)
+        f (frag h shift)
+        dbm (bitmap-at img 5)
+        nbm (bitmap-at img 9)]
+    (cond
+      (bm-bit? nbm f) [:child (b/hex (band-at img (+ 13 (* SLOT (below nbm f)))))]
+      (bm-bit? dbm f) (let [i (below dbm f)
+                            p (loop [j 0 p (+ 13 (* SLOT (bm-count nbm)) (* 16 (bm-count dbm)))]
+                                (if (= j i) p (recur (inc j) (+ p 8 (b/read-u32le img p) SLOT))))
+                            kl (b/read-u32le img p)]
+                        (when (= (vec kb) (subvec img (+ p 4) (+ p 4 kl)))
+                          [:entry (band-at img (+ p 8 kl))]))
+      :else nil)))
+
+(defn node-read
+  "{:entries [[key-bytes band] …] :children [key …]} of a hamt node image: its own data entries, then its child
+   nodes (decode's order)"
+  [img]
+  (let [img (vec img)
+        dbm (bitmap-at img 5)
+        nbm (bitmap-at img 9)
+        cc (bm-count nbm)
+        dc (bm-count dbm)]
+    {:children (mapv (fn [i] (b/hex (band-at img (+ 13 (* SLOT i))))) (range cc))
+     :entries (loop [i 0 p (+ 13 (* SLOT cc) (* 16 dc)) out []]
+                (if (= i dc)
+                  out
+                  (let [kl (b/read-u32le img p)]
+                    (recur (inc i) (+ p 8 kl SLOT) (conj out [(subvec img (+ p 4) (+ p 4 kl)) (band-at img (+ p 8 kl))])))))}))
+
+(defn vec-node-bands "the bands a vector trie node or leaf image holds, in order" [img]
+  (let [img (vec img)] (mapv (fn [i] (band-at img (+ 9 (* SLOT i)))) (range (quot (- (count img) 9) SLOT)))))
+
+(defn digit "index i's 5-bit digit at shift (i below 2^31; arithmetic, no host's bit operations)" [i shift]
+  (mod (quot i (nth POW2 shift)) 32))
+
+(defn band-read-key "the key hex a band names, nil for an empty band" [bd] (band-key (vec bd)))
