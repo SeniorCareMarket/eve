@@ -17,7 +17,10 @@
 
    THE HOST (attach!'s map; every key a fn):
      :send          frame bytes -> reply bytes (the round trip; blocks)
-     :defer         f -> nil, f run soon after the current task (the flush's microtask)
+     :defer         f -> nil, f run soon after the current task ON THIS THREAD (the flush's microtask; a thread
+                    with no task loop of its own runs f at once)
+     :thread        [] -> a key for the calling thread (optional; default one thread): each thread a guest of its
+                    own — its queue, frames and handle range (THE GUESTS below)
      :proxy         [h kind type] -> the guest value for handle h (the skin keeps one per live handle)
      :meta-of       x -> x's META when x is a proxy, else nil
      :undefined     [] -> the host's undefined (nil where it has none)
@@ -35,22 +38,44 @@
             [clojure.string :as str]))
 
 ;; ---------------------------------------------------------------------------------------------------------------
-;; state: one guest thread's (the skin's thread)
+;; state: the page's, shared by every guest thread (atoms), and THE GUESTS
+;;
+;; THE GUESTS: a guest is one thread's queue and transport — the op being written, the ops queued, the frame they go
+;; in, the handles it allocates, the releases it carries. Each thread that makes ops has its own (keyed by the host's
+;; :thread, one when the host has none), so two threads' ops never share a frame: a frame is written, sent and
+;; answered by the thread that made its ops, and the page runs each frame whole. What the page knows is shared — the
+;; callbacks (a page event runs the callback whichever thread it reaches), the learned voids, methods and object
+;; types, the animation frames, the window and document. A plain host has one thread and one guest: as before.
+;; MEASURED before (VS's reagami_counter on the browser mesh: its renderer thread re-rendering while the main thread
+;; ran the click's d3 chain): the two threads wrote one queue, sent the same frame twice, and the page answered
+;; `transition not found`; the click counted nothing.
 
 (defonce ^:private st
-  {:host (volatile! nil) :limit (volatile! c/SLOT) :kind (volatile! nil)
-   :q (volatile! nil) :qn (volatile! 0) :mark (volatile! 4) :flush-scheduled (volatile! false)
-   :rel (volatile! #{}) :void (volatile! #{}) :known (volatile! #{}) :shadowed (volatile! [])
-   :cbs (volatile! {}) :cb-gen (volatile! {}) :cb-ids (volatile! {}) :next-cb (volatile! 0) :gen (volatile! 0)
-   :range-next (volatile! 0) :range-end (volatile! 0)
-   :win (volatile! nil) :doc (volatile! nil)
-   :raf (volatile! []) :raf-next (volatile! 0) :raf-scheduled (volatile! false) :last-undef (volatile! false)
-   :objs (volatile! {})
-   :stats (volatile! {:sync 0 :frames 0 :ops 0 :page-errors 0})})
+  {:host (atom nil) :limit (atom c/SLOT) :kind (atom nil)
+   :void (atom #{}) :known (atom #{}) :objs (atom {})
+   :cbs (atom {}) :cb-gen (atom {}) :cb-ids (atom {}) :next-cb (atom 0) :gen (atom 0)
+   :win (atom nil) :doc (atom nil)
+   :raf (atom []) :raf-next (atom 0) :raf-scheduled (atom false)
+   :stats (atom {:sync 0 :frames 0 :ops 0 :page-errors 0})
+   :guests (atom {})})
+
+(defn- new-guest []
+  {:q (volatile! nil) :qn (volatile! 0) :mark (volatile! 4) :flush-scheduled (volatile! false)
+   :rel (volatile! #{}) :shadowed (volatile! []) :range-next (volatile! 0) :range-end (volatile! 0)
+   :last-undef (volatile! false)})
+
+(defn- guest
+  "The calling thread's guest (made at its first op)."
+  []
+  (let [t (get @(:host st) :thread)
+        k (when t (t))]
+    (or (get @(:guests st) k)
+        (do (swap! (:guests st) (fn [gs] (if (contains? gs k) gs (assoc gs k (new-guest)))))
+            (get @(:guests st) k)))))
 
 (defn- host [k] (or (get @(:host st) k) (throw (ex-info (str "eve.dom: no host " k " (eve.dom.core/attach! not called)") {}))))
 (defn- h1 [k a] ((host k) a))
-(defn- bump! [k n] (vswap! (:stats st) update k + n))
+(defn- bump! [k n] (swap! (:stats st) update k + n))
 
 (defn meta-of [x] (when (some? x) (h1 :meta-of x)))
 (defn proxy? "Is x a proxy for a page object?" [x] (some? (meta-of x)))
@@ -66,80 +91,85 @@
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; the queue and the transport
 
-(defn- q []
-  (or @(:q st)
+(defn- q [g]
+  (or @(:q g)
       (let [w (c/writer 8192)]
         (c/u32! w 0)
-        (vreset! (:q st) w)
+        (vreset! (:q g) w)
         w)))
 
-(defn- clear-q! []
-  (c/seek! (q) 4)
-  (vreset! (:qn st) 0)
-  (doseq [m @(:shadowed st)] (vreset! (:shadow m) nil))
-  (vreset! (:shadowed st) []))
+(defn- clear-q! [g]
+  (c/seek! (q g) 4)
+  (vreset! (:qn g) 0)
+  (doseq [m @(:shadowed g)] (vreset! (:shadow m) nil))
+  (vreset! (:shadowed g) []))
 
 (declare read-value)
 
 (defn- send-frame!
   "Send the queue as one frame; answers a reader over the reply, after its error count."
-  []
-  (let [w (q) n @(:qn st)]
+  [g]
+  (let [w (q g) n @(:qn g)]
     (c/patch-u32! w 0 n)
     (bump! :frames 1)
     (bump! :ops n)
     (let [reply (h1 :send (c/bytes w))]
-      (clear-q!)
+      (clear-q! g)
       (let [r (c/reader reply)
             errors (c/r-u32 r)]
         (when (pos? errors) (bump! :page-errors errors))
         r))))
 
-(defn- write-release! [w]
-  (let [rel @(:rel st)]
+(defn- write-release! [g w]
+  (let [rel @(:rel g)]
     (when (seq rel)
       (c/u8! w c/OP-RELEASE)
       (c/u32! w (count rel))
       (doseq [h rel] (c/i32! w h))
-      (vreset! (:rel st) #{})
-      (vswap! (:qn st) inc))))
+      (vreset! (:rel g) #{})
+      (vswap! (:qn g) inc))))
 
-(defn flush!
-  "Send what is queued now (nothing answers)."
-  []
-  (vreset! (:flush-scheduled st) false)
-  (when (pos? @(:qn st)) (send-frame!))
+(defn- flush-guest! [g]
+  (vreset! (:flush-scheduled g) false)
+  (when (pos? @(:qn g)) (send-frame! g))
   nil)
 
+(defn flush!
+  "Send what this thread has queued now (nothing answers)."
+  []
+  (flush-guest! (guest)))
+
 (defn- begin-op!
-  "Start an op in the queue: the writer. Until the op is ended (queued or answered), abort-op! takes it back out."
+  "Start an op in this thread's queue: its guest and the writer. Until the op is ended (queued or answered), abort-op!
+   takes it back out."
   [op]
-  (let [w (q)]
-    (when (and (zero? @(:qn st)) (seq @(:rel st))) (write-release! w))
-    (vreset! (:mark st) (c/pos w))
+  (let [g (guest)
+        w (q g)]
+    (when (and (zero? @(:qn g)) (seq @(:rel g))) (write-release! g w))
+    (vreset! (:mark g) (c/pos w))
     (c/u8! w op)
-    w))
+    [g w]))
 
 (defn- abort-op!
-  "Take the op being written back out of the queue (a value in it was refused); rethrow e."
-  [e]
-  (c/seek! (q) @(:mark st))
+  "Take the op being written back out of guest g's queue (a value in it was refused); rethrow e."
+  [g e]
+  (c/seek! (q g) @(:mark g))
   (throw e))
 
-(defn- end-queued-op! []
-  (vswap! (:qn st) inc)
-  (when (> (c/pos (q)) (- @(:limit st) 4096)) (flush!))
-  (when-not @(:flush-scheduled st)
-    (vreset! (:flush-scheduled st) true)
+(defn- end-queued-op! [g]
+  (vswap! (:qn g) inc)
+  (when (> (c/pos (q g)) (- @(:limit st) 4096)) (flush-guest! g))
+  (when-not @(:flush-scheduled g)
+    (vreset! (:flush-scheduled g) true)
     (h1 :defer flush!)))
 
 (defn- answer!
-  "Send the queue with the op just written (the one that answers); its value, or throw the page's error."
-  []
-  (vswap! (:qn st) inc)
+  "Send guest g's queue with the op just written (the one that answers); its value, or throw the page's error."
+  [g]
+  (vswap! (:qn g) inc)
   (bump! :sync 1)
-  (vreset! (:last-undef st) false)
-  (read-value (send-frame!) true))
+  (vreset! (:last-undef g) false)
+  (read-value (send-frame! g) true))
 
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; callbacks
@@ -150,12 +180,12 @@
 
 (defn- callback-id [f]
   (let [id (or (get @(:cb-ids st) f)
-               (let [id (vswap! (:next-cb st) inc)]
-                 (vswap! (:cb-ids st) assoc f id)
+               (let [id (swap! (:next-cb st) inc)]
+                 (swap! (:cb-ids st) assoc f id)
                  id))
-        gen (vswap! (:gen st) inc)]
-    (vswap! (:cbs st) assoc id f)
-    (vswap! (:cb-gen st) assoc id gen)
+        gen (swap! (:gen st) inc)]
+    (swap! (:cbs st) assoc id f)
+    (swap! (:cb-gen st) assoc id gen)
     [id gen]))
 
 ;; ---------------------------------------------------------------------------------------------------------------
@@ -208,7 +238,7 @@
   [r top?]
   (let [t (c/r-u8 r)]
     (case (int t)
-      0 (do (when top? (vreset! (:last-undef st) true)) ((host :undefined)))
+      0 (do (when top? (vreset! (:last-undef (guest)) true)) ((host :undefined)))
       1 nil
       2 false
       3 true
@@ -225,19 +255,19 @@
 ;; ops
 
 (defn op-get [m k]
-  (let [w (begin-op! c/OP-GET)]
+  (let [[g w] (begin-op! c/OP-GET)]
     (c/i32! w (:h m)) (c/str! w k)
-    (answer!)))
+    (answer! g)))
 
 (defn op-set! [m k v]
-  (let [w (begin-op! c/OP-SET)]
+  (let [[g w] (begin-op! c/OP-SET)]
     (c/i32! w (:h m)) (c/str! w k)
     (try (write-value w v (str/starts-with? k "on") (str "the property " k))
-         (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
-    (end-queued-op!)
+         (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! g e)))
+    (end-queued-op! g)
     (when (nil? @(:shadow m))
       (vreset! (:shadow m) {})
-      (vswap! (:shadowed st) conj m))
+      (vswap! (:shadowed g) conj m))
     (vswap! (:shadow m) assoc k v)
     v))
 
@@ -247,35 +277,35 @@
   (let [s @(:shadow m)] (when (and s (contains? s k)) [true (get s k)])))
 
 (defn op-has? [m k]
-  (let [w (begin-op! c/OP-HAS)]
+  (let [[g w] (begin-op! c/OP-HAS)]
     (c/i32! w (:h m)) (c/str! w k)
-    (answer!)))
+    (answer! g)))
 
 (defn op-delete! [m k]
-  (let [w (begin-op! c/OP-DEL)]
+  (let [[g w] (begin-op! c/OP-DEL)]
     (c/i32! w (:h m)) (c/str! w k)
-    (end-queued-op!)
+    (end-queued-op! g)
     true))
 
 (defn op-keys [m]
-  (let [w (begin-op! c/OP-KEYS)]
+  (let [[g w] (begin-op! c/OP-KEYS)]
     (c/i32! w (:h m))
-    (answer!)))
+    (answer! g)))
 
 (defn op-apply [m this-arg args]
-  (let [w (begin-op! c/OP-APPLY)]
+  (let [[g w] (begin-op! c/OP-APPLY)]
     (c/i32! w (:h m))
     (try (write-value w this-arg false "a page function's this")
          (write-args w args false (str "the page function " @(:type m)))
-         (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
-    (answer!)))
+         (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! g e)))
+    (answer! g)))
 
 (defn op-new [m args]
-  (let [w (begin-op! c/OP-NEW)]
+  (let [[g w] (begin-op! c/OP-NEW)]
     (c/i32! w (:h m))
     (try (write-args w args (boolean (re-find #"Observer$" @(:type m))) (str "new " @(:type m)))
-         (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
-    (answer!)))
+         (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! g e)))
+    (answer! g)))
 
 (def void-learning
   #"(Element|Document|DocumentFragment|^Text|^Comment|CSSStyleDeclaration|DOMTokenList|CanvasRenderingContext2D|Event|^Window|^Storage|^History)$")
@@ -301,16 +331,19 @@
     "createDocumentFragment" "DocumentFragment"
     "cloneNode" @(:type m)))
 
-(defn- next-handle! []
-  (when (>= @(:range-next st) @(:range-end st))
-    (let [w (begin-op! c/OP-ALLOC)]
-      (c/u32! w 256)
-      (let [base (long (answer!))]
-        (vreset! (:range-next st) base)
-        (vreset! (:range-end st) (+ base 256)))))
-  (let [h @(:range-next st)]
-    (vswap! (:range-next st) inc)
-    h))
+(defn- next-handle!
+  "A page handle from this thread's range (each guest allocates its own from the page)."
+  []
+  (let [g (guest)]
+    (when (>= @(:range-next g) @(:range-end g))
+      (let [[g w] (begin-op! c/OP-ALLOC)]
+        (c/u32! w 256)
+        (let [base (long (answer! g))]
+          (vreset! (:range-next g) base)
+          (vreset! (:range-end g) (+ base 256)))))
+    (let [h @(:range-next g)]
+      (vswap! (:range-next g) inc)
+      h)))
 
 (defn- void-key [m k] (str @(:type m) "|" k))
 
@@ -338,46 +371,46 @@
       (and (contains? created k) (or (= k "cloneNode") (= 2 (:h m)) (re-find #"Document$" @(:type m))))
       (let [rh (next-handle!)
             ty (created-type m k args)
-            w (begin-op! c/OP-CALLAS)]
+            [g w] (begin-op! c/OP-CALLAS)]
         (c/i32! w rh) (c/i32! w (:h m)) (c/str! w k)
-        (try (write-args w args false where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
-        (end-queued-op!)
+        (try (write-args w args false where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! g e)))
+        (end-queued-op! g)
         (proxy-for rh 0 ty))
 
       (contains? returns-arg k)
-      (let [w (begin-op! c/OP-CALLQ)]
+      (let [[g w] (begin-op! c/OP-CALLQ)]
         (c/i32! w (:h m)) (c/str! w k)
-        (try (write-args w args false where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
-        (end-queued-op!)
+        (try (write-args w args false where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! g e)))
+        (end-queued-op! g)
         (nth args (get returns-arg k)))
 
       (contains? @(:objs st) (objs-key m k args))
       (let [rh (next-handle!)
             ty (get @(:objs st) (objs-key m k args))
-            w (begin-op! c/OP-CALLAS)]
+            [g w] (begin-op! c/OP-CALLAS)]
         (c/i32! w rh) (c/i32! w (:h m)) (c/str! w k)
-        (try (write-args w args ok? where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
-        (end-queued-op!)
+        (try (write-args w args ok? where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! g e)))
+        (end-queued-op! g)
         (proxy-for rh 0 ty))
 
       (contains? @(:void st) (void-key m k))
-      (let [w (begin-op! c/OP-CALLQ)]
+      (let [[g w] (begin-op! c/OP-CALLQ)]
         (c/i32! w (:h m)) (c/str! w k)
-        (try (write-args w args ok? where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
-        (end-queued-op!)
+        (try (write-args w args ok? where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! g e)))
+        (end-queued-op! g)
         ((host :undefined)))
 
       :else
-      (let [w (begin-op! c/OP-CALL)]
+      (let [[g w] (begin-op! c/OP-CALL)]
         (c/i32! w (:h m)) (c/str! w k)
-        (try (write-args w args ok? where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
-        (let [v (answer!)]
+        (try (write-args w args ok? where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! g e)))
+        (let [v (answer! g)]
           ;; the reply's tag, not the host's value: a host with no undefined (VS) learns the same voids
-          (when (and @(:last-undef st) (re-find void-learning @(:type m)))
-            (vswap! (:void st) conj (void-key m k)))
+          (when (and @(:last-undef g) (re-find void-learning @(:type m)))
+            (swap! (:void st) conj (void-key m k)))
           (when-let [vm (meta-of v)]
             (when (and (= 0 (:kind vm)) (seq @(:type vm)) (not (re-find node-type @(:type vm))))
-              (vswap! (:objs st) assoc (objs-key m k args) @(:type vm))))
+              (swap! (:objs st) assoc (objs-key m k args) @(:type vm))))
           v)))))
 
 (defn get-prop
@@ -390,7 +423,7 @@
     (if (known-method? m k)
       ::method
       (let [v (op-get m k)]
-        (when (= v ::method) (vswap! (:known st) conj (void-key m k)))
+        (when (= v ::method) (swap! (:known st) conj (void-key m k)))
         v))))
 
 ;; ---------------------------------------------------------------------------------------------------------------
@@ -399,7 +432,7 @@
 (defn proxy-for
   "The guest value for page handle h (the skin's, one per live handle); its type updated when the page names it."
   [h kind ty]
-  (vswap! (:rel st) disj h)
+  (let [rel (:rel (guest))] (when (contains? @rel h) (vswap! rel disj h)))
   (let [p ((host :proxy) h kind ty)
         m (meta-of p)]
     (when (and m (seq ty) (not= ty @(:type m)) (not= h 1)) (vreset! (:type m) ty))
@@ -408,16 +441,22 @@
 (defn released!
   "The skin let go of handle h's proxy (collected): the page forgets h with the next frame."
   [h]
-  (when (> h 2) (vswap! (:rel st) conj h))
+  (when (> h 2) (vswap! (:rel (guest)) conj h))
   nil)
 
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; animation frames: the guest's own queue, one page request however many callbacks wait
 
+(defn- take-all!
+  "Atom a's value, a left empty (e) in the same commit."
+  [a e]
+  (loop []
+    (let [v @a]
+      (if (compare-and-set! a v e) v (recur)))))
+
 (defn- raf-tick [ts]
-  (vreset! (:raf-scheduled st) false)
-  (let [cbs @(:raf st)]
-    (vreset! (:raf st) [])
+  (reset! (:raf-scheduled st) false)
+  (let [cbs (take-all! (:raf st) [])]
     (doseq [e cbs]
       (when-not @(:cancelled e)
         (try ((:f e) ts)
@@ -428,14 +467,13 @@
 (defn request-animation-frame
   "Run f at the page's next animation frame."
   [f]
-  (let [id (vswap! (:raf-next st) inc)]
-    (vswap! (:raf st) conj {:id id :f f :cancelled (volatile! false)})
-    (when-not @(:raf-scheduled st)
-      (vreset! (:raf-scheduled st) true)
+  (let [id (swap! (:raf-next st) inc)]
+    (swap! (:raf st) conj {:id id :f f :cancelled (volatile! false)})
+    (when (compare-and-set! (:raf-scheduled st) false true)
       (let [m (meta-of @(:win st))
-            w (begin-op! c/OP-CALLQ)]
+            [g w] (begin-op! c/OP-CALLQ)]
         (c/i32! w (:h m)) (c/str! w "requestAnimationFrame") (write-args w [raf-tick] true "requestAnimationFrame")
-        (end-queued-op!)))
+        (end-queued-op! g)))
     id))
 
 (defn cancel-animation-frame [id]
@@ -461,8 +499,8 @@
   "The page let callback id's stub go, at generation gen: forget it unless it has crossed again since."
   [id gen]
   (when (= gen (get @(:cb-gen st) id))
-    (vswap! (:cbs st) dissoc id)
-    (vswap! (:cb-gen st) dissoc id))
+    (swap! (:cbs st) dissoc id)
+    (swap! (:cb-gen st) dissoc id))
   nil)
 
 ;; ---------------------------------------------------------------------------------------------------------------
@@ -471,12 +509,12 @@
 (defn attach!
   "Use host (THE HOST above) whose request frames may be up to limit bytes; kind names its transport."
   [hst limit kind]
-  (vreset! (:host st) hst)
-  (vreset! (:limit st) limit)
-  (vreset! (:kind st) kind)
+  (reset! (:host st) hst)
+  (reset! (:limit st) limit)
+  (reset! (:kind st) kind)
   (when-not @(:win st)
-    (vreset! (:win st) (proxy-for 1 0 "Window"))
-    (vreset! (:doc st) (proxy-for 2 0 "HTMLDocument")))
+    (reset! (:win st) (proxy-for 1 0 "Window"))
+    (reset! (:doc st) (proxy-for 2 0 "HTMLDocument")))
   nil)
 
 (defn transport-kind [] @(:kind st))
@@ -484,9 +522,9 @@
 (defn page-global
   "The page's own global k (window's: (page-global \"Map\") is the page's Map constructor)."
   [k]
-  (let [w (begin-op! c/OP-GLOBAL)]
+  (let [[g w] (begin-op! c/OP-GLOBAL)]
     (c/str! w k)
-    (answer!)))
+    (answer! g)))
 
 (defn window [] @(:win st))
 (defn document [] @(:doc st))

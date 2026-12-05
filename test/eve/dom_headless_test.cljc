@@ -128,3 +128,31 @@
         (hl/tick-animation-frame!)
         (run-calls!)
         (is (number? @ts))))))
+
+;; THE GUESTS (eve.dom.core): each thread's ops go in frames of its own. Four threads build at once, each queueing
+;; 300 ops before one flush (a :defer that never runs: nothing leaves until the thread flushes), so with one shared
+;; queue their ops would interleave in one writer and cross in each other's frames.
+#?(:clj
+   (deftest threads-have-guests-of-their-own
+     (fresh!)
+     (core/attach! (assoc host :thread (fn [] (.getId (Thread/currentThread))) :defer (fn [_] nil)) (* 64 1024) :headless)
+     (let [doc (core/document)
+           app (call doc "getElementById" "app")
+           build (fn [t]
+                   (let [box (call doc "createElement" "div")]
+                     (call box "setAttribute" "id" (str "t" t))
+                     (dotimes [i 100]
+                       (let [el (call doc "createElement" "span")]
+                         (call el "setAttribute" "class" (str "t" t "-" i))
+                         (call box "appendChild" el)))
+                     (call app "appendChild" box)
+                     (core/flush!)
+                     t))
+           futs (mapv (fn [t] (future (build t))) (range 4))]
+       (is (= [0 1 2 3] (mapv deref futs)))
+       (doseq [t (range 4)]
+         (let [box (call doc "querySelector" (str "#t" t))]
+           (is (some? (meta-of box)) (str "thread " t "'s box"))
+           (is (= 100 (count (call box "querySelectorAll" "span"))) (str "thread " t "'s spans"))
+           (is (= (str "t" t "-99") (call (call box "querySelector" (str ".t" t "-99")) "getAttribute" "class"))))))
+     (core/attach! host (* 64 1024) :headless)))
