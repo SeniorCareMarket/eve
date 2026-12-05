@@ -1,6 +1,6 @@
 (ns eve.http-server
   "eve's http-server feature (adapters/README.md) on ValueScript, over the vs.host bridge's HTTP in (VS's
-   src/vs/host.vs next-request / respond!, looped by vs.http.server/serve): the host owns the listener — Node's
+   src/vs/host.vs next-request / respond!, looped by vs.base.http-server/serve): the host owns the listener — Node's
    vs-serve-node.mjs (--port N), a Cloudflare Worker — and hands the program each request it took
    as an `http` event; the answer goes back as the host's `respond` op.
 
@@ -12,8 +12,7 @@
    :headers :body :body-as}: :body text, or with :body-as :b64 the base64 of the bytes to send (eve.net.run's
    conventions). A handler that throws answers 500."
   (:require [clojure.string :as str]
-            [eve.net.bytes :as nb]
-            [vs.http.server :as server]))
+            [vs.base.http-server :as server]))
 
 (defn- request
   "eve's request map of vs.host's (a Ring map; :body-b64 only when the bytes are not UTF-8 text, :body then \"\")"
@@ -24,7 +23,9 @@
      :url (if q (str (:uri req) "?" q) (:uri req))
      :headers (into {} (map (fn [[k v]] [(str/lower-case (name k)) v]) (:headers req)))
      :body (if b64 "" (or (:body req) ""))
-     :body-b64 (or b64 (nb/to-b64 (nb/utf8 (or (:body req) ""))))}))
+     ;; a string's bytes are its UTF-8, so the kernel's base64 row reads them in one call (ValueScript's layering U1b:
+     ;; this was UTF-8 to a vector, then base64 a byte at a time, on every request)
+     :body-b64 (or b64 (vs.core/rt-b64-encode (or (:body req) "")))}))
 
 (defn- response
   "vs.host's response map of eve's"

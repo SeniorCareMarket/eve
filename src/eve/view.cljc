@@ -37,7 +37,8 @@
             [eve.vec :as ev]
             [eve.set :as es]
             [eve.core :as e]
-            [eve.gc :as gc]))
+            [eve.gc :as gc]
+            [eve.bin :as bin]))
 
 ;; ---------------------------------------------------------------------------
 ;; the read's cell: holds the pin's release; collected with the last view
@@ -652,6 +653,9 @@
     (scalar? x) x
     ;; an atom's handle (FORMAT-DECISIONS §13): a reference into its domain, never a value to view
     (d/atom-ref? x) x
+    ;; a binary viewing the pinned block (eve.bin): it holds the read's cell, as a view does — or, on a host whose GC
+    ;; cannot end a read (read-end C: no pin outlives the access), it is copied once
+    (bin/bin? x) (if (bin/slab-view? x) (if (available?) (bin/pinned x cell) (bin/own x)) x)
     (not (slab? x)) x
     (sister-desc x) (deftype-view x (sister-desc x) cell)
     (map? x) (ViewMap. x cell (volatile! nil))
@@ -671,7 +675,7 @@
   [raw ctx]
   (let [[cell release-now] (cell-for ctx)
         v (wrap raw cell)]
-    (when-not (or (view? v) (source/sister-kind? v) (source/view-kind? v))
+    (when-not (or (view? v) (source/sister-kind? v) (source/view-kind? v) (and (bin/bin? v) (some? (bin/pin-of v))))
       (release-now))
     v))
 
