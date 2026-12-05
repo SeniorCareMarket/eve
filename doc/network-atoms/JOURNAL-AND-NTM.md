@@ -67,8 +67,8 @@ disk seating moves the clock into a shared atom (`seat-clock!`) and each ref's c
 are network atoms, each ref on its own broker (its own Durable Object). There is no coordinator: every peer runs the
 same lock / validate / claim / install code against the atoms, as threads do against refs. Each peer reads a ref's cell
 by fetching its blocks from the store; it learns new roots and skeletons from the brokers' watch pushes (a peer without
-a socket derefs). An earlier STM-over-network run in this campaign was simulated over the network semantics this plan
-calls fake (whole values through the broker); the N checks are built on the store-fetching peers and replace it.
+a socket derefs). An earlier STM-over-network run in this campaign was locally simulated, "probably using the fake network semantics"
+(operator, 2026-12-05; not yet located and re-derived); the N checks are built on the store-fetching peers and replace it.
 
 | # | semantic | disk/memory test | network check |
 |---|---|---|---|
