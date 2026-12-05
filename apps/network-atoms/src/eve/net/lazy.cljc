@@ -89,12 +89,34 @@
    :shells (or (:shells platform) (default-shells))
    :blocks (atom {})
    :rung (atom #{})
-   :stats (atom {:batches 0 :gets 0})})
+   :stats (atom {:batches 0 :gets 0})
+   :journal (atom nil)})
 
 (defn stats "{:batches :gets :held} — the tier's fetch batches and GETs so far, and the blocks it holds" [t]
   (assoc @(:stats t) :held (count @(:blocks t))))
 
 (defn held? "does the tier hold the block under key k" [t k] (contains? @(:blocks t) k))
+
+;; ── the read journal: which blocks a span of reads touched, and which of them it faulted in ─────────────────────
+;; A swap's claim reads a few deep paths (a vector's tail, a set's membership, a roster key); a later write grafts
+;; against the winner's root without re-running f only if it knows what f read (the read set, a Bloom's input) and
+;; what it wrote. While a journal is open every block key a read reaches is noted under :read — held or fetched — and
+;; every key fetched under :faulted (a subset of :read, or the lookahead's blocks beyond it). Keys are the blocks' SHA
+;; keys; the journal is the tier's (one per handle), so two threads reading through one handle at once share it.
+
+(defn journal!
+  "opens the tier's read journal, empty; answers nil"
+  [t]
+  (reset! (:journal t) {:read #{} :faulted #{}})
+  nil)
+
+(defn journal
+  "closes the tier's read journal and answers it: {:read #{key …} :faulted #{key …}} (nil when none was open)"
+  [t]
+  (let [j @(:journal t)] (reset! (:journal t) nil) j))
+
+(defn- note! [t what ks]
+  (when @(:journal t) (swap! (:journal t) (fn [j] (when j (update j what into ks))))))
 
 (defn fetch!
   "fetches, in ONE batch, every key of ks the tier does not hold — one presign call, the GETs in flight together
@@ -106,6 +128,7 @@
     (when (seq want)
       (let [got (r/run (:platform t) (blobs/fetch-blocks (:cfg t) want))]
         (swap! (:blocks t) merge got)
+        (note! t :faulted want)
         (swap! (:stats t) (fn [s] (-> s (update :batches inc) (update :gets + (count want)))))))
     (count want)))
 
@@ -113,6 +136,7 @@
   "the image under key k: held, or fetched in one batch with the siblings — (sibs) answers the other keys k's parent
    block names (the snapshot's tree roots for a root) — that the tier lacks, k first, at most :siblings keys"
   [t k sibs]
+  (note! t :read [k])
   (or (get @(:blocks t) k)
       (let [held @(:blocks t)
             more (remove (fn [s] (or (= s k) (contains? held s))) (when sibs (sibs)))]
@@ -157,6 +181,7 @@
   [t k]
   (loop [front [k]]
     (when (seq front)
+      (note! t :read front)
       (fetch! t front)
       (recur (vec (distinct (mapcat (fn [x] (codec/child-keys (get @(:blocks t) x))) front)))))))
 

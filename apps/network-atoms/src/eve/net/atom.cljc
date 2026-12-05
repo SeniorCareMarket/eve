@@ -97,6 +97,15 @@
 
 (defn tier "the handle's block tier (eve.net.lazy): its stats, the blocks it holds" [ra] (:tier (clojure.core/deref (.-state ra))))
 
+(defn last-swap
+  "the handle's last swap! / reset! attempt, as a later graft needs it without re-running f: {:status (\"ok\",
+   \"conflict\", …) :old-root :new-root (the root keys it read and wrote) :read #{key …} (every block f's reads reached
+   through the network tier — its read set, the Bloom's input) :faulted #{key …} (the ones fetched for it) :written
+   #{key …} (the blocks it uploaded that the tier did not hold) :branch [key …] :retired [key …] (its GRFT's)}; nil
+   before one"
+  [ra]
+  (:last-swap (clojure.core/deref (.-state ra))))
+
 (defn- run [ra step] (r/run (.-platform ra) step))
 (defn- now [ra] ((or (:now-ms (.-platform ra)) (fn [] 0))))
 (defn- st [ra] (clojure.core/deref (.-state ra)))
@@ -409,8 +418,9 @@
 ;; ── writing ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 (defn- write-attempt!
-  "attempt!'s write: new-value (f's answer for the value read as dr) imaged per entry, uploaded and CASed"
-  [ra dr new-value]
+  "attempt!'s write: new-value (f's answer for the value read as dr) imaged per entry, uploaded and CASed; j the
+   read journal of f's reads (eve.net.lazy/journal), recorded with the write as the handle's :last-swap"
+  [ra dr new-value j]
   (let [s (st ra)
         _ (when-not (map? new-value)
             (throw (ex-info (str "eve.net.atom: the atom's value must be a map, not "
@@ -442,7 +452,12 @@
                              :blobs branch
                              :retired retired})
         gsha (b/hex (prim/sha256 gblob))
-        cfg (.-cfg ra)]
+        cfg (.-cfg ra)
+        had @(:blocks (:tier s))
+        written (into (set (keys upload)) (remove (fn [k] (contains? had k)) (keys tree-blocks)))
+        record (fn [status] (st! ra assoc :last-swap {:status status :old-root old-key :new-root key
+                                                       :read (:read j #{}) :faulted (:faulted j #{})
+                                                       :written written :branch branch :retired retired}))]
     (run ra (blobs/upload-blocks cfg (merge tree-blocks (assoc upload key blob)) {gsha gblob}))
     (let [res (run ra
                    (wire/cas-root cfg
@@ -455,6 +470,7 @@
                                                          []
                                                          [old-key]) retired)}))]
       (release! ra)
+      (record (:status res))
       (if (= "ok" (:status res))
         (do
           (clojure.core/swap! (:blocks (:tier s)) merge tree-blocks)
@@ -476,12 +492,17 @@
    win the race it lost)"
   [ra f args]
   (let [{:keys [dr value]} (load! ra)
-        new-value (apply f value args)]
+        t (:tier (st ra))
+        _ (lazy/journal! t)
+        new-value (apply f value args)
+        j (lazy/journal t)]
     (if (identical? new-value value)
       (do
         (release! ra)
+        (st! ra assoc :last-swap {:status "ok" :old-root (:root-key dr) :new-root (:root-key dr)
+                                  :read (:read j #{}) :faulted (:faulted j #{}) :written #{} :branch [] :retired []})
         {:status "ok" :value value})
-      (write-attempt! ra dr new-value))))
+      (write-attempt! ra dr new-value j))))
 
 (defn- jitter-ms [ra attempt]
   (let [base (min (* BASE-JITTER-MS (nth (iterate (fn [x] (* 2 x)) 1) (min attempt 20))) MAX-JITTER-MS)
@@ -517,4 +538,4 @@
     (cond
       (not= value old) (do (release! ra) false)
       (identical? new value) (do (release! ra) true)
-      :else (= "ok" (:status (write-attempt! ra dr new))))))
+      :else (= "ok" (:status (write-attempt! ra dr new nil))))))

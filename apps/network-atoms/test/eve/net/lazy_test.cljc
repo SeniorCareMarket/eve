@@ -250,3 +250,47 @@
         (is (= #{"x" "y"} (into #{} (get-in v [:new :b]))))
         (is (= #{[:b #{"x" "y"}] [:c '(1 2)]} (into #{} (map (fn [e] [(key e) (lazy/realize (val e))])) (:new v)))))
       (is (= {:old {:a [1 2 3]} :new {:b #{"x" "y"} :c '(1 2)}} (lazy/realize v))))))
+
+(deftest a-swap-records-the-blocks-it-read-and-wrote
+  ;; the aegis chat client's claim builder (atom.broker chat-peer IMPL-PLAN U3/U6): a few deep reads — the tail of
+  ;; :messages, membership in [:aegis :spent], a roster key — each faulting in only its path; the swap then knows its
+  ;; read set (for the read Bloom) and what it wrote (GRFT branch / retired), so a later graft need not re-run f
+  (let [reading (atom nil)
+        [w s p] (setup reading)
+        msgs (vec (map (fn [i] {:from (str "p" (mod i 5)) :text (str "m" i)}) (range 1000)))
+        spent (set (map (fn [i] (str "n" i)) (range 300)))
+        roster (into {} (map (fn [i] [(str "p" i) {:role (if (zero? i) :admin :member)}])) (range 50))]
+    (a/reset! w {:messages msgs :aegis {:spent spent :epoch 7} :roster roster})
+    (let [store @(:store s)
+          r (a/remote-atom (assoc cfg :siblings 1 :ahead 0) p)
+          _ (a/deref r)
+          seen (atom nil)]
+      (reset! (:log s) [])
+      (a/swap! r (fn [v]
+                   (let [ms (:messages v)
+                         tail (nth ms (dec (count ms)))
+                         spent? (contains? (get-in v [:aegis :spent]) "n150")
+                         role (get-in v [:roster "p3" :role])]
+                     (reset! seen [tail spent? role])
+                     (assoc v :last [(:text tail) spent? role]))))
+      (let [{:keys [read faulted written branch retired old-root new-root status]} (a/last-swap r)
+            fetched (set (gets @(:log s)))
+            roots (fn [k] (lazy/root-key (get (a/deref (a/remote-atom cfg p)) k)))]
+        (println "a swap's record:" (count read) "blocks read," (count faulted) "faulted," (count written) "written;"
+                 "GETs" (count fetched))
+        (is (= [{:from "p4" :text "m999"} true :member] @seen))
+        (is (= "ok" status))
+        (is (= faulted fetched) "the blocks faulted in are exactly the GETs the swap's reads made")
+        (is (every? read faulted) "each one on a path f read")
+        (is (<= (count read) 20) "a few paths of a 1,363-block value")
+        (testing "the read set is the three paths, SHA-keyed: each block a child of one before it, from an entry root"
+          (let [rs (set (keep (fn [k] (roots k)) [:messages :aegis :roster]))]
+            (is (every? (fn [k] (or (rs k) (some (fn [x] (some #{k} (codec/child-keys (vec (get store x))))) read))) read))))
+        (testing "what it wrote: the new root's blocks the tier lacked, the GRFT's branch and retired; the untouched
+                  trees' blocks are none of them"
+          (is (= new-root (:root-key (clojure.core/deref (.-state r)))))
+          (is (not= old-root new-root))
+          (is (seq written))
+          (is (not-any? (fn [k] (contains? written k)) [(roots :messages) (roots :aegis) (roots :roster)]))
+          (is (vector? branch))
+          (is (vector? retired)))))))
