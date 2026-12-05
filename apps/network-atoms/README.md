@@ -13,16 +13,15 @@ Layout (mirrors net-local/ and capstone/ in the same repo):
   see below), crypto (the G4 blob-encryption module over eve.crypto), gateway, graft, pages, platform,
   presign, run, snapshot, store, wire (15 files)
 - `test/eve/net/` — broker-test, broker-disk-test, codec-compat-test, codec-fixture-test, crypto-test,
-  fold-pricing-test, graft-test, json-test, remote-atom-test, seen-set-test, snapshot-test, wire-test,
+  fold-pricing-test, graft-test, json-test, remote-atom-test, seen-set-test, snapshot-test, tree-test, wire-test,
   stand-in (test support)
 
 ## The codec fold (audit entry 4, executed with this extraction)
 
-Eve-internal storage no longer images values with the wire codec's band/block graph. `eve.net.atom`
-stores each top-level entry as ONE trunk image (eve.codec/value->eve-bytes) keyed by its hex SHA-256;
-swap deltas are image-digest comparisons; a fetched image is believed iff its SHA-256 is its key and
-it re-encodes to itself (`:non-canonical` otherwise). `eve.net.snapshot`'s scalar forms ARE the trunk
-bytes and its collection refs are version 3 (flat-image keys) — see WIRE-FOLD-NOTE.md. The atom's
+A network atom's collections are the kernel's blocks, every block its own blob under its key (eve.net.codec; WIRE.md
+§7): a snapshot entry names its root block by the kernel's 64-byte slot, a swap images only its changed paths, and a
+reader takes in the writer's skeleton (WIRE.md §4) ahead of use. The Nov 14 fold's whole-image entries (version-3
+references) are deleted; an atom written with them restarts at genesis. Scalar entries ARE the trunk bytes. The atom's
 handle is a host-deftype (NetAtom) answering the trunk atom contract (deref / swap! / reset! /
 compare-and-set!); watches are the trunk watch build's surface, not re-implemented here.
 

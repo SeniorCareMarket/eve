@@ -1,19 +1,15 @@
 (ns eve.net.fold-pricing-test
-  "The codec fold's acceptance, at the fold's own granularity (trunk audit entry 4 + the net extraction,
-   Nov 14 2026). eve.net.pruned-swap-test priced the OLD imaging — codec/put-block tallies over encode-rec's
-   block graph — and is retired with that machinery; its claims re-stated here over entry images:
-   - a one-entry change is priced per entry image: the changed entry's trunk image uploads — when the
-     entry is a collection and its image is counted for the first time — beside the swap's constants
-     (the new root blob and the swap's graft), and a scalar entry has no image: its trunk bytes ride
-     inline in the root blob, so only the constants move;
-   - the retired set is exactly the old root and the images the new value no longer reaches;
-   - a fetched image that decodes but is not the canonical trunk encoding of its value is refused
-     (:non-canonical) — the fold's trust gate, beside the store's address check;
-   - the handle is the NetAtom type above the trunk atom contract: deref / swap! / reset! /
-     compare-and-set!, fields answering as before ((:platform ra))."
+  "A swap's price on the per-block layout (VSv1's per-node layout restored: every block of a collection its own blob under
+   its key, eve.net.codec): a one-entry change uploads the blocks of the changed path — when the store lacks them —
+   beside the swap's constants (the new root blob and the swap's graft); a scalar entry rides inline in the root blob, so
+   only the constants move; the graft's branch and retired lists are the blocks a walk enters down the changed path
+   (FORMAT.md §2.9); the retired keys are the old root blob and the blocks the handle's tally lets go — never a block the
+   new value still reaches; a fetched tree in a form the codec does not write is refused (:non-canonical); the handle is
+   the NetAtom type above the trunk atom contract."
   (:require [clojure.test :refer [deftest is testing]]
             [eve.net.atom :as a]
             [eve.net.bytes :as b]
+            [eve.net.codec :as codec]
             [eve.net.graft :as graft]
             [eve.net.run :as r]
             [eve.net.sha256 :as sha]
@@ -31,7 +27,7 @@
     [ra s p]))
 
 (defn- puts [s] (map second (filter (fn [e] (= "PUT" (first e))) @(:log s))))
-(defn- img-key [v] (sha/sha256-hex (snap/trunk-bytes v)))
+(defn- block-keys "the keys of the blocks a collection is cut into" [v] (set (keys (:blocks (codec/encode v)))))
 (defn- root-key [ra] (:root-key @(.-state ra)))
 
 (defn- swap-graft
@@ -43,8 +39,9 @@
                               (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) _ false)))
                  uploaded)))
 
-(deftest a-one-entry-change-is-priced-per-entry-image
-  (testing "a collection entry: its image uploads beside the new root and the graft; the old root and its replaced image retire"
+(deftest a-one-entry-change-is-priced-per-changed-path
+  (testing "a collection entry: its changed path's blocks upload beside the new root and the graft; the old root and
+            the replaced blocks retire"
     (let [[ra s _] (setup)]
       (a/reset! ra {:a [1] :b [2] :c [3]})
       (let [before (set (keys @(:store s)))
@@ -53,17 +50,30 @@
         (let [uploaded (set (remove before (keys @(:store s))))
               retired (set (get-in @(:state s) [:atoms "a1" :retired]))
               new-root (root-key ra)
-              gk (swap-graft s uploaded old-root new-root)]
+              gk (swap-graft s uploaded old-root new-root)
+              g (graft/decode (get @(:store s) gk))]
           (is (some? gk) "one of the uploads is this swap's graft, naming old-root → new-root")
-          (is (= [(img-key [20])] (:blobs (graft/decode (get @(:store s) gk))))
-              "the graft names exactly the changed entry's image as this swap's upload")
-          (is (= #{(img-key [20]) new-root gk} uploaded)
-              "the changed entry's image, the new root blob and the graft — nothing else is PUT")
-          (is (= #{old-root (img-key [2])} retired)
-              "exactly the old root and the replaced entry's image retire; unchanged entries' images stay")
+          (is (= (block-keys [20]) (set (:blobs g))) "the graft names the changed path's blocks as this swap's upload")
+          (is (= (block-keys [20]) (set (:branch g))) "its branch: the new side's blocks entered down the changed path")
+          (is (= (block-keys [2]) (set (:retired g))) "its retired: the old side's")
+          (is (= (into #{new-root gk} (block-keys [20])) uploaded)
+              "the changed path's blocks, the new root blob and the graft — nothing else is PUT")
+          (is (= (into #{old-root} (block-keys [2])) retired)
+              "exactly the old root and the replaced blocks retire; unchanged entries' blocks stay")
           (is (= {:a [1] :b [20] :c [3]} (a/deref (a/remote-atom cfg (.-platform ra))))
               "and the value reads back whole, from a fresh handle")))))
-  (testing "a scalar entry has no image: its bytes ride in the root blob, so only the root and the graft move"
+  (testing "a deep change: only the path to it is imaged"
+    (let [[ra s _] (setup)
+          big (into {} (map (fn [i] [(str "k" i) {:n i}]) (range 300)))]
+      (a/reset! ra {:m big})
+      (let [before (set (keys @(:store s)))]
+        (a/swap! ra assoc-in [:m "k7" :n] -7)
+        (let [uploaded (set (remove before (keys @(:store s))))
+              g (a/last-swap ra)]
+          (is (<= (count uploaded) 8) "the path (root, a node or two, the changed map's two blocks) + root blob + graft")
+          (is (= (count (:branch g)) (count (:retired g))) "a path in, a path out")
+          (is (= (get-in (a/deref (a/remote-atom cfg (.-platform ra))) [:m "k7" :n]) -7))))))
+  (testing "a scalar entry has no block: its bytes ride in the root blob, so only the root and the graft move"
     (let [[ra s _] (setup)]
       (a/reset! ra {:a 1 :b 2 :c 3})
       (let [before (set (keys @(:store s)))
@@ -75,11 +85,11 @@
               gk (swap-graft s uploaded old-root new-root)]
           (is (some? gk) "one of the uploads is this swap's graft")
           (is (= #{new-root gk} uploaded)
-              "no entry image exists to PUT — the new root blob and the graft are the whole upload")
+              "no block exists to PUT — the new root blob and the graft are the whole upload")
           (is (= #{old-root} retired) "only the old root retires")
           (is (= {:a 1 :b 20 :c 3} (a/deref (a/remote-atom cfg (.-platform ra))))
               "and the value reads back whole, from a fresh handle")))))
-  (testing "an image another entry already counts is not uploaded again: counting is by frequency over entries"
+  (testing "a block another entry still holds is neither uploaded again nor retired: the tally counts holders"
     (let [[ra s _] (setup)]
       (a/reset! ra {:a [9] :b [2]})
       (let [before (set (keys @(:store s)))
@@ -91,24 +101,28 @@
               gk (swap-graft s uploaded old-root new-root)]
           (is (some? gk) "one of the uploads is this swap's graft")
           (is (= #{new-root gk} uploaded)
-              "[9]'s image was already counted by :a, so it is not PUT again — the root and the graft only")
-          (is (= #{old-root (img-key [2])} retired)
-              "the old root and the image whose count fell to zero retire"))))))
+              "[9]'s blocks are in the store already (the HEAD dedup) — the root and the graft only")
+          (is (= (into #{old-root} (block-keys [2])) retired)
+              "the old root and the blocks whose holders fell to zero retire"))
+        (let [old-root (root-key ra)]
+          (a/swap! ra dissoc :a)
+          (is (= #{old-root} (set (get-in @(:state s) [:atoms "a1" :retired])))
+              ":b still holds [9]: dropping :a retires no block"))))))
 
-(deftest a-non-canonical-image-is-refused
+(deftest a-non-canonical-tree-is-refused
   (let [[_ s p] (setup)
         kb (snap/trunk-bytes :x)
-        slot (fn [img] (snap/ref-slot (sha/sha256-hex img)))
-        blob-of (fn [img] (snap/frame [[kb (slot img)]]))
-        canonical (snap/trunk-bytes 5)
-        ;; 5 imaged in the trunk's INT64 form: decodes to 5, re-encodes to the INT32 form — not canonical
-        wide (b/join [[0xEE 0xDB 0x0F] (b/u32le 5) (b/u32le 0)])]
-    (testing "the canonical image decodes"
-      (is (= {:x 5} (:value (r/run p (a/value-step cfg (blob-of canonical)
-                                                   {(sha/sha256-hex canonical) canonical}))))))
-    (testing "the wide form of the same value is refused :non-canonical"
+        blob-of (fn [k] (snap/frame [[kb (snap/ref-slot k)]]))
+        {:keys [root blocks]} (codec/encode [1 2])
+        img (get blocks root)
+        ;; the vector root with its count off by one: decodes as blocks, is not the image the codec writes for it
+        bad (assoc (vec img) 1 3)
+        bk (sha/sha256-hex bad)]
+    (testing "the canonical tree decodes"
+      (is (= {:x [1 2]} (:value (r/run p (a/value-step cfg (blob-of root) blocks))))))
+    (testing "a tree in another form is refused :non-canonical"
       (is (= :non-canonical
-             (try (r/run p (a/value-step cfg (blob-of wide) {(sha/sha256-hex wide) wide}))
+             (try (r/run p (a/value-step cfg (blob-of bk) (assoc blocks bk bad)))
                   :no-throw
                   (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) e
                     (:type (ex-data e)))))))))

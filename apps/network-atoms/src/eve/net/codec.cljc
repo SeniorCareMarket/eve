@@ -18,18 +18,13 @@
    (eve.net.bytes). Not encodable (a thrown ex-info of :type :unencodable): a ratio or big number, a string whose first
    byte the kernel reads as a type (':' or 0x01), a key that is not a string, keyword, symbol or number.
 
-   CONSOLIDATION (trunk audit entry 4, Nov 14 2026): this namespace is the VS-KERNEL WIRE codec — an
-   adapter surface at the net app's boundary, NOT Eve's canonical bytes. Eve's one canonical
-   value⇄bytes trunk is eve.codec + eve.deftype-proto.serialize + the flat rep (content identity:
-   SHA-256 over eve.codec/value->eve-bytes — eve.digest). Eve-internal storage has folded onto that
-   trunk: eve.net.atom's values are trunk images now (eve.net.snapshot v3 references), and this
-   codec's rec-delta — the atom's snapshot-delta reader, its only consumer — is deleted. What remains
-   here is the wire surface the kernel interop runs on: encode / encode-rec / decode-rec and the
-   record readers (eve.net.pages' page tier images values with them; the pages acceptance,
-   eve.aegis.pages-v3-test, reads records back with rec-band-of), the sealer + attest family,
-   CANON-REASONS + check-*, the block-inspection readers, the legacy kernel band readers, and the
-   scalar helpers. It lives with the application (apps/network-atoms) and must not be used for
-   Eve-internal storage again."
+   THE NETWORK ATOM'S BLOCKS (2026-12-05: the network tier is eve's disk tier with the store as the disk): every
+   collection a network atom holds is cut into these blocks, each its own blob under its key — eve.net.atom writes them
+   with encode-rec (only the changed paths) and reads them with decode-rec; eve.net.snapshot names an entry's root block
+   by the kernel's slot. The kernel adopts the same blocks (eve.vs eve_block_adopt). The Nov 14 fold's whole-image
+   entries, which took this namespace off the atom's storage, are deleted. Also here: the page tier's images
+   (eve.net.pages), the sealer + attest family, CANON-REASONS + check-*, the block-inspection readers (child-keys,
+   block-kind), the legacy kernel band readers, and the scalar helpers."
   (:refer-clojure :exclude [long double volatile! vswap!])
   (:require [eve.host :refer [long double volatile! vswap!]]
             [eve.net.bytes :as b]
@@ -1074,6 +1069,24 @@
                 (and (= tag T-LIST) (= n LNODE-N)) [(band-at img 5) (band-at img (+ 5 SLOT))]
                 :else [])]
     (vec (distinct (map b/hex (filter ref-band? bands))))))
+
+(defn block-kind
+  "what an image is: :map-root (a map or set root), :node (a HAMT node), :vec-root, :vec-node, :list-root, :list-node,
+   :value (a value block: a string, keyword, symbol, char or flat number), or nil for bytes that are none of them"
+  [image]
+  (let [img (vec image)
+        tag (first img)
+        n (count img)]
+    (cond
+      (zero? n) nil
+      (and (>= n 24) (not= ::none (value-of-image img))) :value
+      (and (= tag T-MAP) (= n ROOT-N)) :map-root
+      (= tag T-NODE) :node
+      (and (= tag T-VEC) (= n VROOT-N)) :vec-root
+      (= tag T-VEC) :vec-node
+      (and (= tag T-LIST) (= n ROOT-N)) :list-root
+      (and (= tag T-LIST) (= n LNODE-N)) :list-node
+      :else nil)))
 
 (defn band-of
   "the 32-byte band a slot carries for x, and x's blocks: [band {key image}] — a scalar's band names no block"

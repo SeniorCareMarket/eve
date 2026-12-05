@@ -88,7 +88,7 @@
       (attempt 1 (r/rng (hash [(:endpoint cfg) (:domain-id cfg) (:atom-id cfg)]))))))
 
 (defn deref-atom
-  "POST …/deref → {:root-key :root-blob (bytes) :epoch :lease-id :lease-ttl :root-count :graft-sha}"
+  "POST …/deref → {:root-key :root-blob (bytes) :skeleton-blob (bytes) :epoch :lease-id :lease-ttl :root-count :graft-sha}"
   [cfg]
   (let [url (atom-url cfg "/deref")]
     (r/request (post cfg url {"atom_id" (:atom-id cfg)})
@@ -96,19 +96,22 @@
                  (ok! resp "POST" url)
                  (let [bd (body-of resp)]
                    (r/done {:root-key (get bd "root_key") :root-blob (blob (get bd "root_blob"))
+                            :skeleton-blob (blob (get bd "skeleton_blob"))
                             :epoch (or (get bd "epoch") 0) :lease-id (get bd "lease_id") :lease-ttl (get bd "lease_ttl")
                             :root-count (or (get bd "root_count") 0) :graft-sha (get bd "graft_sha")}))))))
 
 (defn cas-root
   "POST …/cas-root → {:status \"ok\" :epoch} · {:status \"conflict\" :current-key :current-epoch :root-blob :graft-sha} ·
    {:status \"denied\" :reason :detail :by}; req {:old-key :new-key :root-blob (bytes) :root-count :retired-keys
-   :graft-sha}"
+   :graft-sha :skeleton-blob (bytes) :skeleton-sha}"
   [cfg req]
   (let [url (atom-url cfg "/cas-root")
         body (cond-> {"atom_id" (:atom-id cfg) "old_key" (:old-key req) "new_key" (:new-key req)
                       "root_blob" (some-> (:root-blob req) b/to-b64) "root_count" (or (:root-count req) 0)
                       "retired_keys" (vec (:retired-keys req))}
-               (:graft-sha req) (assoc "graft_sha" (:graft-sha req)))]
+               (:graft-sha req) (assoc "graft_sha" (:graft-sha req))
+               (:skeleton-blob req) (assoc "skeleton_blob" (b/to-b64 (:skeleton-blob req))
+                                           "skeleton_sha" (:skeleton-sha req)))]
     (r/request (post cfg url body)
                (fn [resp]
                  (when (contains? resp :error) (ok! resp "POST" url))
@@ -117,7 +120,8 @@
                     (case s
                       200 {:status "ok" :epoch (or (get bd "epoch") 0)}
                       409 {:status "conflict" :current-key (get bd "current_key") :current-epoch (get bd "current_epoch")
-                           :root-blob (blob (get bd "root_blob")) :graft-sha (get bd "graft_sha")}
+                           :root-blob (blob (get bd "root_blob")) :skeleton-blob (blob (get bd "skeleton_blob"))
+                           :graft-sha (get bd "graft_sha")}
                       403 {:status "denied" :reason (or (get bd "reason") "denied") :detail (get bd "detail") :by (get bd "by")}
                       (throw (ex-info (str "CAS root failed: HTTP " s) {:status s :body bd})))))))))
 

@@ -41,7 +41,7 @@
       (let [d (run s (wire/deref-atom cfg))]
         (is (= ["aa" [1 2 3] 1 1] [(:root-key d) (:root-blob d) (:epoch d) (:root-count d)]))))
     (testing "a stale CAS is a 409 ANSWER (never a throw): the winner's key, epoch, blob and graft"
-      (is (= {:status "conflict" :current-key "aa" :current-epoch 1 :root-blob [1 2 3] :graft-sha "gg"}
+      (is (= {:status "conflict" :current-key "aa" :current-epoch 1 :root-blob [1 2 3] :skeleton-blob nil :graft-sha "gg"}
              (run s (wire/cas-root cfg {:old-key "stale" :new-key "bb" :root-blob [9]}))))
       (is (= 1 (:conflicts @(:state s)))))
     (testing "release is best-effort and answers ok; renew on production's Worker is not-found"

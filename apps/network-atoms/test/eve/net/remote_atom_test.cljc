@@ -9,6 +9,7 @@
             [eve.read-region :as rr]
             [eve.net.atom :as a]
             [eve.net.bytes :as b]
+            [eve.net.codec :as codec]
             [eve.net.sha256 :as sha]
             [eve.net.snapshot :as snap]
             [eve.net.stand-in :refer [stand-in]]))
@@ -48,8 +49,9 @@
     (testing "T-4.5: a nested map's inner blocks reach the store, and a fresh handle reads the value back"
       (a/swap! ra assoc :deep {:a {:b [1 2 3 {:c #{"x" "y"}}]} :s "str" :d 2.5})
       (let [want {:n 1 :deep {:a {:b [1 2 3 {:c #{"x" "y"}}]} :s "str" :d 2.5}}
-            ik (sha/sha256-hex (snap/trunk-bytes (:deep want)))]
-        (is (contains? @(:store s) ik) "the nested value's trunk image is stored, under its SHA")
+            {:keys [root blocks]} (codec/encode (:deep want))]
+        (is (every? (fn [k] (contains? @(:store s) k)) (keys blocks)) "every block of the nested value is stored, under its key")
+        (is (contains? @(:store s) root) "its root block among them")
         (is (= want (a/deref (a/remote-atom cfg (.-platform ra)))) "a fresh handle (empty cache) fetches and decodes it")))
     (testing "a swap retires the old root and the old blocks the new value no longer reaches"
       (let [old (get-in @(:state s) [:atoms "a1" :root_key])]
@@ -112,11 +114,13 @@
       (is (nil? (:lease-id @(.-state ra)))))))
 
 (deftest an-encoded-value-is-the-vs-clients
-  (testing "a snapshot entry for a collection is the reference by content to its trunk image's key"
+  (testing "a snapshot entry for a collection is the kernel's 64-byte slot naming its root block by content"
     (let [{:keys [blob]} (a/snapshot {:v [1 2]})
           [[_ vb]] (snap/unframe blob)
-          root (sha/sha256-hex (snap/trunk-bytes [1 2]))]
-      (is (= root (snap/slot-key vb))))))
+          root (:root (codec/encode [1 2]))]
+      (is (= 64 (count vb)))
+      (is (= (concat (repeat 22 0) [3 0 1 0 0 0 0 0 0 0]) (take 32 vb)) "CID 0, inner 0, VERSION 3, FLAGS ACTIVE")
+      (is (= root (snap/slot-key vb)) "the root block's key @32"))))
 
 (deftest encrypted-blocks
   (testing "T-4.8: with the domain's gak every stored block is ciphertext (not its image), keyed by its plaintext's SHA,
@@ -130,8 +134,7 @@
       ((:request s) {:method "POST" :url (str (:endpoint cfg) "/v1/domains/d1/atoms/a1/create")
                      :headers {"Authorization" "Bearer k"} :body "{\"atom_id\":\"a1\"}"})
       (a/reset! ra v)
-      (let [img (snap/trunk-bytes (:secret v))
-            blocks {(sha/sha256-hex img) img}]
+      (let [blocks (:blocks (codec/encode (:secret v)))]
         (is (seq blocks))
         (is (every? (fn [[k img]] (let [stored (get @(:store s) k)] (and stored (not= img stored)))) blocks)
             "the store holds ciphertext under each block's plaintext key")

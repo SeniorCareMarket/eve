@@ -3,32 +3,31 @@
    VS's src/vs/net/remote_atom.vs, so a VS client and an EVE client share one atom (WIRE.md §2, §7):
 
    - the value is a map; its ROOT BLOB is a VSNP snapshot of the top-level entries (eve.net.snapshot): a scalar
-     entry inline as its canonical trunk bytes, a collection entry as a 256-byte reference (v3) to its trunk
-     image in the store — the image is the entry value's eve.codec/value->eve-bytes, addressed by its SHA-256 —
-     and the ROOT KEY is the blob's SHA-256; the entries are ordered by their key's XXH3-128, so every host
-     writes the same blob for a value;
-   - deref: the broker's deref (its lease held); when its root key is the one the handle last read or wrote,
-     nothing more. Else the snapshot's entries are diffed against the handle's, and only the changed entries'
-     images the handle lacks are fetched by key (eve.net.blobs: presigned GETs, each checked against its key),
-     each fetched image CHECKED CANONICAL before its value is trusted (it must decode and re-encode to
-     itself — the trunk form's counterpart of MD-2's rule) and decoded;
-   - swap!: f's value imaged against the handle's record of the value it replaces: an entry whose value is
-     unchanged keeps its image key (the key IS the entry's digest — the comparison costs an equality, not an
-     imaging), a changed entry is imaged whole, and only the images counted for the first time — the only
-     ones the store may lack — are HEADed and the missing PUT, beside the snapshot, and a GRFT V3 graft (this
-     swap's own: PUT with no HEAD) naming them; then the CAS (old key, new key, blob, count, graft, retired
-     keys: the old root and the images the new value no longer reaches); a 409 backs off — 10 ms × 2^attempt,
-     capped at 2 s, × (0.5 + a draw from the seeded PRNG) — and retries, at most 50 attempts; a 403 throws
-     once, the handle usable after. NAMED LIMIT: a plain Clojure value records no reads, so a winner's graft
-     never spares the backoff here (VS's kernel tracks a read Bloom: P7).
+     entry inline as its canonical trunk bytes, a collection entry as the kernel's 64-byte slot naming its root block
+     by content — every block of the collection its own blob under its key (eve.net.codec, WIRE.md §7: VSv1's
+     per-node layout, the tree structure the chunking) — and the ROOT KEY is the blob's SHA-256; the entries are
+     ordered by their key's XXH3-128, so every host writes the same blob for a value;
+   - deref: the broker's deref (its lease held), with the skeleton the last writer named; when its root key is the
+     one the handle last read or wrote, nothing more. Else the snapshot's entries are diffed against the handle's,
+     the skeleton's blocks taken in (one batch per 32), and each changed collection read from its root key — eve's
+     own read fetches the tree level by level (only the blocks the handle lacks; each checked against its key, the
+     tree checked canonical, decode-rec); a host's :tree (ValueScript: vs.atom) opens it and reads each block as it is
+     used, through its own collections;
+   - swap!: f's value cut against the handle's record of the value it replaces: an unchanged entry keeps its root key,
+     a changed collection images only its changed paths (eve.net.codec/encode-rec); the blocks are HEADed and the
+     missing PUT, beside the snapshot and a GRFT V3 graft whose branch and retired lists are the blocks a walk enters
+     down the changed paths (FORMAT.md §2.9); then the CAS (old key, new key, blob, count, graft, skeleton, retired
+     keys: the old root blob and the blocks the handle's tally lets go); a 409 backs off — 10 ms × 2^attempt, capped
+     at 2 s, × (0.5 + a draw from the seeded PRNG) — and retries, at most 50 attempts; a 403 throws once, the handle
+     usable after. NAMED LIMIT: a plain Clojure value records no reads, so a winner's graft never spares the backoff
+     here (VS's kernel tracks a read Bloom: P7);
+   - a watch push (on-push!) takes the pushed skeleton's blocks in ahead of the next deref.
 
    CONSOLIDATION (trunk audit entries 1 + 4 + 7, Nov 14 2026): the handle is a host type (NetAtom) above
    Eve's atom contract — deref / swap! / reset! / compare-and-set! — with the step runner (eve.net.run) as
    its transport; the map-only value, the broker CAS protocol, the leases and the graft stay net's own.
-   Storage folded onto the trunk in the same change: entry images are Eve's canonical bytes
-   (eve.codec/value->eve-bytes, SHA-256 addressed — eve.digest's scheme), and eve.net.codec's record
-   machinery (encode-rec / decode-rec / rec-delta) no longer images this atom's values; the codec remains
-   the VS-kernel WIRE codec at the app boundary (pages, the sealer). WATCHES: none yet — a named
+   Scalars and keys are Eve's canonical trunk bytes; collections are the kernel's blocks (eve.net.codec), one
+   blob per block. WATCHES: none yet — a named
    dependency on the trunk watch-surface build (eve.atom's lane: notify on every successful swap, flat
    delivery through the deref funnel); swap!'s success point below is the notify site when it lands. This
    namespace does not re-implement watches.
@@ -41,6 +40,7 @@
             [eve.net.wire :as wire]
             [eve.net.blobs :as blobs]
             [eve.net.snapshot :as snap]
+            [eve.net.codec :as codec]
             [eve.net.graft :as graft]
             [eve.net.platform :as platform]
             [eve.net.bytes :as b]
@@ -77,7 +77,7 @@
   ([cfg] (remote-atom cfg (platform/platform)))
   ([cfg platform]
    (NetAtom. cfg platform
-             (atom {:value nil :root-key nil :epoch 0 :lease-id nil :lease-at 0 :blocks {}
+             (atom {:value nil :root-key nil :epoch 0 :lease-id nil :lease-at 0 :imgs {} :counts {} :skel []
                     :entries nil
                     :rng (r/rng (or (:seed platform) 1))}))))
 
@@ -89,8 +89,6 @@
 ;; ── the snapshot (VSNP) of a map, and back: eve.net.snapshot's, which every client of the atom shares ─────────────
 
 (def snapshot "{:blob :key :blocks} of a map (eve.net.snapshot/snapshot)" snap/snapshot)
-
-(defn- collection? [v] (or (map? v) (vector? v) (set? v) (seq? v)))
 
 ;; ── the fetch walk's seen-set: key folds, not keys (merkle plan §6/§8.2, Phase 7) ────────────────────────────────
 ;; The walk only ever asks membership of `reached`, but keyed by the 64-char hex block keys the set retained
@@ -132,7 +130,7 @@
       (if (or (zero? v) (= v f)) i (recur (int (mod (inc i) cap)))))))
 
 (defn empty-reached
-  "a fresh seen-set for a fetch walk (fetch-images-step starts from one)"
+  "a fresh seen-set for a fetch walk (value-step answers one)"
   []
   {:slots (eve.host/long-array 1024) :n 0})
 
@@ -170,105 +168,192 @@
                 seen)))
           seen ks))
 
-;; ── reading: the images a snapshot names, fetched by key ─────────────────────────────────────────────────────────
+;; ── the tree: every block its own blob under its key (eve.net.codec, WIRE.md §7) ─────────────────────────────────
+;; A collection entry names its root block by content (eve.net.snapshot: the kernel's 64-byte slot). The host decides
+;; how a value is read from its blocks and how a value is cut into them — the platform's :tree, a map of
+;;   :open    (fn [cfg key] value)  — the collection whose root block is under key, read by the host's own collections
+;;            (ValueScript: the kernel's slot resolve, each block faulted by key when first read: vs.atom)
+;;   :encode  (fn [v rec0] {:key :rec :blocks}) — v's root key and the blocks of its changed paths
+;;   :image   (fn [key] image-or-nil) — the image of a block the host holds
+;;   :hydrate (fn [cfg keys] n) — the skeleton's blocks taken in ahead of use, one batch per 32
+;; — or, with none, eve's own: the codec's record encode (encode-rec: only the changed paths imaged against the record
+;; of the value replaced) and a read of the whole tree, level by level, each block checked against its key and the tree
+;; checked canonical (decode-rec) before its value is trusted.
 
-(defn- fetch-images-step
-  "a step answering cache with every image of keys fetched (one presign batch and GETs; each checked against its
-   key by eve.net.blobs). A trunk image is a leaf: no level walk, no child keys."
-  [cfg keys cache]
-  (let [want (vec (distinct (remove (fn [k] (contains? cache k)) keys)))]
-    (if (empty? want)
-      (r/done cache)
-      (r/then (blobs/fetch-blocks cfg want) (fn [got] (r/done (merge cache got)))))))
+(defn- tree-of [ra] (:tree (.-platform ra)))
 
-(defn- decode-image
-  "a fetched trunk image, checked before its value is trusted: the fetch checked its address (SHA-256 = the
-   key, eve.net.blobs); here the image must decode and re-encode to itself — the canonical form's check, the
-   trunk bytes' counterpart of the kernel codec's CANON rule (MD-2): an image in any other form is refused"
-  [ik img]
-  (let [v (snap/trunk-value img)]
-    (when (not= img (snap/trunk-bytes v))
-      (throw (ex-info (str "eve.net.atom: a fetched image is not in canonical form") {:type :non-canonical :key ik})))
-    v))
+(defn- fetch-tree-step
+  "a step answering imgs with every block the keys reach that it lacks: one presign batch and its GETs per level (each
+   checked against its key by eve.net.blobs), the next level the keys the level's images name. A block in done (a tree
+   the handle already holds whole: its tally) is not walked into"
+  [cfg keys imgs done]
+  (letfn [(level [ks imgs seen]
+            (let [ks (vec (distinct (remove (fn [k] (or (contains? seen k) (contains? done k))) ks)))
+                  want (filterv (fn [k] (not (contains? imgs k))) ks)
+                  seen (into seen ks)
+                  next! (fn [imgs] (level (mapcat (fn [k] (codec/child-keys (get imgs k))) ks) imgs seen))]
+              (cond (empty? ks) (r/done imgs)
+                    (empty? want) (next! imgs)
+                    :else (r/then (blobs/fetch-blocks cfg want) (fn [got] (next! (merge imgs got)))))))]
+    (level keys imgs #{})))
 
-;; ── the handle's record of the value: its snapshot entries, imaged per entry ─────────────────────────────────────
-;; The handle keeps, beside the value, what the next swap needs to touch only what changed:
-;;   :entries {map key → {:kb :vb :sk :img :val}} — the snapshot's entry records: the key's and value's serial
-;;            forms (:kb / :vb, the sort key XXH3-128(kb) as :sk), a collection entry's trunk image key (:img,
-;;            nil for a scalar entry) and the entry's value itself (:val);
-;;   :blocks  {image key → image} of every counted image: an image is in the value exactly while some entry
-;;            names it (an image shared by equal entries is counted once per entry naming it).
-;; A swap counts the new entries' images over the old ones': the images counted for the first time are exactly
-;; the ones the store may lack (the only ones HEADed), and the ones left uncounted exactly the images the new
-;; value no longer reaches (the retired keys). An unchanged entry is never re-imaged: its value compares equal
-;; and its image key — the SHA-256 of its canonical bytes — is its digest.
+(defn- hydrate-step
+  "a step answering imgs with the skeleton's blocks keys (eve's own read: fetched; a host's :tree: taken in by its
+   :hydrate, imgs as they were)"
+  [ra keys imgs]
+  (if-let [t (tree-of ra)]
+    (do (when (seq keys) ((:hydrate t) (.-cfg ra) keys)) (r/done imgs))
+    (let [want (vec (distinct (remove (fn [k] (contains? imgs k)) keys)))]
+      (if (empty? want) (r/done imgs) (r/fmap (blobs/fetch-blocks (.-cfg ra) want) (fn [got] (merge imgs got)))))))
 
-(defn- image-of-entry
-  "the entry record of k → v, against the held entries: an unchanged value keeps its record (no imaging, no
-   hashing — equality is the digest comparison's front door); a changed or new collection is imaged whole and
-   addressed by its SHA-256; a scalar is its trunk bytes inline"
-  [held k v]
+;; ── the tally: who holds a block (docs/memory-model.md's THE TALLY, over the blocks a handle knows) ───────────────────
+;; :counts {key [n kids]} — n the references the handle has counted to the block (its parents' slots, an entry's slot),
+;; kids the keys its image named when it was first counted (nil when the handle had no image of it then: its children
+;; were never counted through it, and are never dropped through it). A swap holds the new entries' roots first, then
+;; drops the old ones': a block whose count reaches zero is unreachable from the new value — its key goes to the CAS's
+;; retired keys, which the broker queues at the new epoch. Exact for a handle that read the whole tree (eve's own read);
+;; a host reading lazily knows the blocks it read, so a block below a part never read is never retired by it.
+
+(defn- hold
+  "[counts fresh]: every key of ks held once more — a key counted for the first time holds its image's children"
+  [counts image-of ks]
+  (loop [stack (vec ks) counts counts fresh []]
+    (if (empty? stack)
+      [counts fresh]
+      (let [k (peek stack) stack (pop stack) [n kids] (get counts k [0 nil])]
+        (if (zero? n)
+          (let [kids (when-let [img (image-of k)] (codec/child-keys img))]
+            (recur (into stack kids) (assoc counts k [1 kids]) (conj fresh k)))
+          (recur stack (assoc counts k [(inc n) kids]) fresh))))))
+
+(defn- let-go
+  "[counts gone]: every key of ks held once less — a key no longer held lets go of the children it holds"
+  [counts ks]
+  (loop [stack (vec ks) counts counts gone []]
+    (if (empty? stack)
+      [counts gone]
+      (let [k (peek stack) stack (pop stack) e (get counts k)]
+        (cond (nil? e) (recur stack counts gone)
+              (= 1 (first e)) (recur (into stack (second e)) (dissoc counts k) (conj gone k))
+              :else (recur stack (assoc counts k [(dec (first e)) (second e)]) gone))))))
+
+;; ── the region opening's lists (FORMAT.md §2.9): the blocks a walk enters down the changed paths ─────────────────────
+;; Both trees walked level by level from their roots, a block both name at a level entered by neither side: the new
+;; side's blocks entered are the graft's branch, the old side's its retired. A block entered on both sides (the same
+;; block a level apart: a vector's trie grew) is entered by neither.
+
+(defn- path-diff
+  "[branch retired] between old-roots and new-roots, kids-of a key's children (none for a block not held)"
+  [kids-of old-roots new-roots]
+  (loop [nb (set new-roots) no (set old-roots) bs #{} rs #{}]
+    (let [same (filter nb no)
+          nb (reduce disj nb same)
+          no (reduce disj no same)]
+      (if (and (empty? nb) (empty? no))
+        [(vec (sort (remove rs bs))) (vec (sort (remove bs rs)))]
+        (recur (set (mapcat kids-of nb)) (set (mapcat kids-of no)) (into bs nb) (into rs no))))))
+
+;; ── the skeleton (WIRE.md §4; VSv1 phase 4): the branch blocks a reader takes in ahead of use ──────────────────────
+;; Breadth first from the entries' roots: a map root and its HAMT nodes are walked into (the collections they hold
+;; included), a vector's or a list's root is named and not walked into (their nodes are read as they are used), a value
+;; block is never named. At most SKEL-MAX keys, the top levels first.
+
+(def SKEL-MAX "the most keys a skeleton names (4 KB of SHAs)" 128)
+
+(defn- skeleton
+  "the skeleton keys of the trees under roots, image-of a key's image (nil: not walked into)"
+  [image-of roots]
+  (loop [level (vec (distinct roots)) seen #{} out []]
+    (if (or (empty? level) (>= (count out) SKEL-MAX))
+      (vec (take SKEL-MAX out))
+      (let [[out seen nxt] (reduce (fn [[out seen nxt] k]
+                                     (if (contains? seen k)
+                                       [out seen nxt]
+                                       (let [img (image-of k) kind (when img (codec/block-kind img)) seen (conj seen k)]
+                                         (case kind
+                                           (:map-root :node) [(conj out k) seen (into nxt (codec/child-keys img))]
+                                           (:vec-root :list-root) [(conj out k) seen nxt]
+                                           [out seen nxt]))))
+                                   [out seen []] level)]
+        (recur nxt seen out)))))
+
+;; ── the handle's record of the value: its snapshot entries, a collection's by its root key ───────────────────────────
+;; :entries {map key → {:kb :vb :sk :key :rec :val}} — the entry's key and value serial forms (:kb, :vb; the sort key
+;;          XXH3-128(kb) as :sk), a collection entry's root key (:key, nil for a scalar), its codec record (:rec: eve's
+;;          own read and write; nil under a host's :tree) and the value itself (:val);
+;; :imgs    {key → image} the blocks eve's own read holds (every block of the value), none under a host's :tree;
+;; :counts  the tally above; :skel the skeleton's keys.
+
+(defn- collection? [v] (or (map? v) (vector? v) (set? v) (seq? v)))
+
+(defn- encode-entry
+  "the entry record of k → v, against the held entries: an unchanged value keeps its record (no imaging, no hashing);
+   a changed collection is cut into blocks against the record of the value it replaces — only its changed paths
+   imaged (:blocks) — its root key the slot's; a scalar is its trunk bytes inline"
+  [ra held k v]
   (let [h (get held k)]
     (if (and h (= v (:val h)))
       h
       (let [kb (snap/trunk-bytes k)
             sk (b/hex (prim/xxh3-128 kb))]
         (if (collection? v)
-          (let [img (snap/trunk-bytes v) ik (b/hex (prim/sha256 img))]
-            (if (and h (= ik (:img h)))
-              h
-              {:kb kb :vb (snap/ref-slot ik) :sk sk :img ik :img-bytes img :val v}))
-          {:kb kb :vb (snap/trunk-bytes v) :sk sk :img nil :val v})))))
+          (let [{:keys [key rec blocks]} (if-let [t (tree-of ra)]
+                                           ((:encode t) v (:rec h))
+                                           (let [[r acc] (codec/encode-rec v (:rec h))] {:key (codec/rec-key r) :rec r :blocks acc}))]
+            {:kb kb :vb (snap/ref-slot key) :sk sk :key key :rec rec :val v :blocks blocks})
+          {:kb kb :vb (snap/trunk-bytes v) :sk sk :key nil :rec nil :val v})))))
 
-(defn- img-counts "the {image key → count} an entries map names" [entries]
-  (frequencies (keep :img (vals entries))))
-
-(defn- recount
-  "{:fresh :gone} — the image keys counted for the first time, and the ones no longer counted, between the
-   held entries and the new entries"
-  [held entries]
-  (let [old (img-counts held) new (img-counts entries)]
-    {:fresh (vec (filter (fn [ik] (zero? (get old ik 0))) (keys new)))
-     :gone (vec (filter (fn [ik] (zero? (get new ik 0))) (keys old)))}))
+(defn- image-fn
+  "a key → its image: the images held (and given), else the host's"
+  [ra imgs]
+  (let [t (tree-of ra)]
+    (fn [k] (or (get imgs k) (when t ((:image t) k))))))
 
 (defn- sync-step
-  "a step answering the handle's state for the value the broker's deref dr names, from the state s the handle
-   holds: the snapshot's entries diffed against the handle's; the changed entries' images fetched (only the
-   ones the handle lacks), each checked canonical before its value is trusted and decoded; the value and its
-   entries updated by the changed entries alone; the images counted over the broker's entries and dropped
-   over the handle's"
-  [cfg dr s]
-  (let [blob (:root-blob dr)
+  "a step answering the handle's state for the value the broker's deref dr names, from the state s the handle holds:
+   the snapshot's entries diffed against the handle's; the skeleton taken in; each changed collection entry read
+   from its root key (eve's own read: the whole tree fetched — only the blocks the handle lacks — checked canonical and
+   decoded; a host's :tree: opened, its blocks read as used); the tally moved from the old roots to the new"
+  [ra dr s]
+  (let [cfg (.-cfg ra)
+        t (tree-of ra)
+        blob (:root-blob dr)
         raw (if (and (seq blob) (<= 8 (count blob))) (snap/unframe blob) [])
         held (or (:entries s) {})
         held-by-kb (into {} (map (fn [[k e]] [(:kb e) k]) held))
-        parsed (mapv (fn [[kb vb]] {:kb kb :vb vb :k (snap/trunk-value kb)}) raw)
+        parsed (mapv (fn [[kb vb]] {:kb kb :vb vb :k (snap/trunk-value kb) :x (snap/unserialize vb)}) raw)
         changed (filterv (fn [{:keys [kb vb]}]
-                            (let [hk (held-by-kb kb) h (and hk (get held hk))]
-                              (not (and h (= vb (:vb h))))))
-                          parsed)
+                           (let [hk (held-by-kb kb) h (and hk (get held hk))]
+                             (not (and h (= vb (:vb h))))))
+                         parsed)
         now-kbs (set (map :kb parsed))
         removed (filterv (fn [[_ e]] (not (contains? now-kbs (:kb e)))) held)
-        ref-keys (keep (fn [{:keys [vb]}] (let [x (snap/unserialize vb)] (when (snap/ref? x) (second x)))) changed)]
-    (r/then (fetch-images-step cfg ref-keys (:blocks s))
-            (fn [cache]
-              (let [decode (fn [{:keys [kb vb k]}]
-                             (let [x (snap/unserialize vb)
-                                   sk (b/hex (prim/xxh3-128 kb))]
-                               (if (snap/ref? x)
-                                 (let [ik (second x)
-                                       img (or (get cache ik) (throw (ex-info "eve.net.atom: an image not fetched" {:key ik})))]
-                                   [k {:kb kb :vb vb :sk sk :img ik :val (decode-image ik img)}])
-                                 [k {:kb kb :vb vb :sk sk :img nil :val x}])))
-                    fresh-entries (into {} (map decode changed))
-                    gone-ks (set (map first removed))
-                    entries (into {} (concat (remove (fn [[k _]] (or (gone-ks k) (contains? fresh-entries k))) held)
-                                             fresh-entries))
-                    value (into {} (map (fn [[k e]] [k (:val e)])) entries)
-                    counts (img-counts entries)
-                    blocks (into {} (filter (fn [[ik _]] (pos? (get counts ik 0))))
-                                 (merge (:blocks s) cache))]
-                (r/done {:value value :entries entries :blocks blocks}))))))
+        roots (keep (fn [{:keys [x]}] (when (snap/ref? x) (second x))) changed)
+        skel (snap/skeleton-keys (:skeleton-blob dr))]
+    (r/then (hydrate-step ra skel (or (:imgs s) {}))
+            (fn [imgs]
+              (r/then (if t (r/done imgs) (fetch-tree-step cfg roots imgs (or (:counts s) {})))
+                      (fn [imgs]
+                        (let [get-block (fn [k] (or (get imgs k) (throw (ex-info "eve.net.atom: a block not fetched" {:key k}))))
+                              read1 (fn [{:keys [kb vb k x]}]
+                                      (let [sk (b/hex (prim/xxh3-128 kb))]
+                                        (if (snap/ref? x)
+                                          (let [rk (second x)
+                                                [v rec] (if t
+                                                          [((:open t) cfg rk) nil]
+                                                          (codec/decode-rec (b/unhex rk) get-block))]
+                                            [k {:kb kb :vb vb :sk sk :key rk :rec rec :val v}])
+                                          [k {:kb kb :vb vb :sk sk :key nil :rec nil :val x}])))
+                              fresh-entries (into {} (map read1 changed))
+                              gone-ks (set (map first removed))
+                              old-roots (keep (fn [[k e]] (when (or (gone-ks k) (contains? fresh-entries k)) (:key e))) held)
+                              entries (into {} (concat (remove (fn [[k _]] (or (gone-ks k) (contains? fresh-entries k))) held)
+                                                       fresh-entries))
+                              [counts _] (hold (or (:counts s) {}) (image-fn ra imgs) (keep :key (vals fresh-entries)))
+                              [counts _] (let-go counts old-roots)
+                              value (into {} (map (fn [[k e]] [k (:val e)])) entries)]
+                          (r/done {:value value :entries entries :counts counts :skel skel
+                                   :imgs (if t {} (select-keys imgs (keys counts)))}))))))))
 
 (defn- release-lease! [ra lease-id]
   (when lease-id (run ra (wire/release-reader (.-cfg ra) lease-id))))
@@ -276,8 +361,11 @@
 (defn- load!
   "the broker's deref (its lease held), then the handle's entries brought to the value it names — nothing fetched
    or decoded when it is the value the handle last read or wrote (the same root key: the snapshot names the
-   value whole)"
-  [ra]
+   value whole). blind? (reset!): a root this reader cannot read — a 256-byte reference, written before the per-block
+   layout — is not read: the handle holds nothing and the value is nil, so the write replaces it (the atom restarts at
+   genesis; the broker has no delete)"
+  ([ra] (load! ra false))
+  ([ra blind?]
   (let [dr (run ra (wire/deref-atom (.-cfg ra)))
         s (st ra)
         prev (:lease-id s)]
@@ -286,27 +374,40 @@
       (when-not (rr/on-exit! (fn [] (release-lease! ra prev)))
         (release-lease! ra prev)))
     (st! ra assoc :lease-id (:lease-id dr) :lease-at (now ra) :epoch (:epoch dr))
-    (if (and (:entries s) (= (:root-key dr) (:root-key s)))
+    (cond
+      (and (:entries s) (= (:root-key dr) (:root-key s)))
       {:dr dr :value (:value s)}
-      (let [t (run ra (sync-step (.-cfg ra) dr s))]
+
+      (and blind? (snap/old-references? (:root-blob dr)))
+      (do (st! ra assoc :entries nil :imgs {} :counts {} :skel [] :value nil :root-key nil)
+          {:dr dr :value nil})
+
+      :else
+      (let [t (run ra (sync-step ra dr s))]
         (st! ra merge t {:root-key (:root-key dr)})
-        {:dr dr :value (:value t)}))))
+        {:dr dr :value (:value t)})))))
 
 ;; collation (ET-3 merge): value-step is ET-3's public step (a gateway reads a writer's new value
 ;; through it); the MD-4 spine resolution of the section above dropped it — restored verbatim.
 (defn value-step
-  "the value a root blob names: its snapshot's entries, every image they reach fetched (cache first; presigned
-   GETs, each checked against its key), each checked canonical and decoded — a step answering {:value :cache
-   :reached} (:reached a seen-set of the images the root reaches — key folds, not the keys; test a key with
-   reached? — a gateway reads a writer's new value this way: eve.net.gateway)"
+  "the value a root blob names: its snapshot's entries, every block their trees reach fetched (cache first; presigned
+   GETs, each checked against its key), each tree checked canonical and decoded — a step answering {:value :cache
+   :reached} (:reached a seen-set of the blocks the root reaches — key folds, not the keys; test a key with reached? — a
+   gateway reads a writer's new value this way: eve.net.gateway)"
   [cfg blob cache]
   (let [entries (if (and (seq blob) (<= 8 (count blob))) (snap/unframe blob) [])
         parsed (map (fn [[kb vb]] [(snap/trunk-value kb) (snap/unserialize vb)]) entries)
         roots (keep (fn [[_ v]] (when (snap/ref? v) (second v))) parsed)]
-    (r/then (fetch-images-step cfg roots cache)
+    (r/then (fetch-tree-step cfg roots cache {})
             (fn [cache]
-              (let [value (into {} (map (fn [[k v]] [k (if (snap/ref? v) (decode-image (second v) (or (get cache (second v)) (throw (ex-info "eve.net.atom: an image not fetched" {:key (second v)})))) v)]) parsed))]
-                (r/done {:value value :cache cache :reached (see-all (empty-reached) roots)}))))))
+              (let [get-block (fn [k] (or (get cache k) (throw (ex-info "eve.net.atom: a block not fetched" {:key k}))))
+                    value (into {} (map (fn [[k v]] [k (if (snap/ref? v) (first (codec/decode-rec (b/unhex (second v)) get-block)) v)]) parsed))
+                    reached (loop [ks (vec roots) seen #{}]
+                              (if (empty? ks) seen
+                                  (let [k (peek ks)]
+                                    (if (contains? seen k) (recur (pop ks) seen)
+                                        (recur (into (pop ks) (codec/child-keys (get cache k))) (conj seen k))))))]
+                (r/done {:value value :cache cache :reached (see-all (empty-reached) reached)}))))))
 
 (defn release!
   "releases the held lease, if any"
@@ -342,25 +443,34 @@
 ;; ── writing ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 (defn- write-attempt!
-  "attempt!'s write: new-value (f's answer for the value read as dr) imaged per entry, uploaded and CASed"
+  "attempt!'s write: new-value (f's answer for the value read as dr) cut per entry into blocks — only the changed
+   paths imaged — uploaded (a HEAD first: the store keeps a block once) with the snapshot and the graft, and CASed with
+   the skeleton; the tally moved from the old roots to the new, the blocks it lets go retired at the new epoch"
   [ra dr new-value]
   (let [s (st ra)
         _ (when-not (map? new-value)
             (throw (ex-info (str "eve.net.atom: the atom's value must be a map, not "
                                  (pr-str new-value))
                             {:type :not-a-map :value new-value})))
+        t (tree-of ra)
         held (or (:entries s) {})
-        entries (into {} (map (fn [[k v]] [k (image-of-entry held k v)])) new-value)
-        {:keys [fresh gone]} (recount held entries)
+        entries (into {} (map (fn [[k v]] [k (encode-entry ra held k v)])) new-value)
+        changed (filter (fn [[k e]] (not (identical? e (get held k)))) entries)
+        upload (apply merge {} (map (fn [[_ e]] (:blocks e)) changed))
+        imgs (merge (or (:imgs s) {}) upload)
+        image-of (image-fn ra imgs)
+        kids-of (fn [k] (if-let [img (image-of k)] (codec/child-keys img) []))
+        old-roots (keep (fn [[k e]] (when (and (:key e) (not (identical? e (get entries k)))) (:key e))) held)
+        new-roots (keep (fn [[_ e]] (:key e)) changed)
+        [counts _] (hold (or (:counts s) {}) image-of new-roots)
+        [counts gone] (let-go counts old-roots)
+        [branch path-retired] (path-diff kids-of old-roots new-roots)
+        skel (skeleton image-of (keep :key (vals entries)))
+        sblob (snap/skeleton-blob skel)
+        entries (into {} (map (fn [[k e]] [k (dissoc e :blocks)])) entries)
         blob (snap/frame (map (fn [[_ e]] [(:kb e) (:vb e)]) (sort-by (fn [[_ e]] (:sk e)) entries)))
         key (b/hex (prim/sha256 blob))
-        upload (into {} (map (fn [ik] [ik (or (some (fn [[_ e]] (when (= ik (:img e)) (:img-bytes e))) entries)
-                                              (get (:blocks s) ik)
-                                              (throw (ex-info (str "eve.net.atom: no image for the counted key " (subs ik 0 16) "…") {:key ik})))])
-                             fresh))
-        retired (vec (sort gone))
         old-key (:root-key dr)
-        branch (vec (sort fresh))
         gblob (graft/encode {:old-root (when (and (string? old-key)
                                                   (= 64 (count old-key)))
                                          old-key)
@@ -368,8 +478,8 @@
                              :epoch (or (:epoch dr) 0)
                              :timestamp-ms (now ra)
                              :branch branch
-                             :blobs branch
-                             :retired retired})
+                             :blobs (vec (sort (keys upload)))
+                             :retired path-retired})
         gsha (b/hex (prim/sha256 gblob))
         cfg (.-cfg ra)]
     (run ra (blobs/upload-blocks cfg (assoc upload key blob) {gsha gblob}))
@@ -380,30 +490,43 @@
                                    :root-blob blob
                                    :root-count (count new-value)
                                    :graft-sha gsha
-                                   :retired-keys (into (if (nil? old-key)
-                                                         []
-                                                         [old-key]) retired)}))]
+                                   :skeleton-blob sblob
+                                   :skeleton-sha (b/hex (prim/sha256 sblob))
+                                   :retired-keys (into (if (nil? old-key) [] [old-key]) (sort gone))}))]
       (release! ra)
       (if (= "ok" (:status res))
         (do
-          (st! ra assoc :epoch (:epoch res) :root-key key :value new-value :entries
-               entries :blocks
-               (into {} (filter (fn [[ik _]] (pos? (get (img-counts entries) ik 0))))
-                     (merge (:blocks (st ra)) upload)))
+          (st! ra assoc :epoch (:epoch res) :root-key key :value new-value :entries entries :counts counts :skel skel
+               :imgs (if t {} (select-keys imgs (keys counts)))
+               :last-swap {:branch branch :retired path-retired :blobs (vec (sort (keys upload))) :reclaimed (vec (sort gone))})
           {:status "ok" :value new-value})
         res))))
 
+(defn last-swap
+  "what the handle's last committed swap changed: {:branch :retired} the region opening's lists (FORMAT.md §2.9: the
+   blocks a walk enters down the changed paths, new side and old), :blobs the blocks it imaged, :reclaimed the blocks
+   the tally let go (the CAS's retired keys besides the old root blob)"
+  [ra]
+  (:last-swap (st ra)))
+
+(defn on-push!
+  "a watch push (WIRE.md §6: {\"type\" \"root-changed\" \"root_key\" … \"skeleton_blob\" base64 …}) taken in: the
+   skeleton's blocks the handle lacks fetched (or, under a host's :tree, taken in by it) ahead of the next deref. The
+   skeleton keys it named"
+  [ra msg]
+  (let [skel (snap/skeleton-keys (some-> (get msg "skeleton_blob") b/from-b64))]
+    (let [imgs (run ra (hydrate-step ra skel (or (:imgs (st ra)) {})))]
+      (when-not (tree-of ra) (st! ra assoc :imgs imgs)))
+    skel))
+
 (defn- attempt!
-  "one attempt: {:status \"ok\" :value v} · the broker's conflict · its denial. f's value is imaged against the
-   handle's record of the value it replaces (only the changed entries imaged, every unchanged entry kept at
-   its image key), its images counted over the old entries' (the ones counted for the first time are HEADed
-   and the missing PUT, beside the snapshot; the graft, which names this swap's epoch and roots, is PUT with
-   no HEAD; the CAS retires the old root and the images left uncounted. The handle's record moves only when
-   the CAS lands. A function that answers the very value it was given commits nothing: the attempt is a read
+  "one attempt: {:status \"ok\" :value v} · the broker's conflict · its denial. f's value is cut against the
+   handle's record of the value it replaces (write-attempt!: only the changed paths imaged, every unchanged entry
+   kept at its root key). The handle's record moves only when the CAS lands. A function that answers the very value it was given commits nothing: the attempt is a read
    (eve.thread's starved writer answers its value unchanged, then takes a turn — a no-op CAS would have to
    win the race it lost)"
-  [ra f args]
-  (let [{:keys [dr value]} (load! ra)
+  [ra f args blind?]
+  (let [{:keys [dr value]} (load! ra blind?)
         new-value (apply f value args)]
     (if (identical? new-value value)
       (do
@@ -417,14 +540,13 @@
     (st! ra assoc :rng nxt)
     (* base (+ 0.5 d))))
 
-(defn swap!
-  "the new value after (apply f value args), committed on the broker; retries conflicts, throws on a policy deny.
-   (The trunk watch build's notify site, when it lands, is this fn's success — see the ns docstring.)"
-  [ra f & args]
+(defn- commit!
+  "attempt! until the CAS lands: retries conflicts, throws on a policy deny"
+  [ra f args blind?]
   (loop [attempt 0]
     (when (>= attempt MAX-RETRIES)
       (throw (ex-info (str "swap! failed after " MAX-RETRIES " retries") {:type :retries-exhausted :attempts attempt})))
-    (let [res (attempt! ra f args)
+    (let [res (attempt! ra f args blind?)
           s (:status res)]
       (cond
         (= s "ok") (:value res)
@@ -433,7 +555,20 @@
                                        {:type :policy-denied :reason (:reason res) :detail (:detail res) :by (:by res)}))
         :else (throw (ex-info (str "swap!: unexpected CAS result " (pr-str s)) {:result res}))))))
 
-(defn reset! "sets the value" [ra v] (swap! ra (fn [_] v)))
+(defn swap!
+  "the new value after (apply f value args), committed on the broker; retries conflicts, throws on a policy deny.
+   (The trunk watch build's notify site, when it lands, is this fn's success — see the ns docstring.)"
+  [ra f & args]
+  (commit! ra f args false))
+
+(defn reset!
+  "sets the value. The value it replaces is read first (swap!'s path: unchanged entries keep their root keys, the
+   blocks let go are retired); a root this reader cannot read — a 256-byte reference, written before the per-block
+   layout — is replaced unread: a reset! answers nothing about the old value, so the atom restarts at genesis in
+   place. (MEASURED 2026-12-04, eve-db2: script-broker's demo atoms, written by an older codec, refused every reset!
+   until VS carried this path as a local edit, vendor 1a259f1b455.)"
+  [ra v]
+  (commit! ra (fn [_] v) [] true))
 
 (defn compare-and-set!
   "one CAS attempt, the atom contract's: true when the atom's current value is `old` and the write of `new`

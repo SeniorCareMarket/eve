@@ -61,8 +61,15 @@ domain's own atoms, keeps no lease past a request, and deletes nothing from the 
 
 ## 4. The skeleton blob (`SKEL`)
 
-Bytes: `"SKEL"` (0x53 0x4B 0x45 0x4C) · version u32 **little-endian** · prior-count u32 LE · branch-count u32 LE ·
+Bytes: `"SKEL"` (0x53 0x4B 0x45 0x4C) · version u32 **little-endian** (1) · prior-count u32 LE · branch-count u32 LE ·
 prior SHAs (32 B each) · branch SHAs (32 B each).
+
+A writer sends one with every cas-root (`skeleton_blob`, base64, and `skeleton_sha`, its SHA-256 hex); the broker
+stores it with the root, answers it on deref and 409, and pushes it on watch (§6). Its branch SHAs are the value's
+BRANCH blocks, breadth first from the entries' roots: a map or set root and its HAMT nodes, walked into (the
+collections they hold included); a vector's or a list's root, named and not walked into (their nodes are read as they
+are used); never a value block; at most 128 keys (4 KB), the top levels first. A reader takes them in ahead of use —
+one presigned GET each, the batch at once (VSv1's phase 4: every branch resident, each leaf one batch away).
 
 ## 5. Keys
 
@@ -74,26 +81,27 @@ prior SHAs (32 B each) · branch SHAs (32 B each).
 
 `{type "root-changed", atom_id, root_key, epoch, delta_keys [], root_blob? (when its base64 is ≤ 4096 characters),
 skeleton_blob?, skeleton_sha?, freelist_sha?}`, sent to every socket watching the atom after a successful cas-root. A
-client may send `{type "ping"}`.
+client may send `{type "ping"}`. A peer takes the pushed skeleton in (eve.net.atom/on-push!; ValueScript's
+vs.atom/on-push!): the branch blocks it lacks are fetched from the store before its next deref. The broker never
+serves a block: every peer fetches the blocks it reads from the store itself.
 
 ## 7. The blob wire
 
 * **A block** is the object whose key is the SHA-256 hex of its body; the body is the block's seal image exactly as
-  the kernel seals it (ValueScript's `src/vs/kernel/wasm/eve.vs`, THE SEAL IMAGE): `[type-tag:1][payload]` with every
-  inner 256-B child slot replaced by its bands 48..112 — 64 bytes, `[the epoch / spec band 32][the child's band 32]`
-  (the spec half zero when the slot's HAS_SPEC_ID is set; a relaxed vector interior's RRB size table at the first 4)
-  — its bytes 0..47 (CID, inner offset, VERSION, FLAGS) and 112..255 (the descriptor band) left out; an
-  EMBEDDED-value slot as `[48 zero bytes][its bytes 48..255]`; a deferred-seal slot's band filled from its child, a
-  T_VEC node cut at its last occupied slot. A reader ADOPTS a body: it expands the image to the block's layout,
-  rebuilds the block — its type CID @0 from the tag, its own offset @16, VERSION 2, ACTIVE, the root's meta words —
-  writes every child slot as a REFERENCE BY CONTENT (CID 0, inner 0, VERSION 2, ACTIVE, the child's key @80),
-  answered through its SHA table once the child is adopted, else faulted by key, and re-seals the rebuilt block
-  against the key. The image carries no slot FLAGS: a body whose vector node holds a 64-byte run of zeros where a slot
-  is (an EMBEDDED value) is refused.
+  the kernel seals it (ValueScript's `src/vs/kernel/wasm/eve.vs`, THE SEAL IMAGE; ExtCID v3, FORMAT.md §2.6):
+  `[type-tag:1][payload]` with every inner child slot — the kernel's 64-byte slot, the ExtCID v3 core (FORMAT.md
+  §2.1: page-CID 0..15, inner offset 16..21, VERSION @22, FLAGS @24, SHA-256 @32..63) — replaced by its 32-byte image,
+  its bytes 32..63 (§2.4 E: a slot's head 0..31 is addressing, never imaged); a deferred-seal slot's image filled from
+  its child, a T_VEC node cut at its last occupied slot. A reader ADOPTS a body: it expands the image to the block's
+  layout, rebuilds the block — its type CID @0 from the tag, its own offset @16, VERSION 3, ACTIVE, the root's meta
+  words — writes every child slot as a REFERENCE BY CONTENT (CID 0, inner 0, VERSION 3 @22, FLAGS ACTIVE @24, the
+  child's key @32), answered through its SHA table once the child is adopted, else faulted by key, and re-seals the
+  rebuilt block against the key. Every block of a collection is its own blob: the tree structure is the chunking
+  (VSv1's per-node layout, atom.broker 0621c9989).
 * **A set root** is a map root block (tag 0xED) whose set-ness is a flag byte outside the sealed payload; its parent
   slot carries the root's SHA XOR 0xEE (32 bytes). A key equal to a body's SHA XOR 0xEE…EE therefore names a set
   root: the reader adopts the body as a map root with the set flag.
-* **Scalar children** ride inline in the slot's child band (slot bytes 80..111, the last 32 of its 64 image bytes:
+* **Scalar children** ride inline in the slot's image (slot bytes 32..63, the 32 bytes the image carries:
   `[type-CID 16][payload][zeros]`): nil, booleans, int32, the 8-byte kinds, and a number's FLOAT64 box — a double (8
   payload bytes) or a long (16: the double and the exact i64).
 * **A value child** — a string (one leaf), keyword, symbol, char, bigint, bigdec or ratio — is a blob: its value
@@ -104,9 +112,14 @@ client may send `{type "ping"}`.
   regex or a big-integer box (a band holding a local offset), a list holding a collection (the list copies the child
   root inline: no child block), a sorted map.
 * **The snapshot** (`root_blob`): `VSNP` — magic u32 LE 0x56534E50, entry count u32 LE, then per top-level entry
-  `[klen u32 LE][key bytes][vlen u32 LE][value bytes]`, each in the kernel's serial form (`[0xEE 0xDB][tag][payload]`,
-  a collection value as its masked 256-B slot), plus tag 7 — an integer outside int32, its 8 bytes little-endian two's
-  complement. `root_key = sha256(root_blob)`.
+  `[klen u32 LE][key bytes][vlen u32 LE][value bytes]`: a key and a scalar value as their canonical trunk bytes
+  (eve.codec/value->eve-bytes: nil empty, `[0xEE 0xDB][tag][payload]` else — an integer outside int32 under the INT64
+  tag 0x0F, its 8 bytes little-endian two's complement); a COLLECTION value as the kernel's own 64-byte slot naming
+  its root block by content — exactly the slot `eve.vs` serialize_value writes for a collection: 22 zero bytes (CID,
+  inner offset), `03` (VERSION) @22, `00` @23, `01 00 00 00` (FLAGS ACTIVE) @24, 4 zero bytes, the root block's key
+  @32..63 (a set root's: its SHA XOR 0xEE…). There is no kind byte: the root block's own tag says what it is. Entries
+  are ordered by their key bytes' XXH3-128. `root_key = sha256(root_blob)`. A 256-byte reference (the whole-image
+  reference of the Nov 14 fold, or the band root before it) is refused: an atom written so restarts at genesis.
 * **The graft**: `GRFT` V3 — magic u32 LE 0x47524654, version u8 3, flags u8 0, epoch u32 LE, timestamp u64 LE (lo,
   hi), 6 reserved, old root SHA (32), new root SHA (32), three u32 LE counts, branch SHAs, new blob SHAs, retired SHAs.
   It is a blob under its SHA, which is `graft_sha` on cas-root; the broker stores it with the root and echoes it on
@@ -117,9 +130,9 @@ client may send `{type "ping"}`.
 * **Encryption** (optional, default on for network atoms): a block's body is AES-256-CTR under the per-block HKDF key
   (`eve.net.crypto`); the key (`<sha>`) stays the plaintext's SHA.
 
-**The codec fold (trunk consolidation, Nov 14 2026).** Two wire-visible changes, both inside the
-root blob's entry forms; the blob framing (magic, XXH3-128 key order, frame/unframe) is unchanged,
-and the broker/store layers are form-agnostic (key → bytes) and untouched.
+**The codec fold (trunk consolidation, Nov 14 2026).** Its one surviving wire change, inside the root blob's
+entry forms (its second — a collection entry as a whole-image reference — is deleted: a collection entry is its root
+block's slot, above):
 
 1. **Scalar entries are the trunk's canonical scalar bytes** (eve.codec/value->eve-bytes), not the
    hand-copied fast-tag forms. Byte forms change for: nil (was [0xEE 0xDB 0], now empty), keyword and
@@ -127,19 +140,9 @@ and the broker/store layers are form-agnostic (key → bytes) and untouched.
    hand copy used tag 7 with the same 8-byte little-endian payload). int32, double, string, boolean
    and char forms are byte-identical to before.
 
-2. **Collection entries: the reference slot is VERSION 3.** A v3 ref names a *flat-image key* — the
-   hex SHA-256 of the entry value's whole trunk image (one image per entry, stored and fetched as one
-   block). A v2 ref named a codec band root (a block graph). Readers refuse v2 refs with
-   `:legacy-band-root`; there is no in-place upgrade — a v2 atom's value must be re-committed by a
-   writer (deref through a v2-capable reader, reset! through this one). VS peers that write VSNP
-   roots need the same migration on their side; the kernel page tier (eve.net.pages) is NOT VSNP and
-   is unaffected — pages keep imaging values as kernel seal blocks for kernel peers.
-
-Trust: a fetched entry image is believed iff (a) its SHA-256 is its key (the store's address check,
-unchanged) and (b) it is the canonical trunk encoding of the value it decodes to — decode, re-encode,
-compare bytes; anything else is refused `:non-canonical`. (This replaces the codec band graph's
-MD-2 canonical-tree check for stored values; the wire codec's own check-* family still guards the
-kernel page tier.)
+Trust: a fetched block is believed iff its SHA-256 is its key (the store's address check; a set root's XOR 0xEE…).
+A reader that decodes a tree (eve.net.atom's own read) checks it canonical first (MD-2's rule, eve.net.codec
+CANON-REASONS) — anything else is refused `:non-canonical`; a kernel reader re-seals each adopted block against its key.
 
 ## 8. Credentials
 
