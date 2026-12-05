@@ -173,7 +173,8 @@
 ;; how a value is read from its blocks and how a value is cut into them — the platform's :tree, a map of
 ;;   :open    (fn [cfg key] value)  — the collection whose root block is under key, read by the host's own collections
 ;;            (ValueScript: the kernel's slot resolve, each block faulted by key when first read: vs.atom)
-;;   :encode  (fn [v rec0] {:key :rec :blocks}) — v's root key and the blocks of its changed paths
+;;   :encode  (fn [v rec0 held?] {:key :rec :blocks}) — v's root key and the blocks of its changed paths (held? names
+;;            the blocks the handle's tally counts: in the store already, never imaged again)
 ;;   :image   (fn [key] image-or-nil) — the image of a block the host holds
 ;;   :hydrate (fn [cfg keys] n) — the skeleton's blocks taken in ahead of use, one batch per 32
 ;; — or, with none, eve's own: the codec's record encode (encode-rec: only the changed paths imaged against the record
@@ -298,7 +299,7 @@
             sk (b/hex (prim/xxh3-128 kb))]
         (if (collection? v)
           (let [{:keys [key rec blocks]} (if-let [t (tree-of ra)]
-                                           ((:encode t) v (:rec h))
+                                           ((:encode t) v (:rec h) (fn [x] (contains? (:counts (st ra)) x)))
                                            (let [[r acc] (codec/encode-rec v (:rec h))] {:key (codec/rec-key r) :rec r :blocks acc}))]
             {:kb kb :vb (snap/ref-slot key) :sk sk :key key :rec rec :val v :blocks blocks})
           {:kb kb :vb (snap/trunk-bytes v) :sk sk :key nil :rec nil :val v})))))
