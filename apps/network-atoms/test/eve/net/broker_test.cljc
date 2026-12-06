@@ -63,6 +63,54 @@
       (is (= ["k3"] (:keys (last @got))))
       (is (empty? (:retiring @(:state b)))))))
 
+(deftest a-collected-block-is-not-revived-by-a-stale-head
+  ;; JOURNAL-AND-NTM.md J4 (revival): the store holds a block once, so a later value holding the same bytes names the
+  ;; key a collection is deleting; the writer's HEAD may find it present just before the DELETE. Measured on the
+  ;; network (journal-net-test j4-revived-block-is-not-freed, before this guard): 6 of 32 root walks hit a 404.
+  (testing "collected after the read: refused, and the re-read lands"
+    (let [got (atom [])
+          [b _] (clocked {:on-retire (fn [x] (swap! got conj x))})]
+      (run b (wire/create cfg))
+      (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob [1]}))
+      (let [r (run b (wire/deref-atom cfg))
+            _ (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob [2] :retired-keys ["x"]}))
+            w (run b (wire/deref-atom cfg))]
+        (is (= [] @got) "x waits for the lease at epoch 1")
+        (run b (wire/release-reader cfg (:lease-id r)))
+        (is (number? (:read-seq w)) "a collecting broker answers a read_seq")
+        (is (= [["x"]] (map :keys @got)) "x collected while the writer holds bb")
+        (let [w2 (run b (wire/deref-atom cfg))]
+          (is (= "conflict" (:status (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob [3]
+                                                                :blob-keys ["cc" "x"] :read-seq (:read-seq w)}))))
+              "the read predates the delete: its HEAD may have seen x")
+          (is (= {:status "ok" :epoch 3} (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob [3]
+                                                                    :blob-keys ["cc" "x"] :read-seq (:read-seq w2)})))
+              "a read after the delete HEADs the absence and puts x again")))
+      (is (= 1 (:revivals-refused @(:state b))))))
+  (testing "revived while queued: the landing CAS takes it out of the batch"
+    (let [got (atom [])
+          [b _] (clocked {:on-retire (fn [x] (swap! got conj x))})]
+      (run b (wire/create cfg))
+      (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob [1]}))
+      (let [r (run b (wire/deref-atom cfg))]
+        (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob [2] :retired-keys ["x" "y"]}))
+        (let [w (run b (wire/deref-atom cfg))]
+          (is (= {:status "ok" :epoch 3} (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob [3]
+                                                                    :blob-keys ["cc" "x"] :read-seq (:read-seq w)})))))
+        (run b (wire/release-reader cfg (:lease-id r)))
+        (is (= [["y"]] (map :keys @got)) "x is held again: only y is collected"))))
+  (testing "named while it is being deleted: refused"
+    (let [b-box (atom nil) seen (atom nil)
+          [b _] (clocked {:on-retire (fn [_] (reset! seen (post! @b-box "/atoms/a1/cas-root"
+                                                                  {"old_key" "bb" "new_key" "cc" "root_blob" "AQ=="
+                                                                   "blob_keys" ["cc" "x"] "read_seq" 1e17})))})]
+      (reset! b-box b)
+      (run b (wire/create cfg))
+      (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob [1]}))
+      (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob [2] :retired-keys ["x"]}))
+      (is (= 409 (first @seen)))
+      (is (= "collected x" (get (second @seen) "reason"))))))
+
 (deftest validate-refuses-with-a-403
   (let [seen (atom nil)
         [b _] (clocked {:validate (fn [req row] (reset! seen row)

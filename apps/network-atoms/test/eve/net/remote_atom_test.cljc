@@ -64,13 +64,28 @@
       (is (= {:x "y"} (a/deref ra)))
       (is (= [] @slept)))))
 
+;; a racer's roots are real roots (a value's snapshot blob under its SHA-256): a reader refuses a root its key does not
+;; name (WIRE.md §2, JOURNAL-AND-NTM.md J7), so a racer that wrote a bare string would be a hostile write, not a race
+(defn- racer-roots
+  "n roots {:root_key :root_blob} of the values {:racer i}: written by a second handle on atom r1 of stand-in s"
+  [s p n]
+  (let [r (a/remote-atom (assoc cfg :atom-id "r1") p)]
+    ((:request s) {:method "POST" :url (str (:endpoint cfg) "/v1/domains/d1/atoms/r1/create")
+                   :headers {"Authorization" "Bearer k"} :body "{\"atom_id\":\"r1\"}"})
+    (vec (for [i (range n)]
+           (do (a/reset! r {:racer i}) (select-keys (get-in @(:state s) [:atoms "r1"]) [:root_key :root_blob]))))))
+
+(defn- race! [st root] (swap! st update-in [:atoms "a1"] merge root))
+
 (deftest conflict-retries-then-wins
-  (let [bumps (atom 0)
-        [ra s slept] (setup {:before-cas (fn [st] (when (zero? @bumps)
+  (let [bumps (atom 0) roots (atom nil)
+        [ra s slept] (setup {:before-cas (fn [st] (when (and @roots (zero? @bumps))
                                                     (swap! bumps inc)
-                                                    (swap! st assoc-in [:atoms "a1" :root_key] "racer")))})]
-    (is (= {:n 1} (a/swap! ra assoc :n 1)) "T-4.6: the first CAS conflicts (409), the retry wins")
-    (is (= 1 (:conflicts @(:state s))))
+                                                    (race! st (first @roots))))})
+        _ (reset! roots (racer-roots s (.-platform ra) 1))
+        c0 (:conflicts @(:state s))]
+    (is (= {:racer 0 :n 1} (a/swap! ra assoc :n 1)) "T-4.6: the first CAS conflicts (409), the retry wins on the racer's value")
+    (is (= 1 (- (:conflicts @(:state s)) c0)))
     (is (= 1 (count @slept)) "one backoff")
     (is (<= 5 (first @slept) 15) "attempt 0: 10 ms × (0.5 + a draw)")))
 
@@ -85,7 +100,9 @@
     (is (= {:ok 1} (a/swap! ra assoc :ok 1)) "the handle is usable after a deny")))
 
 (deftest retries-are-bounded
-  (let [[ra s slept] (setup {:before-cas (fn [st] (swap! st update-in [:atoms "a1" :root_key] str "x"))})
+  (let [roots (atom nil) i (atom 0)
+        [ra s slept] (setup {:before-cas (fn [st] (when @roots (race! st (nth @roots (swap! i inc)))))})
+        _ (reset! roots (racer-roots s (.-platform ra) 52))
         e (try (a/swap! ra assoc :n 1) nil (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) e e))]
     (is (= :retries-exhausted (:type (ex-data e))))
     (is (= 50 (count @slept)))

@@ -23,6 +23,16 @@
    live lease on that atom is below that epoch — the backend's collector attaches there; without one the broker
    deletes nothing. (:validate req row) answers nil or {:reason :detail}, a 403 (a claim gate attaches there).
 
+   A collected block can come back: a store keyed by content holds a block once, so a later value that holds the same
+   bytes names the same key, and its writer's HEAD may find the block present just before the collector deletes it.
+   With :on-retire the broker keeps that race closed (THE REVIVAL GUARD, WIRE.md §2): each deref answers a read_seq
+   from the broker's sequence; a CAS names the blobs its new root reaches that its old did not (blob_keys) and the
+   read_seq of the read it was cut from. The broker refuses it (409, reason \"collected …\") when one of those blobs is
+   being collected, or was collected at or after that read (the writer's HEAD may predate the delete; the retry re-reads,
+   HEADs the absence and puts the block again); while the CAS runs its blob_keys are pinned — never handed to the
+   collector — and when it lands they leave every retired batch still queued (the block is held again). A CAS
+   without blob_keys is not guarded (a client that predates the guard).
+
    The rows sit behind IAtomRows: in memory (mem-rows, the default, in the broker's :state under :atoms) or in one eve
    disk atom (eve.net.broker-disk/disk-rows), so a local broker survives a restart. This namespace needs no eve.atom,
    so it runs wherever eve's portable core does (ValueScript among them).
@@ -115,6 +125,25 @@
 
 (def ^:private RELEASED-MAX "released lease ids kept (a log for tests and stats)" 1000)
 
+(defn- next-seq!
+  "the broker's next sequence number (reads and collections share it)"
+  [b]
+  (swap-out! (:state b) (fn [s] (let [n (inc (:gseq s))] [(assoc s :gseq n) n]))))
+
+(def ^:private COLLECTED-KEEP-MS
+  "how long a collected key's record is kept: a read older than the oldest record dropped is refused outright"
+  600000)
+
+(defn- prune-collected
+  "s without the collected records older than COLLECTED-KEEP-MS; :collected-floor raised past each one dropped"
+  [s now]
+  (let [old (filter (fn [[_ c]] (and (:done c) (< (+ (:at c) COLLECTED-KEEP-MS) now))) (:collected s))]
+    (if (empty? old)
+      s
+      (-> s
+          (update :collected (fn [m] (apply dissoc m (map first old))))
+          (update :collected-floor (fn [f] (reduce max f (map (comp :done second) old))))))))
+
 (defn- tick!
   "with :on-retire: expired leases dropped, and each retired batch no live lease needs any more handed to it. Without
    one the broker queues nothing and sweeps nothing (a SQL store's retired keys and leases are the backend's alarm's)"
@@ -122,9 +151,55 @@
   (when-let [h (:on-retire b)]
     (let [low (-lease-floor (:rows b) ((:now-ms b)))
           ready? (fn [{:keys [atom-id epoch]}] (let [e (get low atom-id)] (or (nil? e) (>= e epoch))))
-          ready (swap-out! (:state b) (fn [s] (let [q (:retiring s)]
-                                                [(assoc s :retiring (vec (remove ready? q))) (filterv ready? q)])))]
-      (doseq [r ready] (h r)))))
+          ;; a ready batch's pinned keys (a CAS in flight names them) stay queued; the rest are handed over, each
+          ;; recorded as being collected until the hook returns
+          ready (swap-out! (:state b)
+                           (fn [s] (let [q (:retiring s)
+                                         pinned? (fn [k] (pos? (get (:pins s) k 0)))
+                                         go (keep (fn [r] (when (ready? r) (let [ks (vec (remove pinned? (:keys r)))]
+                                                                               (when (seq ks) (assoc r :keys ks)))))
+                                                  q)
+                                         stay (keep (fn [r] (if (ready? r)
+                                                              (let [ks (filterv pinned? (:keys r))] (when (seq ks) (assoc r :keys ks)))
+                                                              r))
+                                                    q)]
+                                     [(-> s
+                                          (assoc :retiring (vec stay))
+                                          (update :collected into (for [r go k (:keys r)] [k {:pending true}])))
+                                      (vec go)])))]
+      (doseq [r ready]
+        (try (h r)
+             (finally
+               (let [n (next-seq! b) now ((:now-ms b))]
+                 (swap! (:state b) (fn [s] (-> s
+                                               (update :collected into (map (fn [k] [k {:done n :at now}])) (:keys r))
+                                               (prune-collected now)))))))))))
+
+(defn- pin!
+  "nil, the blob keys pinned against collection, when none of them is being collected or was collected at or after
+   the read read-seq; else the reason the CAS is refused (THE REVIVAL GUARD)"
+  [b read-seq bks]
+  (swap-out! (:state b)
+             (fn [s]
+               (let [stale? (or (not (number? read-seq)) (<= read-seq (:collected-floor s)))
+                     hit (some (fn [k] (when-let [c (get (:collected s) k)]
+                                         (when (or (:pending c) (>= (:done c) read-seq)) k)))
+                               (when-not stale? bks))]
+                 (cond stale? [s "read-too-old"]
+                       hit [s (str "collected " hit)]
+                       :else [(update s :pins (fn [p] (reduce (fn [p k] (update p k (fnil inc 0))) p bks))) nil])))))
+
+(defn- unpin!
+  "the blob keys unpinned; when the CAS landed, removed from every batch still queued (the new root holds them)"
+  [b bks won?]
+  (let [ks (set bks)]
+    (swap! (:state b)
+           (fn [s]
+             (cond-> (update s :pins (fn [p] (reduce (fn [p k] (let [n (dec (get p k 0))] (if (pos? n) (assoc p k n) (dissoc p k))))
+                                                     p bks)))
+               won? (update :retiring (fn [q] (into [] (keep (fn [r] (let [kept (filterv (complement ks) (:keys r))]
+                                                                       (when (seq kept) (assoc r :keys kept)))))
+                                                    q))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; The handler
@@ -171,13 +246,17 @@
   (if-let [row (-row (:rows b) aid)]
     (let [ttl (:lease-ttl b)
           lid (-lease! (:rows b) aid (:epoch row) (+ ((:now-ms b)) (* 1000 ttl)))]
-      (answer 200 (put-row {"root_key" (:root_key row) "epoch" (:epoch row) "lease_id" lid "lease_ttl" ttl} row ROOT-FIELDS)))
+      (answer 200 (cond-> (put-row {"root_key" (:root_key row) "epoch" (:epoch row) "lease_id" lid "lease_ttl" ttl} row ROOT-FIELDS)
+                    (:on-retire b) (assoc "read_seq" (next-seq! b)))))
     (answer 404 {"status" "not-found"})))
 
-(defn- conflict [b row]
-  (swap! (:state b) update :conflicts inc)
-  (answer 409 (put-row {"status" "conflict" "current_key" (:root_key row) "current_epoch" (:epoch row)}
-                      row (remove #{:root_count} ROOT-FIELDS))))
+(defn- conflict
+  ([b row] (conflict b row nil))
+  ([b row reason]
+   (swap! (:state b) (fn [s] (cond-> (update s :conflicts inc) reason (update :revivals-refused inc))))
+   (answer 409 (cond-> (put-row {"status" "conflict" "current_key" (:root_key row) "current_epoch" (:epoch row)}
+                                row (remove #{:root_count} ROOT-FIELDS))
+                 reason (assoc "reason" reason)))))
 
 (defn- cas-route
   "production's order: an unknown atom made at old_key, the compare (409), :validate (403), then the atomic -cas!"
@@ -189,16 +268,27 @@
       (if-let [why (when-let [v (:validate b)] (v (assoc req :http http-req) row))]
         (answer 403 {"status" "denied" "reason" (:reason why) "detail" (:detail why)})
         (let [retired (vec (get req "retired_keys"))
-              [won? row] (-cas! (:rows b) aid old-key
-                                (merge {:root_key (get req "new_key") :retired retired}
-                                       (into {} (map (fn [k] [k (get req (name k))])) ROOT-FIELDS)))]
+              bks (when (:on-retire b) (get req "blob_keys"))
+              refused (when bks (pin! b (get req "read_seq") bks))
+              landed (atom false)
+              [won? row] (if refused
+                           [false row]
+                           (try (let [r (-cas! (:rows b) aid old-key
+                                               (merge {:root_key (get req "new_key") :retired retired}
+                                                      (into {} (map (fn [k] [k (get req (name k))])) ROOT-FIELDS)))]
+                                  (reset! landed (first r))
+                                  r)
+                                ;; unpinned however the CAS ends (a throwing row store included)
+                                (finally (when bks (unpin! b bks @landed)))))]
+          (if refused
+            (conflict b row refused)
           (if won?
             (do (when-let [c (:on-commit b)] (c {:atom-id aid :epoch (:epoch row) :row row}))
                 (when (and (seq retired) (:on-retire b))
                   (swap! (:state b) update :retiring conj {:atom-id aid :epoch (:epoch row) :keys retired})
                   (tick! b))
                 (answer 200 {"status" "ok" "epoch" (:epoch row)}))
-            (conflict b row)))))))
+            (conflict b row))))))))
 
 (defn- presign-route [b req]
   (if-let [p (:presign b)]
@@ -258,9 +348,14 @@
    :now-ms (the clock), :validate (fn [req row] nil-or-{:reason :detail}; req the JSON body, the HTTP request under
    :http), :on-retire (fn [{:atom-id :epoch :keys}]), :on-commit (fn [{:atom-id :epoch :row}]), :authorize (fn
    [http-req] bool; default the bearer :api-key). :state holds {:atoms (the in-memory rows) :leases {id {:atom :epoch
-   :expires-at}} (mem-rows') :released :retiring :seq :conflicts :requests}."
+   :expires-at}} (mem-rows') :released :retiring :seq :conflicts :requests}, and the revival guard's :gseq :pins
+   :collected {key {:pending true} | {:done seq :at ms}} :collected-floor :revivals-refused."
   [opts]
-  (let [st (atom {:atoms {} :leases {} :released [] :retiring [] :seq 0 :conflicts 0 :requests 0})
+  (let [;; the sequence starts past every read an earlier run of this broker answered (its clock, in µs): a CAS cut
+        ;; from a read before a restart is refused once, since the collections that run made are not remembered
+        start (* 1000 ((or (:now-ms opts) process/now-ms)))
+        st (atom {:atoms {} :leases {} :released [] :retiring [] :seq 0 :conflicts 0 :requests 0
+                  :gseq start :pins {} :collected {} :collected-floor start :revivals-refused 0})
         b (merge {:lease-ttl 60 :now-ms process/now-ms} opts {:state st})
         b (assoc b :rows (or (:rows opts) (mem-rows st)))]
     (assoc b :handle (fn [req] (handle b req)))))

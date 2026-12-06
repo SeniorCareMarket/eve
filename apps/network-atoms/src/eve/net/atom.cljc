@@ -359,6 +359,21 @@
 (defn- release-lease! [ra lease-id]
   (when lease-id (run ra (wire/release-reader (.-cfg ra) lease-id))))
 
+(defn- checked-root
+  "dr with its root blob answering to its root key — THE ADDRESS IS THE CHECK (WIRE.md §2: a broker need not check
+   that new_key is a content address of root_blob; a reader does). A root blob the deref carries is believed iff it
+   hashes to root_key; a root key the deref names without its blob is fetched from the store by that key (checked
+   there). A root that fails either way throws: the reader never decodes a root its key does not name (J7)"
+  [ra dr]
+  (let [k (:root-key dr) blob (:root-blob dr)]
+    (cond
+      (nil? k) dr
+      (seq blob) (if (blobs/address-ok? (.-cfg ra) k blob)
+                   dr
+                   (throw (ex-info (str "eve.net.atom: the root blob does not hash to its key " k)
+                                   {:type :root-mismatch :root-key k})))
+      :else (assoc dr :root-blob (get (run ra (blobs/fetch-blocks (.-cfg ra) [k])) k)))))
+
 (defn- load!
   "the broker's deref (its lease held), then the handle's entries brought to the value it names — nothing fetched
    or decoded when it is the value the handle last read or wrote (the same root key: the snapshot names the
@@ -368,6 +383,7 @@
   ([ra] (load! ra false))
   ([ra blind?]
   (let [dr (run ra (wire/deref-atom (.-cfg ra)))
+        dr (if (and blind? (snap/old-references? (:root-blob dr))) dr (checked-root ra dr))
         s (st ra)
         prev (:lease-id s)]
     ;; inside a `$` the lease it replaces is let go when the region exits, with the others the region holds
@@ -463,7 +479,7 @@
         kids-of (fn [k] (if-let [img (image-of k)] (codec/child-keys img) []))
         old-roots (keep (fn [[k e]] (when (and (:key e) (not (identical? e (get entries k)))) (:key e))) held)
         new-roots (keep (fn [[_ e]] (:key e)) changed)
-        [counts _] (hold (or (:counts s) {}) image-of new-roots)
+        [counts born] (hold (or (:counts s) {}) image-of new-roots)
         [counts gone] (let-go counts old-roots)
         [branch path-retired] (path-diff kids-of old-roots new-roots)
         skel (skeleton image-of (keep :key (vals entries)))
@@ -482,8 +498,21 @@
                              :blobs (vec (sort (keys upload)))
                              :retired path-retired})
         gsha (b/hex (prim/sha256 gblob))
-        cfg (.-cfg ra)]
-    (run ra (blobs/upload-blocks cfg (assoc upload key blob) {gsha gblob}))
+        cfg (.-cfg ra)
+        put (run ra (blobs/upload-blocks cfg (assoc upload key blob) {gsha gblob}))
+        ;; what this CAS lets go: the root it replaces and that root's graft (a graft is the swap's, superseded with its
+        ;; root), the blocks the tally lets go, and the blobs earlier attempts put that no root took (orphans) and this
+        ;; value does not reach — never the new root, its graft, or a block the new value's tally holds
+        orph (:orphans s)
+        mine? (fn [k] (or (= k key) (= k gsha) (contains? counts k)))
+        retired (vec (distinct (remove mine? (concat (when old-key [old-key])
+                                                      (when-let [g (:graft-sha dr)] [g])
+                                                      (sort gone)
+                                                      (:roots orph)
+                                                      ;; (a lazy host's tally names only the blocks it read: a block it
+                                                      ;; never counted may still be under the new root, so its orphan
+                                                      ;; blocks are kept — a named leak; eve's own read counts them all)
+                                                      (when-not t (:blocks orph))))))]
     (let [res (run ra
                    (wire/cas-root cfg
                                   {:old-key old-key
@@ -493,15 +522,26 @@
                                    :graft-sha gsha
                                    :skeleton-blob sblob
                                    :skeleton-sha (b/hex (prim/sha256 sblob))
-                                   :retired-keys (into (if (nil? old-key) [] [old-key]) (sort gone))}))]
+                                   :retired-keys retired
+                                   ;; the blobs the new root reaches that the old did not: a collecting broker refuses
+                                   ;; the CAS when one was collected after this read (its HEAD may have seen it before
+                                   ;; the delete — content addressing revives a retired block; WIRE.md §2)
+                                   :blob-keys (vec (distinct (concat [key gsha] (sort (keys upload)) born)))
+                                   :read-seq (:read-seq dr)}))]
       (release! ra)
       (if (= "ok" (:status res))
         (do
           (st! ra assoc :epoch (:epoch res) :root-key key :value new-value :entries entries :counts counts :skel skel
                :imgs (if t {} (select-keys imgs (keys counts)))
+               :orphans nil
                :last-swap {:branch branch :retired path-retired :blobs (vec (sort (keys upload))) :reclaimed (vec (sort gone))})
           {:status "ok" :value new-value})
-        res))))
+        ;; a lost (or refused) CAS: the blobs this attempt PUT are orphans no root names — the next CAS that lands
+        ;; retires them (the disk's lost CAS frees what its attempt allocated, jlog §3.4)
+        (let [roots #{key gsha}]
+          (st! ra update :orphans (fn [o] {:roots (into (set (:roots o)) (filter roots put))
+                                           :blocks (into (set (:blocks o)) (remove roots put))}))
+          res)))))
 
 (defn last-swap
   "what the handle's last committed swap changed: {:branch :retired} the region opening's lists (FORMAT.md §2.9: the

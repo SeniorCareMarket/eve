@@ -3,7 +3,7 @@
    its key, eve.net.codec): a one-entry change uploads the blocks of the changed path — when the store lacks them —
    beside the swap's constants (the new root blob and the swap's graft); a scalar entry rides inline in the root blob, so
    only the constants move; the graft's branch and retired lists are the blocks a walk enters down the changed path
-   (FORMAT.md §2.9); the retired keys are the old root blob and the blocks the handle's tally lets go — never a block the
+   (FORMAT.md §2.9); the retired keys are the old root blob, its graft and the blocks the handle's tally lets go — never a block the
    new value still reaches; a fetched tree in a form the codec does not write is refused (:non-canonical); the handle is
    the NetAtom type above the trunk atom contract."
   (:require [clojure.test :refer [deftest is testing]]
@@ -29,6 +29,10 @@
 (defn- puts [s] (map second (filter (fn [e] (= "PUT" (first e))) @(:log s))))
 (defn- block-keys "the keys of the blocks a collection is cut into" [v] (set (keys (:blocks (codec/encode v)))))
 (defn- root-key [ra] (:root-key @(.-state ra)))
+(defn- graft-key
+  "the graft the atom's current root was written with: a swap supersedes it with its root, so it retires beside the
+   old root blob (JOURNAL-AND-NTM.md §5 D3: before, every graft leaked)"
+  [s] (get-in @(:state s) [:atoms "a1" :graft_sha]))
 
 (defn- swap-graft
   "the uploaded key whose bytes are this swap's graft — the GRFT V3 record naming old-root → new-root —
@@ -45,7 +49,8 @@
     (let [[ra s _] (setup)]
       (a/reset! ra {:a [1] :b [2] :c [3]})
       (let [before (set (keys @(:store s)))
-            old-root (root-key ra)]
+            old-root (root-key ra)
+            old-graft (graft-key s)]
         (a/swap! ra assoc :b [20])
         (let [uploaded (set (remove before (keys @(:store s))))
               retired (set (get-in @(:state s) [:atoms "a1" :retired]))
@@ -58,8 +63,8 @@
           (is (= (block-keys [2]) (set (:retired g))) "its retired: the old side's")
           (is (= (into #{new-root gk} (block-keys [20])) uploaded)
               "the changed path's blocks, the new root blob and the graft — nothing else is PUT")
-          (is (= (into #{old-root} (block-keys [2])) retired)
-              "exactly the old root and the replaced blocks retire; unchanged entries' blocks stay")
+          (is (= (into #{old-root old-graft} (block-keys [2])) retired)
+              "exactly the old root, its graft and the replaced blocks retire; unchanged entries' blocks stay")
           (is (= {:a [1] :b [20] :c [3]} (a/deref (a/remote-atom cfg (.-platform ra))))
               "and the value reads back whole, from a fresh handle")))))
   (testing "a deep change: only the path to it is imaged"
@@ -77,7 +82,8 @@
     (let [[ra s _] (setup)]
       (a/reset! ra {:a 1 :b 2 :c 3})
       (let [before (set (keys @(:store s)))
-            old-root (root-key ra)]
+            old-root (root-key ra)
+            old-graft (graft-key s)]
         (a/swap! ra assoc :b 20)
         (let [uploaded (set (remove before (keys @(:store s))))
               retired (set (get-in @(:state s) [:atoms "a1" :retired]))
@@ -86,14 +92,15 @@
           (is (some? gk) "one of the uploads is this swap's graft")
           (is (= #{new-root gk} uploaded)
               "no block exists to PUT — the new root blob and the graft are the whole upload")
-          (is (= #{old-root} retired) "only the old root retires")
+          (is (= #{old-root old-graft} retired) "only the old root (and its graft) retires")
           (is (= {:a 1 :b 20 :c 3} (a/deref (a/remote-atom cfg (.-platform ra))))
               "and the value reads back whole, from a fresh handle")))))
   (testing "a block another entry still holds is neither uploaded again nor retired: the tally counts holders"
     (let [[ra s _] (setup)]
       (a/reset! ra {:a [9] :b [2]})
       (let [before (set (keys @(:store s)))
-            old-root (root-key ra)]
+            old-root (root-key ra)
+            old-graft (graft-key s)]
         (a/swap! ra assoc :b [9])
         (let [uploaded (set (remove before (keys @(:store s))))
               retired (set (get-in @(:state s) [:atoms "a1" :retired]))
@@ -102,11 +109,12 @@
           (is (some? gk) "one of the uploads is this swap's graft")
           (is (= #{new-root gk} uploaded)
               "[9]'s blocks are in the store already (the HEAD dedup) — the root and the graft only")
-          (is (= (into #{old-root} (block-keys [2])) retired)
+          (is (= (into #{old-root old-graft} (block-keys [2])) retired)
               "the old root and the blocks whose holders fell to zero retire"))
-        (let [old-root (root-key ra)]
+        (let [old-root (root-key ra)
+              old-graft (graft-key s)]
           (a/swap! ra dissoc :a)
-          (is (= #{old-root} (set (get-in @(:state s) [:atoms "a1" :retired])))
+          (is (= #{old-root old-graft} (set (get-in @(:state s) [:atoms "a1" :retired])))
               ":b still holds [9]: dropping :a retires no block"))))))
 
 (deftest a-non-canonical-tree-is-refused

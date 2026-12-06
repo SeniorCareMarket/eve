@@ -80,6 +80,57 @@ a socket derefs). An earlier STM-over-network run in this campaign was locally s
 | N6 | a peer dies holding commit locks | **to measure on disk first**: `try-lock!` (`src/eve/stm.cljc:714-731`) CASes the meta-atom to the attempt id and nothing visible there releases a dead holder's lock | kill -9 a peer between `lock!` and `unlock!` → the other peers continue (a lock carries its holder's liveness, as the domain's worker slots do on disk; if disk has the same gap, it is fixed in eve.stm for both tiers) |
 | N7 | lock and clock latency | `doc/stm.md` (1 ms backoff for seated locks) | transactions per second against the deployed brokers, measured, against the disk seating |
 
+## 2a. J results (run 2026-12-06, ET)
+
+The checks are `apps/network-atoms/test/eve/net/journal_net_test.clj` (the driver) over
+`apps/network-atoms/test/eve/net/journal_net.clj` (the roles). Every role is its own OS process: a store
+(`eve.net.store`, one file per blob), a broker (`eve.net.broker` over an eve disk atom, `eve.net.broker-disk`, its
+`:on-retire` collector issuing a presigned DELETE per retired key), peers on babashka and the JVM that fetch every
+block from the store themselves (`eve.net.atom`), and readers that walk roots. The broker ran on the JVM
+(`JN_JVM_CP`; why: §5 D1). Run:
+
+    JN_TMP=<scratch> JN_JVM_CP=<classpath> nice -n 10 bb -cp "$(bb classpath bb):test:apps/network-atoms/test" \
+      -m eve.runner.bb-main test eve.net.journal-net-test
+
+"Before" lines are the same checks against this branch's base (`1da61638`: `eve.net.atom`, `eve.net.broker` and
+`eve.net.wire` as they were); "after" lines are the run over the fixes of §5 (2026-12-06 00:00–00:20 ET, log
+`jn-after1.log`). Each line is quoted as the run printed it; a `…` inside a reader list stands for the same message
+repeated by the bb and JVM readers.
+
+| # | status | result line |
+|---|---|---|
+| J1 | VERIFIED (stand-in broker) | `JN J1 PASS {:peers 4, :m 25, :hosts [:bb :jvm], :final-n 100, :acked 100, :conflicts 17, :exits [0 0 0 0]}` |
+| J2 | VERIFIED (stand-in broker) | `JN J2 PASS {:commits 100, :violations 0, :epochs-1..N·M true, :row-epoch 100}` |
+| J3 | VERIFIED after fix D3 | before: `JN J3 FAIL {:store 409, :reachable 212, :queued 0, :leaked 195, :missing 0}` · after: `JN J3 PASS {:store 214, :reachable 212, :queued 0, :leaked 0, :missing 0}` (214 = the 212 blocks the root reaches + its root blob + its graft) |
+| J4 | VERIFIED (stand-in broker) | `JN J4 PASS {:leased-epoch 1, :epoch-after-churn 31, :old-blocks 368, :old-only-blocks 6, :walk :every-GET-answered, :kept-while-leased true, :collected-after-release 6, :exits [0 0 0]}` |
+| J4 (revival) | VERIFIED after fix D2 | before: `JN J4-revival FAIL {:commits 100, :root-walks 32, :holes 6, :first-hole [7 "Blob fetch failed: 5bb193cb9b2f72f5… -> 404"], :final :every-GET-answered, :collected 691, :exits [0 0 0 0]}` · after: `JN J4-revival PASS {:commits 100, :root-walks 46, :holes 0, :first-hole nil, :final :every-GET-answered, :collected 935, :exits [0 0 0 0]}` |
+| J5 (a) mid-upload | VERIFIED (stand-in broker) | `JN J5-put PASS {:stopped-at {:stopped "put", :commit 5}, :acked 28, :final-n 28, :lost-acked 0, :in-flight-landed false, :root-walk :every-GET-answered, :exits [0 0]}` |
+| J5 (b) before cas-root | VERIFIED (stand-in broker) | `JN J5-cas PASS {:stopped-at {:stopped "cas", :commit 5}, :acked 28, :final-n 28, :lost-acked 0, :in-flight-landed false, :root-walk :every-GET-answered, :exits [0 0]}` |
+| J5 (c) before its answer | VERIFIED (stand-in broker) | `JN J5-ack PASS {:stopped-at {:stopped "ack", :commit 5}, :acked 28, :final-n 29, :lost-acked 0, :in-flight-landed true, :root-walk :every-GET-answered, :exits [0 0]}` |
+| J6 | VERIFIED (stand-in broker; kill -9 of the broker process) | `JN J6 PASS {:killed-after-commits 25, :final-n 90, :acked 90, :row-epoch 90, :lost-acked 0, :root-walk :every-GET-answered, :exits [0 0 0]}` |
+| J7 tampered block | VERIFIED (stand-in broker) | `JN J7-tampered-block PASS {:hostile-put 200, :readers [[:driver :error "blob hash mismatch: asked for 443215c824b45e8ff6815ed80420f0…"] [:bb :error …] [:jvm :error …]]}` (every reader refuses) |
+| J7 root blob not its key | VERIFIED after fix D4 | before: `JN J7-root-blob-not-its-key FAIL {:cas "ok", :readers [[:driver :ok {:n 1000}] [:bb :ok nil] [:jvm :ok nil]]}` · after: `JN J7-root-blob-not-its-key PASS {:cas "ok", :readers [[:driver :error "eve.net.atom: the root blob does not hash to its key 02612a5…"] [:bb :error …] [:jvm :error …]]}` |
+| J7 absent block | VERIFIED (stand-in broker) | `JN J7-absent-block PASS {:cas "ok", :readers [[:driver :error "Blob fetch failed: f1f2b39e5060ca63… -> 404"] [:bb :error …] [:jvm :error …]]}` |
+| J7 absent root | VERIFIED after fix D4 | before: `JN J7-absent-root FAIL {:cas "ok", :readers [[:driver :ok {}] [:bb :ok nil] [:jvm :ok nil]]}` (an empty value, silently) · after: `JN J7-absent-root PASS {:cas "ok", :readers [[:driver :error "Blob fetch failed: 5ad38304b535c298… -> 404"] [:bb :error …] [:jvm :error …]]}` |
+| J8 | VERIFIED (gateway over a disk domain) | `JN J8 PASS {:disk-writers 2, :network-writers 2, :hosts [:bb :jvm], :m 15, :final-n 60, :acked 60, :lost 0, :not-read+1 0, :exits [0 0 0 0]}` |
+| J9 | VERIFIED (stand-in broker) | `JN J9 PASS {:reads 750, :distinct-epochs 53, :torn 0, :errors 0, :first-error nil}` |
+| J10 | VERIFIED (stand-in broker) | `JN J10 PASS {:swaps 10, :mismatched [], :branch-retired-sizes [[:seed 22 0] [:assoc-in 7 3] [:grow-vec-past-32 5 2] [:grow-vec-past-1024 36 3] [:set-entry 5 4] [:dissoc 0 5] [:nested-map 9 0] [:pop 2 2] [:scalar-for-coll 0 40] [:replace-all 57 27]]}` |
+
+Under workerd (the Durable Object broker) and against the deployed broker: NOT VERIFIED — §5 D7.
+
+What each check asserts, beyond the plan's column: J1 counts acknowledged commits per peer log and the final `:n`;
+J2 checks every peer's commits against the broker's commit log (a commit's epoch above every epoch it read); J3
+compares the store's files with the blocks the final root reaches plus the broker's queued retirements; J4 holds a
+lease at epoch 1, churns 30 commits, walks the epoch-1 tree block by block from the store, then releases and checks
+exactly the epoch-1-only blocks are collected; J4 (revival) toggles one entry between two values whose blocks
+recur, with a reader walking every new root while the collector deletes; J5 stops a peer inside `put`, `cas` or
+`ack` of its fifth commit (an in-process stop at the step, then kill -9) and checks every acknowledged commit landed
+and every block of the final root answers; J6 kill -9s the broker after 25 commits and restarts it on its disk rows;
+J7 writes hostile data with the api key and has the driver, a bb and a JVM reader read it; J8 runs disk writers
+(`eve.host/swap!` on the domain atom) beside network writers through `eve.net.gateway`; J9 checks every value a
+racing reader saw against the value's own invariants; J10 decodes each swap's graft from the store and compares its
+branch and retired lists with an independent pruned diff of the old and new trees.
+
 ## 4. Order
 
 1. The network tier as the disk's tier (one block, one blob; the fetch at the block-read seam; skeleton; graft = the
@@ -87,3 +138,70 @@ a socket derefs). An earlier STM-over-network run in this campaign was locally s
 2. J1–J10 on the stand-in broker, then workerd, then deployed.
 3. N6 measured on disk; fixed in eve.stm if the gap is real.
 4. N1–N4, then N5 (the ants world on Cloudflare), then N7.
+
+## 5. Defects the runs found (each re-derived, fixed in eve where it lives in eve, pinned by a test)
+
+**D1 — eve's disk atom on babashka is slow for a value holding long strings (NOT fixed here; measured).** The first
+full run stalled at J4: the broker on bb spent seconds per `cas-root`. Re-derived without the network: four
+`eve.host/swap!`s on a persistent domain atom on bb take 328 ms for `{:s <6000 chars>}`, 15,826 ms for
+`{"a" {:root_blob <6000 chars> :epoch i}}` (the broker row's shape), 27,566 ms with 20 retired keys beside it, 15,653
+ms for a flat two-entry map with the same string, and 65 ms with a 100-character string and the 20 keys; the same
+nested case on the JVM takes 1,593 ms. Through `eve.net.broker-disk/disk-rows` on bb, single-threaded: 7 CASes in 60 s
+with a 6,000-character root blob against 30 CASes in 713 ms at 100 characters. The checks therefore run the broker on
+the JVM (`JN_JVM_CP`); peers and readers still run on both hosts. The defect is eve's bb disk-atom path for long
+strings inside nested maps, not the network tier; it is not fixed in this unit. Repro (bb, from the repo root):
+`bb -cp "$(bb classpath bb):test" str_swap.clj <dir>` with the script
+`(let [a (ea/lookup-or-create-mmap-atom! (ea/persistent-atom-domain d) "x" {})] (dotimes [i 4] (eve.host/swap! a (fn [_] {"a" {:root_blob (apply str (repeat 6000 (char (+ 97 i)))) :epoch i}}))))`
+timed around the `dotimes`.
+
+**D2 — a collected block could be revived and then deleted under a live root (FIXED: the broker's revival guard).**
+The store holds a block once (its key is its content address), so a later value holding the same bytes names a key a
+collection may be deleting. J4 (revival) toggles an entry between two values whose blocks recur: `collected.log` showed
+key `5bb193…` DELETEd (204) at epochs 4, 6, 10, … and named again by the next root each time; 6 of 32 root walks hit a
+404. The race: a writer's HEAD finds the block present, the collector DELETEs it, the writer's `cas-root` names it.
+Fix (`eve.net.broker`, `eve.net.wire`, `eve.net.atom`, WIRE.md §2 "The revival guard"): a collecting broker answers
+each deref with a `read_seq`; a CAS sends `blob_keys` (the blobs its new root reaches that its old did not) and the
+`read_seq` it was cut from; the broker refuses it (409, `reason "collected <key>"`) when one of them is being collected
+or was collected at or after that read, pins them while the CAS runs (never handed to the collector) and, when it
+lands, takes them out of every batch still queued. Pinned by `eve.net.broker-test/a-collected-block-is-not-revived-by-a-stale-head`
+(three cases: collected after the read, revived while queued, named while being deleted) and by J4 (revival).
+
+**D3 — a swap leaked superseded grafts and a lost CAS's uploads (FIXED in `eve.net.atom`).** J3 before the fix:
+195 blobs held that no root reached and no queue named — 132 grafts, 33 VSNP root blobs and the blocks of lost
+attempts (133 vec roots, 137 vec nodes, 33 nodes, 33 map roots, classified by decoding each). A swap now retires the
+graft of the root it replaces with that root, and the blobs an attempt PUT whose CAS lost are kept as the handle's
+orphans and retired by its next landing CAS (minus what the new value holds): the disk's "a lost CAS frees what its
+attempt allocated" (jlog §3.4). Pinned by J3 (exact count, above).
+
+**D4 — readers believed a root they could not check (FIXED in `eve.net.atom`).** Before: a `cas-root` whose
+`root_blob` does not hash to `new_key` was read by every reader as the blob's value (`{:n 1000}`), and a root key with
+no root blob anywhere read as `{}`. WIRE §2 puts this check on the reader. `load!` now checks the root blob a deref
+carries against its key, and fetches (checked) a root the deref names without its blob; either failing throws. Pinned
+by J7. Two unit fixtures relied on the old leniency — `remote-atom-test`'s racer wrote a bare string `"racer"` as the
+row's root key with no blob, which is exactly J7's hostile write — and now race with real roots (a second handle's
+values); `conflict-retries-then-wins` therefore expects the retry to land on the racer's value
+(`{:racer 0 :n 1}`), its assertion of one 409 and one backoff unchanged.
+
+**D5 — the SHA in use is SHA-256, not XXH3-128 (NOT changed; a correction to §1).** §1 says a block's hash is
+XXH3-128 everywhere. At this pin a network block's key, the root key and the graft key are the SHA-256 hex of the
+bytes (`eve.net.atom` `(b/hex (prim/sha256 blob))`, `eve.net.blobs/address-ok?`; WIRE.md §5 specifies SHA-256), and
+XXH3-128 is used only for the snapshot's sort key (`sk`). Moving the address to XXH3-128 is a WIRE change shared with
+atom.broker's broker; it is not made here.
+
+**D6 — a short key crashed a fetch error's message (FIXED in `eve.net.blobs`).** `(subs k 0 16)` threw
+StringIndexOutOfBounds for a key under 16 characters, hiding the real 404. Measured in `remote-atom-test` once D4's
+check fetched the racer's `"racer"` root.
+
+**D7 — the workerd and deployed legs did not run (NOT VERIFIED; blocker).** The plan runs J1–J10 on the stand-in
+broker, then under workerd (atom.broker's Durable Object broker), then deployed. The task's rules forbid deploys and
+keep credentials in atom.broker's CLAUDE.md, so the deployed leg is not run. The workerd leg needs atom.broker's
+bundle (`atom.broker test/broker/watch_push_workerd.py` builds and serves it) and an S3-compatible store that accepts
+its SigV4-presigned URLs (`broker.worker/store-config` reads `TIGRIS_ENDPOINT`); `eve.net.store` accepts only its own
+HMAC presign, and no SigV4-accepting local store was set up in this unit. Read from source, NOT run: the DO broker
+is eve's passive broker over SQLite (`atom-broker/services/atom-broker/src/broker/coordinator/core.vs:32-35`) with its
+own collector (`coordinator/gc.vs`): retired keys are tombstoned below the lowest leased epoch and DELETEd after a
+300 s grace (`GRACE-PERIOD`, `EVE_GC_GRACE_S`), and nothing removes a revived key from `retired_keys`. D2's race is
+therefore open there, with a 300 s window rather than a request's: a value that holds again within the grace a block
+it let go (J4 (revival)'s toggle, or two atoms of one domain holding the same bytes) loses the block to the GC.
+The guard of D2 needs the same three moves in that collector (answer `read_seq`, refuse on `blob_keys`, delete
+revived keys from `retired_keys` when the CAS lands). Not edited here (atom.broker's tree).

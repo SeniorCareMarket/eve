@@ -50,12 +50,15 @@
                 (r/requests (reqs-of chunk) (fn [resps] (go (drop PARALLEL left) (f acc chunk resps)))))))]
     (go (seq xs) init)))
 
+(defn- short-key "k's first 16 characters (all of a shorter one), for a message" [k]
+  (let [k (str k)] (if (< 16 (count k)) (str (subs k 0 16) "…") k)))
+
 (defn- got
   "the plaintext a GET of key k answered, checked against k; throws on a failed GET or a mismatch"
   [cfg k resp]
   (let [s (:status resp)]
     (when (or (contains? resp :error) (nil? s) (< s 200) (>= s 300))
-      (throw (ex-info (str "Blob fetch failed: " (subs k 0 16) "… -> " (or s (:error resp))) {:status s :sha k})))
+      (throw (ex-info (str "Blob fetch failed: " (short-key k) " -> " (or s (:error resp))) {:status s :sha k})))
     (let [bs (unseal cfg k (b/from-b64 (:body resp)))]
       (if (address-ok? cfg k bs)
         bs
@@ -69,7 +72,7 @@
     (r/then (wire/presign cfg :read ks)
             (fn [urls]
               (doseq [k ks]
-                (when (nil? (get urls k)) (throw (ex-info (str "no presigned URL for " (subs k 0 16) "…") {:sha k}))))
+                (when (nil? (get urls k)) (throw (ex-info (str "no presigned URL for " (short-key k)) {:sha k}))))
               (in-batches ks
                           (fn [chunk] (mapv (fn [k] {:method "GET" :url (get urls k) :headers {} :body nil :as :b64}) chunk))
                           (fn [acc chunk resps] (reduce (fn [acc [k resp]] (assoc acc k (got cfg k resp))) acc (map vector chunk resps)))

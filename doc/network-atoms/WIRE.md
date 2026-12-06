@@ -20,8 +20,8 @@ absent field as nil.
 | route | request body | 200 body | other statuses |
 |---|---|---|---|
 | `atoms/:a/create` | `{atom_id, initial_root_key?}` | `{status "ok", epoch}` — an existing atom answers its epoch, a new one 0 | — |
-| `atoms/:a/deref` | — | `{root_key, epoch, lease_id, lease_ttl 60, root_blob?, skeleton_blob?, skeleton_sha?, freelist_sha?, freelist_blob?, root_count?, graft_sha?}` | 404 `{status "not-found"}` |
-| `atoms/:a/cas-root` | `{atom_id, old_key, new_key, retired_keys, root_blob, skeleton_blob, skeleton_sha, freelist_sha, freelist_blob, root_count, graft_sha?}` | `{status "ok", epoch}` | 409 `{status "conflict", current_key, current_epoch, root_blob?, skeleton_blob?, skeleton_sha?, freelist_sha?, freelist_blob?, graft_sha?}` · 403 `{status "denied", reason, detail}` |
+| `atoms/:a/deref` | — | `{root_key, epoch, lease_id, lease_ttl 60, root_blob?, skeleton_blob?, skeleton_sha?, freelist_sha?, freelist_blob?, root_count?, graft_sha?, read_seq?}` | 404 `{status "not-found"}` |
+| `atoms/:a/cas-root` | `{atom_id, old_key, new_key, retired_keys, root_blob, skeleton_blob, skeleton_sha, freelist_sha, freelist_blob, root_count, graft_sha?, blob_keys?, read_seq?}` | `{status "ok", epoch}` | 409 `{status "conflict", current_key, current_epoch, root_blob?, skeleton_blob?, skeleton_sha?, freelist_sha?, freelist_blob?, graft_sha?, reason?}` · 403 `{status "denied", reason, detail}` |
 | `release-reader` | `{lease_id}` | `{status "ok"}` | — |
 | `renew-lease` | `{lease_id}` | `{status "ok", lease_ttl 60}` | 404 `{status "not-found"}` |
 | `atoms/:a/watch` (WebSocket) | — | 101; pushes §6 | 400 `{error "Missing atom_id parameter"}` |
@@ -38,6 +38,17 @@ Semantics the shapes carry:
   `skeleton_*`, `freelist_*`, `root_count` and `graft_sha` are stored, `epoch` increments by one, and each of
   `retired_keys` is queued for collection at the new epoch. A broker need not check that `new_key` is a content address
   of `root_blob`; a reader does (§7).
+* **The revival guard.** An object-store key is the blob's content address (§5), so the store holds a block once and a
+  later value holding the same bytes names a key a collection may be deleting: its writer's HEAD can find the block
+  present just before the DELETE, skip the PUT, and land a root that reaches a hole (measured: JOURNAL-AND-NTM.md J4).
+  A broker that collects answers each deref with a `read_seq` from its own sequence; a writer sends `blob_keys` — the
+  blobs its new root reaches that its old root did not, the root blob and graft among them — and the `read_seq` of
+  the read it was cut from. The broker refuses the CAS with a 409 (`reason "collected <key>"`) when one of
+  `blob_keys` is being collected or was collected at or after that read, and with `reason "read-too-old"` for a read
+  older than the collections it remembers; the writer retries from a fresh read, whose HEAD sees the absence and
+  PUTs the block again. While the CAS runs its `blob_keys` are pinned (never handed to the collector), and when it
+  lands they leave every retired batch still queued. A broker that deletes nothing ignores both fields; a CAS without
+  `blob_keys` is not guarded.
 * **deref** takes a reader lease `{lease_id, atom_id, epoch, expires_at = now + 60 s}`. A broker that collects
   retired blobs never deletes one below the lowest leased epoch. A client holding a value derived from a deref holds
   the lease (renews it before 60 s) and releases it when done.
