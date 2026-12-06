@@ -1,9 +1,9 @@
 (ns eve.net.client
   "Unit 4.6 (eve/doc/network-atoms/IMPL-PLAN.md §6.6): an EVE client of the network atom for the mixed run of
-   vs/test-hosts/workerd/broker_sim_test.py — the JVM, babashka and Node (nbb) run this one file with their hosts.edn
+   vs/test/hosts/workerd/broker_sim_test.py — the JVM, babashka and Node (nbb) run this one file with their hosts.edn
    roots (their http adapter among them: adapters/http/java, adapters/http/node). It names no HTTP API: the host's platform is eve.net.platform's
    (eve.http + eve.process); the client only counts the requests it makes. One operation per run, as
-   vs/test-hosts/progs/net_client.vs: BROKER_URL, API_KEY, DOMAIN, ATOM name the atom; OP is create · swap-value
+   vs/test/hosts/progs/net_client.vs: BROKER_URL, API_KEY, DOMAIN, ATOM name the atom; OP is create · swap-value
    (VALUE, EDN) · deref-value (EXPECT, EDN) · incr (N swap!s of (update :n inc)). The answer is one line of JSON with
    `calls` and the broker's `statuses`."
   (:require [clojure.edn :as edn]

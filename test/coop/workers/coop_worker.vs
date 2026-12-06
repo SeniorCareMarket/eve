@@ -1,6 +1,6 @@
 (ns coop-worker
   "The wasm participant of the cooperative disk-atom scenarios: a VS program
-   run by vs-eve-host (vs/hosts/eve-mmap) that joins eve's mmap atom `eve/main` at a base path and takes its turn —
+   run by vs-eve-host (vs/src/hosts/eve-mmap) that joins eve's mmap atom `eve/main` at a base path and takes its turn —
    the same transitions the JVM, Node and bb participants make (orchestrator.clj holds the reference).
 
      read     <base>                    the value, printed as EDN

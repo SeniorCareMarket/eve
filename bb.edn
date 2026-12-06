@@ -114,7 +114,7 @@
                                  "vs" "compile" "test/eve/runner/vs_thread_main.vs" "-o" wasm)
                           (shell "python3" (str repo "/vs/wasm-threads/transform.py") wasm (str dir "/vs_thread_main.names") threads)
                           (let [out (:out (shell {:out :string :continue true}
-                                                 "python3" (str repo "/vs/term/hosts/wasmtime/vs-mesh") threads "--workers" "6"))]
+                                                 "python3" (str repo "/vs/src/term/hosts/wasmtime/vs-mesh") threads "--workers" "6"))]
                             (print out) (flush)
                             (when-not (and (re-find (re-pattern "(?m)^\\d+ passed, 0 failed$") out)
                                            (re-find (re-pattern "driving:.*:parallel true") out))
