@@ -64,7 +64,7 @@
                     :task (shell "bb" "-cp" (str/join ":" (roots :bb "test")) "-m" "eve.runner.bb-main" "test"
                                  "eve.flat.sister-test")}
   test:bb-smoke {:doc "The crypto invariant smoke set on babashka (eve.runner.bb-main's smoke-tests: the ExtCID v3 / aegis claims line — claims, CLSAG, blind ballots, hash-to-curve, HPKE, Merkle openings, region lockboxes, the keyring, the net crypto rows). What a landing runs every time: VS's scripts/gate-battery gate 17 (check-crypto-smoke)"
-                 :task (apply shell "bb" "-cp" (str/join ":" (roots :bb "test" "apps/aegis/test" "apps/network-atoms/test")) "-m" "eve.runner.bb-main" "smoke"
+                 :task (apply shell "bb" "-cp" (str/join ":" (roots :bb "test" "apps/aegis/src" "apps/aegis/test" "apps/network-atoms/test")) "-m" "eve.runner.bb-main" "smoke"
                               *command-line-args*)}
   test:bb-minimal {:doc "The shared (.cljc) tests on babashka composed from the minimal set and the inbuilt set only (hosts.edn :bb-minimal, doc/adopting-eve-minimal.md): every namespace of bb's runner but eve.net's, which need the http feature, and aegis's (eve.aegis.* and the crypto fast-path rows: on the minimal set's portable crypto the issuer's RSA-2048 row runs past 30 min; name them to run them)"
                    :task (let [forms (read-string (str "[" (slurp "test/eve/runner/bb_main.clj") "]"))

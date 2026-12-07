@@ -737,6 +737,13 @@
                 ([f c1 c2] (core-mapv f c1 c2))
                 ([f c1 c2 & colls] (apply core-mapv f c1 c2 colls))))))
 
+;; vec likewise: (vec x) of an eve vector built in a domain context (a persistent EveVector, a deftype) answered its
+;; fields, [[:sio__ #JvmSlabCtx…] …], not [1 2 3] (eve.construction-law-test, MEASURED 2026-12-03 ET at 23f280f and at
+;; the parent, pa2). Build it over the seq; (seq x) of an empty one is nil, and (vec nil) is [].
+(let [core-vec @#'clojure.core/vec]
+  (alter-var-root #'clojure.core/vec
+    (fn [_] (fn [coll] (if (deftype-instance? coll) (core-vec (seq coll)) (core-vec coll))))))
+
 ;; reduce has the same native-coercion defect as first/take: over a
 ;; completion deftype instance it walks the instance's fields as a map
 ;; instead of its seq (a persistent-sorted-set yields [:root ..]

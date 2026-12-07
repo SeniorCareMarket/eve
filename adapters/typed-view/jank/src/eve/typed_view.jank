@@ -77,7 +77,14 @@ namespace eve_tview {
    current mapping is what answers)."
   [a]
   (let [sio (d/-eve-sio a)
-        [r off] (alloc/-sio-mem-region sio (d/-root-header-off a) arr/HEADER_SIZE)]
+        [r0 off0] (alloc/-sio-mem-region sio (d/-root-header-off a) arr/HEADER_SIZE)
+        len (* (e/count a) (arr/subtype->elem-size (arr/array-subtype-code a)))
+        ;; a class grown in place answers the part holding the elements (its base is the part's); elements across two
+        ;; parts (a coalescing block across a growth boundary) have no one base: named, not a nil handed to C++
+        [r off] (or (alloc/contiguous-at r0 off0 len)
+                    (throw (ex-info (str "eve on jank: a typed array's elements span two parts of a heap class grown in "
+                                         "place; its bulk operations need them in one")
+                                    {:offset off0 :bytes len})))]
     [(region/region-base r) off]))
 
 (defn- data-loc-at
