@@ -2152,7 +2152,7 @@
 
 ;; --- equality and hash over nodes (FORMAT-V1 §8) ----------------------
 
-(declare flat-emit! sym-entry-bytes emit-flat-value! emit-framed! emit-i32le sha-vec handle-digest node-equiv-walk digest-of handle-ctx handle-off eve-digest)
+(declare flat-emit! sym-entry-bytes emit-flat-value! emit-framed! emit-i32le sha-vec handle-digest node-equiv-walk digest-of handle-ctx handle-off eve-digest same-node?)
 
 (defn- rep-hasheq ^long [x]
   ;; clojure.core/hash IS hasheq over Eve values (and Murmur3's
@@ -2409,10 +2409,17 @@
 (defn- node-equiv
   "equiv between the node at off and any other value: digest first
    when both sides have one (a plain value's digest is Eve's own
-   digest of it), else an element walk in the other side's own terms."
+   digest of it), else an element walk in the other side's own terms.
+   Identity first: a handle on the same node (one Ctx, one offset) is
+   that node, so it answers true before either digest is read — the
+   answer the digest compare or the walk would give, without either.
+   Not at a BATCH (0x26): every row of a batch carries the batch's
+   offset (root-handle?), so one offset there is many values. A sister
+   has no node position and keeps its own equality."
   [^Ctx ctx ^long off other]
   (cond
     (nil? other) false
+    (and (flat-handle? other) (not (sister-value? other)) (same-node? ctx off other)) true
     :else
     (let [da (handle-digest ctx off)
           db (if (flat-handle? other) (digest-of other) (eve-digest other))]
@@ -2719,6 +2726,16 @@
 
 (defprotocol IHandlePos (-hctx [h]) (-hoff [h]))
 (defprotocol IRowHandle (-row-index [h]))
+;; node-equiv's identity test: other is a positioned handle (a heap value that answers the handle protocol with no
+;; single chunk position — freeze's ConcatBatch — is not) on the node at off of the same Ctx, and that node is no
+;; BATCH, whose offset every one of its rows carries (root-handle?). The positional test as flat-handle? spells it.
+(defn- same-node? [^Ctx ctx ^long off other]
+  (and #?(:jank (satisfies? IHandlePos other) :bb (satisfies? IHandlePos other) :glj (satisfies? IHandlePos other)
+          :clj (instance? eve.flat.chunk.IHandlePos other)
+          :default (satisfies? IHandlePos other))
+       (identical? ctx (-hctx other))
+       (== off (long (-hoff other)))
+       (not (== (tag-at ctx off) 0x26))))
 (defn handle-ctx [h] (-hctx h))
 (defn handle-off [h] (-hoff h))
 (defn root-handle?

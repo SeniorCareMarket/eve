@@ -301,6 +301,21 @@
       #?(:lpy nil
          :default (is (= [(first stored) (first stored) (second stored)] (vec (d/eve->clj out))))))))
 
+(deftest rows-of-one-batch-compare-by-value
+  ;; chunk/node-equiv answers identity first — a handle on the same node (one Ctx, one offset) is that node — except at
+  ;; a BATCH, whose offset every one of its rows carries: two rows of one batch are one offset and two values. The
+  ;; nested :b vectors are the identity case: each get answers its own handle on the same node.
+  (let [src-a (e/atom ::vk-eq-src nil)]
+    (reset! src-a {:maps [{:a 1 :b [1 2]} {:a 2 :b [3 4]} {:a 1 :b [1 2]}]})
+    (let [r @src-a
+          [x y z] (seq (get r :maps))]
+      (is (not= x y) "two rows of one batch, unequal")
+      (is (= x z) "two rows of one batch, equal")
+      (is (= (get x :b) (get x :b)) "two handles on one nested node")
+      (is (not= (get x :b) (get y :b)))
+      (is (= (get x :b) (get z :b)))
+      (is (= [1 2] (vec (get x :b)))))))
+
 (deftest named-atoms-share-the-default-domain-and-a-read-moves-between-them
   ;; the operator's case (2026-12-01): "(def a (e/atom ::a {:maps [{:x 1}]})) (def b (e/atom ::b [])) (swap! b conj
   ;; (first (:maps @a))) — That should be the default domain ... So, that should 'just work' and not throw, on all eve
