@@ -111,6 +111,28 @@
       (is (= 409 (first @seen)))
       (is (= "collected x" (get (second @seen) "reason"))))))
 
+(deftest a-block-another-atom-holds-is-not-collected
+  ;; JOURNAL-AND-NTM.md N2/N6: two refs whose cells hold the same value name the same blobs; the first to change let
+  ;; them go and the collector deleted them under the other (an audit's read 404'd). Collection is the domain's.
+  (let [got (atom [])
+        [b _] (clocked {:on-retire (fn [x] (swap! got conj x))})
+        c2 (assoc cfg :atom-id "a2")
+        cas (fn [c old new born retired]
+              (let [r (run b (wire/deref-atom c))
+                    st (:status (run b (wire/cas-root c {:old-key old :new-key new :root-blob [1] :retired-keys retired
+                                                         :blob-keys born :read-seq (:read-seq r)})))]
+                (run b (wire/release-reader c (:lease-id r)))
+                st))]
+    (run b (wire/create cfg))
+    (run b (wire/create c2))
+    (is (= "ok" (cas cfg nil "r1" ["r1" "x"] [])))
+    (is (= "ok" (cas c2 nil "r1" ["r1" "x"] [])) "a2 holds the same root blob and block")
+    (is (= "ok" (cas cfg "r1" "r2" ["r2"] ["r1" "x"])))
+    (is (= [] (mapcat :keys @got)) "a1 let go of r1 and x, but a2 holds both: nothing collected")
+    (is (= "ok" (cas c2 "r1" "r3" ["r3"] ["r1" "x"])))
+    (is (= #{"r1" "x"} (set (mapcat :keys @got))) "the last holder let go: collected once")
+    (is (= {"r2" ["a1"] "r3" ["a2"]} (broker/holders-step (get-in @(:state b) [:atoms broker/HOLDERS]) "none" [] [])))))
+
 (deftest validate-refuses-with-a-403
   (let [seen (atom nil)
         [b _] (clocked {:validate (fn [req row] (reset! seen row)

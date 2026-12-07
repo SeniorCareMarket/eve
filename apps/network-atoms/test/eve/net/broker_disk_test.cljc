@@ -52,3 +52,34 @@
         (is (= ["aa" [1 2] 1] [(:root-key v) (:root-blob v) (:epoch v)]) "a second broker over the rows reads the first's")
         (is (= {:status "ok" :epoch 2} (run b2 (wire/cas-root cfg {:old-key "aa" :new-key "bb"})))))
       (finally (ea/close-atom-domain! d)))))
+
+(deftest the-domain-holders-live-in-the-disk-rows
+  ;; JOURNAL-AND-NTM.md §5 D8: the holders the collector checks are kept with the rows, in the CAS's own swap, and
+  ;; outlive the broker like the rows do; a read answers only the keys asked for
+  (let [path (rung/place {:name (str "broker-" (rand-int 1000000000)) :placement :window :window-root "/dev/shm/eve-broker-test"})
+        d (ea/persistent-atom-domain path)
+        cas (fn [b c old new born retired]
+              (let [r (run b (wire/deref-atom c))
+                    st (:status (run b (wire/cas-root c {:old-key old :new-key new :root-blob [1] :retired-keys retired
+                                                         :blob-keys born :read-seq (:read-seq r)})))]
+                (run b (wire/release-reader c (:lease-id r)))
+                st))
+        c2 (assoc cfg :atom-id "a2")]
+    (try
+      (let [got (atom [])
+            b1 (broker/broker {:api-key "k" :rows (disk/disk-rows d) :on-retire (fn [x] (swap! got conj x))})]
+        (run b1 (wire/create cfg))
+        (run b1 (wire/create c2))
+        (is (= "ok" (cas b1 cfg nil "r1" ["r1" "x"] [])))
+        (is (= "ok" (cas b1 c2 nil "r1" ["r1" "x"] [])))
+        (is (= "ok" (cas b1 cfg "r1" "r2" ["r2"] ["r1" "x"])))
+        (is (= [] (mapcat :keys @got)) "a2 holds r1 and x")
+        (is (= {"r1" ["a2"] "x" ["a2"] "r2" ["a1"]} (broker/-holders (:rows b1) ["r1" "x" "r2" "none"]))))
+      (let [got (atom [])
+            b2 (broker/broker {:api-key "k" :rows (disk/disk-rows d) :on-retire (fn [x] (swap! got conj x))})]
+        (is (= {"x" ["a2"]} (broker/-holders (:rows b2) ["x"])) "a second broker over the rows reads the holders")
+        (is (= "ok" (cas b2 c2 "r1" "r3" ["r3"] ["r1" "x"])))
+        (is (= #{"r1" "x"} (set (mapcat :keys @got))) "the last holder let go: collected")
+        (is (= {"r2" ["a1"] "r3" ["a2"]} (broker/-holders (:rows b2) ["r1" "x" "r2" "r3"])))
+        (is (= {:root_key "r3" :epoch 2} (select-keys (broker/-row (:rows b2) "a2") [:root_key :epoch]))))
+      (finally (ea/close-atom-domain! d)))))

@@ -93,11 +93,31 @@ install and retry are the same code paths:
   commit point);
 - `make-ref`'s `:seat {:domain-path … :name … :durable? …}` opt seats
   the ref's cell in its own persistent domain at `:domain-path`, with
-  its commit lock in the cell's Eve meta-atom.
+  its commit lock in the cell's Eve meta-atom; `:seat {:cell a :lock l
+  :id name}` seats it on atoms given (the network tier's: NTM,
+  [`network-atoms/JOURNAL-AND-NTM.md`](network-atoms/JOURNAL-AND-NTM.md)
+  §3, `eve.net.cell` over network atoms).
 
 Seated this way, two processes transact against the same refs: the
 shared clock hands out commit points both honour, and each ref's lock
 and history live in the shared domain, not in either process.
+
+Seating gives a process a unique attempt-id tag (a seated lock holds
+its holder's attempt id, so untagged processes numbering their attempts
+1, 2, … would each take the other's lock for their own);
+`seat-process-tag!` replaces it with one claimed from a shared counter.
+
+A process can die holding seated commit locks. A waiter that sees one
+holder keep a seated lock past `*seated-lock-stale-ms*` (30 s) decides
+that holder in the seated clock, which a seated commit claims its point
+in as a record `{:point :tx {attempt {:cp :writes}} :aborted [...]}`: a
+holder whose claim is there committed, and its write of the ref is
+rolled forward at its point; a holder with no claim is refused there
+(`:aborted`), so a claim it makes later fails (retry cause
+`:lock-taken`). The waiter then frees the lock. The claim and the
+refusal are both CASes on the clock, so a transaction is installed
+whole or not at all whichever side wins. Without a seated clock there
+is nothing to decide against and the wait is left as it was.
 
 ## The worked example: the ants demo
 

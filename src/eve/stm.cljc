@@ -150,6 +150,8 @@
    carrying :eve.stm/retry-cause so the runner can count retries BY
    CAUSE (Agent 3's measurement, Q-STM-WAIT): :body-wait,
    :validator-bound, :validation, :history-trim, :install-cas,
+   :lock-taken (a seated commit whose lock was taken from it as a
+   dead holder's: its claim refused, see resolve-stale-lock!),
    :unspecified. (No :writer-lock: lock! waits for the writer lock
    without a bound and never retries.)"
   ([] (retry-ex :unspecified))
@@ -276,18 +278,74 @@
 
 (defonce ^:private clock-cell (atom nil))
 
+(declare ensure-process-tag!)
+
 (defn seat-clock!
-  "Seat the commit-point clock in the Eve atom `a` (which must hold
-   a long: the last claimed commit point). Returns `a`."
+  "Seat the commit-point clock in the Eve atom `a` (which holds a long,
+   the last claimed commit point, or the clock record a seated commit
+   writes: {:point :tx :aborted}, see claim-point!). Returns `a`."
   [a]
   (reset! clock-cell a)
+  (ensure-process-tag!)
   a)
 
-(defn- clock-now []
-  (if-let [c @clock-cell] @c @commit-point))
+(defn- clock-map
+  "The seated clock's value as its record: {:point the last claimed
+   commit point, :tx {printed-attempt-id {:cp :writes {ref-sid final}}} the
+   seated commits claimed and not yet finished, :aborted [attempt-id]
+   the commits a waiter refused as dead holders'} -- a bare long (a
+   clock no seated commit has claimed through) is the record with no
+   commit in flight."
+  [v]
+  (if (map? v) v {:point (or v 0) :tx {} :aborted []}))
 
-(defn- claim-point! []
-  (if-let [c @clock-cell] (swap! c inc) (swap! commit-point inc)))
+(defn- tx-key
+  "an attempt's key in the clock record's :tx: its id printed (an id
+   may be a vector, [tag n], and a network atom's map keys are strings,
+   keywords, symbols or numbers)"
+  [id]
+  (pr-str id))
+
+(defn- clock-now []
+  (if-let [c @clock-cell]
+    (let [v @c] (if (map? v) (:point v) v))
+    @commit-point))
+
+(defn- claim-point!
+  "Claim the next commit point. A seated commit that installs into
+   seated refs (writes: {ref-sid final}, non-empty) claims it in the
+   clock RECORD, with its writes, in the same CAS -- unless a waiter
+   has already refused it there as a dead lock holder's (:aborted),
+   when it throws the retry signal (:lock-taken) and installs
+   nothing. The clock is the one atom every seated party shares, so
+   the claim and the refusal are ordered: a commit either claimed
+   before any waiter gave up on it (its writes are then rolled
+   forward by whoever takes its locks) or never claims at all."
+  ([] (claim-point! nil nil))
+  ([att writes]
+   (if-let [c @clock-cell]
+     (if (empty? writes)
+       (let [v (swap! c (fn [v] (if (map? v) (update v :point inc) (inc v))))]
+         (if (map? v) (:point v) v))
+       (let [id (:id att)
+             v (swap! c (fn [v] (let [m (clock-map v)]
+                                  (if (some (fn [a] (= a id)) (:aborted m))
+                                    m
+                                    (let [cp (inc (:point m))]
+                                      (-> m (assoc :point cp) (assoc-in [:tx (tx-key id)] {:cp cp :writes writes})))))))]
+         (or (get-in (clock-map v) [:tx (tx-key id) :cp])
+             (throw (retry-ex :lock-taken)))))
+     (swap! commit-point inc))))
+
+(defn- finish-claim!
+  "The seated commit att's record dropped from the clock once its
+   installs are done (a commit that dies before this leaves its record
+   for the waiters that take its locks)"
+  [att]
+  (when-let [c @clock-cell]
+    (swap! c (fn [v] (if (and (map? v) (contains? (:tx v) (tx-key (:id att))))
+                       (update v :tx dissoc (tx-key (:id att)))
+                       v)))))
 
 (def basis-fault-limit
   "How many impossible-progress (basis-fault) failures one
@@ -339,12 +397,22 @@
    by the rest (lookup-or-create is cross-process safe)."
   ([x] (new-cell x nil))
   ([x seat]
-   (if seat
+   (cond
+     ;; a seat given as atoms (the network tier's: eve.net.cell over a
+     ;; network atom) -- the cell is that atom, holding the initial cell
+     ;; when it holds nothing yet (whichever peer asks first sets it)
+     (:cell seat)
+     (let [a (:cell seat)
+           init {:value x :point 0 :version 0 :history []}]
+       (swap! a (fn [c] (if (nil? c) init c)))
+       a)
+     seat
      (ea/lookup-or-create-mmap-atom!
       (ea/persistent-atom-domain (:domain-path seat)
                                  :durable? (:durable? seat true))
       (:name seat)
       {:value x :point 0 :version 0 :history []})
+     :else
      (let [d (ea/atom-domain {})
            n (swap! cell-seq inc)]
        (ea/lookup-or-create-mmap-atom! d (str "eve.stm/ref" n)
@@ -399,7 +467,11 @@
 (defn make-ref
   "clojure.lang.Ref's constructor, this namespace's shape. opts:
    :meta, :validator, :min-history, :max-history, and :seat
-   {:domain-path :name :durable?} -- the disk-tier seating: the
+   {:domain-path :name :durable?} -- the disk-tier seating -- or
+   {:cell a :lock l :id name}, a seat given as atoms (the network tier's,
+   NTM: eve.net.cell views of network atoms, every peer naming the
+   same ones and making its refs in one order, the lock order). The
+   disk-tier seating: the
    cell lives in the persistent domain at :domain-path under
    :name, and the ref's commit lock lives in the cell's Eve
    meta-atom. :durable? (default true) is the domain's own open
@@ -411,17 +483,24 @@
    transactional, as stock's is not."
   ([x] (make-ref x {}))
   ([x opts]
+   (when (:seat opts) (ensure-process-tag!))
    (let [cell (new-cell x (:seat opts))]
      {:eve.stm/kind ::ref
       :seq (swap! ref-seq inc)
+      ;; the seated ref's name across processes (the clock record's
+      ;; key for its writes): the seat's :id, else its domain and name
+      :sid (when-let [seat (:seat opts)]
+             (or (:id seat)
+                 (when (:domain-path seat) (str (:domain-path seat) "#" (:name seat)))))
       :cell cell
       ;; the disk-tier commit lock: the cell's Eve meta-atom, when
       ;; seated; nil (the host state atom's :lock serves) when not
-      :lock-cell (when (:seat opts)
-                   (lock-cell-for (ea/persistent-atom-domain
+      :lock-cell (when-let [seat (:seat opts)]
+                   (or (:lock seat)
+                       (lock-cell-for (ea/persistent-atom-domain
                                    (:domain-path (:seat opts))
                                    :durable? (:durable? (:seat opts) true))
-                                  (:name (:seat opts))))
+                                  (:name (:seat opts)))))
       :state (atom {:validator (:validator opts)
                     :watches {}
                     :meta (:meta opts)
@@ -476,6 +555,22 @@
   (reset! proc-tag t)
   t)
 
+(defn- ensure-process-tag!
+  "A seated world's attempt ids must be unique across its processes:
+   a seated lock holds its holder's attempt id, and try-lock! takes a
+   lock that already holds ITS OWN id as its own. Untagged, every
+   process numbers its attempts 1, 2, … -- so a second process's
+   attempt 1 finds the first process's attempt-1 lock 'already held'
+   and walks into its commit section (measured on the disk tier and
+   the network: JOURNAL-AND-NTM.md N6, the first run). Seating the
+   clock or a ref therefore gives an untagged process a random tag;
+   seat-process-tag! (a tag claimed from a shared counter, the ants
+   world's) replaces it."
+  []
+  (when (nil? @proc-tag)
+    (compare-and-set! proc-tag nil
+                      (str "p" (now-ms) "-" (rand-int 2147483647) "-" (rand-int 2147483647)))))
+
 (defn- new-attempt-id []
   (let [n (swap! attempt-seq inc)]
     (if-let [t @proc-tag]
@@ -526,6 +621,28 @@
   (let [l (lock-holder r)]
     (when (and (some? l) (not= l (:id att))) l)))
 
+(def ^:dynamic *seated-lock-stale-ms*
+  "How long a waiter watches a seated commit lock held by ONE attempt
+   before it takes the holder for dead (resolve-stale-lock!): the
+   disk domain's own staleness for a dead worker's slot (30 s). A
+   commit section holds its locks for milliseconds; a holder slower
+   than this is refused (it retries) or, when it already claimed its
+   commit point, has its writes rolled forward -- either way the
+   transaction stays whole."
+  30000)
+
+(declare resolve-stale-lock!)
+
+(defn- watch-holder
+  "[seen since] after one more look at r's seated lock holder h at
+   time t: the same holder keeps its first-seen time; after
+   *seated-lock-stale-ms* of one holder its lock is resolved (and the
+   watch restarts)"
+  [r h t seen since]
+  (cond (not= h seen) [h t]
+        (and (some? h) (> (- t since) *seated-lock-stale-ms*)) (do (resolve-stale-lock! r h) [nil t])
+        :else [seen since]))
+
 (defn- await-unlocked!
   "Stock's read lock (Ref.lock.readLock, taken by
    LockingTransaction.doGet and by Ref.currentVal): do not read r's
@@ -544,18 +661,23 @@
    commit locks (commit phase: the :locks-held flag commit! sets)
    is bounded by read-lock-wait-ms and gives up with the retry
    signal, cause :validator-bound. The wait spins read-lock-spins
-   checks, then backs off in 1 ms sleeps."
+   checks, then backs off in 1 ms sleeps. An unbounded wait on a
+   seated lock that one holder keeps past *seated-lock-stale-ms*
+   resolves it as a dead holder's (resolve-stale-lock!)."
   [att r]
   (when (held-by-other att r)
     (let [locks-held (boolean (and att @(:locks-held att)))
           deadline (when locks-held (+ (now-ms) read-lock-wait-ms))]
-      (loop [n 0]
-        (when (held-by-other att r)
+      (loop [n 0 seen nil since 0]
+        (when-let [h (held-by-other att r)]
           (when (and deadline (> (now-ms) deadline))
             (throw (retry-ex :validator-bound)))
           (when (>= n read-lock-spins)
             (sleep-ms 1))
-          (recur (inc n)))))))
+          (if (and (:lock-cell r) (not deadline))
+            (let [[seen since] (watch-holder r h (now-ms) seen since)]
+              (recur (inc n) seen since))
+            (recur (inc n) seen since)))))))
 
 (defn- touch!
   "Enroll ref r in the attempt: read its value as of the attempt's
@@ -742,13 +864,18 @@
    the commute case wants: never re-run the body for a lock alone.
    A seated lock try is a full Eve swap (the holder's commit
    section may be in another process), so seated tries back off
-   1 ms from the first try instead of burning the spin."
+   1 ms from the first try instead of burning the spin. A seated lock
+   one holder keeps past *seated-lock-stale-ms* is resolved as a dead
+   holder's (resolve-stale-lock!: JOURNAL-AND-NTM.md N6)."
   [att r]
-  (loop [n 0]
+  (loop [n 0 seen nil since 0]
     (when-not (try-lock! att r)
       (when (or (:lock-cell r) (>= n read-lock-spins))
         (sleep-ms 1))
-      (recur (inc n)))))
+      (if (:lock-cell r)
+        (let [[seen since] (watch-holder r (lock-holder r) (now-ms) seen since)]
+          (recur (inc n) seen since))
+        (recur (inc n) seen since)))))
 
 (defn- unlock! [att r]
   (if-let [lc (:lock-cell r)]
@@ -788,13 +915,10 @@
    The CAS gives up after 100 failures and escalates to the retry
    signal (or the basis-fault signal against a beyond-clock cell)
    — the runner re-runs the body against a fresh read point."
-  [att e cp]
+  [att e cp final]
   (let [r (:ref e)]
     (loop [n 0]
       (let [cur (cell-deref r)
-            final (if (written? e)
-                    (fold-actions (:base-value e) (:actions e))
-                    (fold-actions (:value cur) (:actions e)))
             new-cell {:value final
                       :point cp
                       :version (inc (:version cur))
@@ -803,9 +927,50 @@
                                       (:history cur))
                                 (ref-min-history r)
                                 (ref-max-history r))}]
-        (cond (cell-cas! r cur new-cell) [r (:value cur) final]
+        (cond ;; a seated commit's write a waiter already rolled
+              ;; forward (resolve-stale-lock!): installed at cp
+              (and (:lock-cell r) (>= (:point cur) cp)) [r final final]
+              (cell-cas! r cur new-cell) [r (:value cur) final]
               (< n 100) (recur (inc n))
               :else (throw (if (beyond-clock? cur) (basis-fault-ex) (retry-ex :install-cas))))))))
+
+(defn- roll-forward!
+  "A dead holder's claimed write of r installed at its point cp: the
+   cell moved from whatever it holds below cp to final (nothing when
+   it already stands at or past cp -- the holder, or another waiter,
+   installed it)"
+  [r cp final]
+  (loop []
+    (let [cur (cell-deref r)]
+      (when (< (:point cur) cp)
+        (when-not (cell-cas! r cur {:value final
+                                    :point cp
+                                    :version (inc (:version cur))
+                                    :history (trim-history (into [(:point cur) (:value cur)] (:history cur))
+                                                           (ref-min-history r) (ref-max-history r))})
+          (recur))))))
+
+(defn- resolve-stale-lock!
+  "A seated lock held by attempt h past *seated-lock-stale-ms*: decide
+   h in the clock record, then free the lock. If h claimed its commit
+   point (its record is in the clock), it committed: its write of r is
+   rolled forward. If not, it is refused there (:aborted) in the same
+   CAS that read it, so its claim, should it still come, fails and it
+   installs nothing (claim-point!). Either way the transaction stays
+   whole, and the lock is CASed from h to free. With no seated clock
+   there is nothing to decide against: the lock is left to its holder
+   (the wait goes on, as before)."
+  [r h]
+  (when-let [c @clock-cell]
+    (let [v (swap! c (fn [v] (let [m (clock-map v)]
+                               (if (or (contains? (:tx m) (tx-key h)) (some (fn [a] (= a h)) (:aborted m)))
+                                 m
+                                 (assoc m :aborted (vec (take-last 256 (conj (vec (:aborted m)) h))))))))
+          rec (get (:tx (clock-map v)) (tx-key h))]
+      (when (and rec (:sid r) (contains? (:writes rec) (:sid r)))
+        (roll-forward! r (:cp rec) (get (:writes rec) (:sid r))))
+      (eve-value-cas! (:lock-cell r) h nil)
+      (swap! stats* update :stale-locks-resolved (fnil inc 0)))))
 
 (defn- commit!
   "Validate the attempt against the touched refs' own cells and
@@ -825,7 +990,9 @@
         ;; nanosecond host cells, a lost skew check over
         ;; millisecond Eve cells.
         lock-set (filter (fn [e] (or (seq (:actions e)) (:ensured e))) entries)
-        locked (atom [])]
+        locked (atom [])
+        finals (atom {})
+        claimed (atom false)]
     ;; the commit phase holds locks from here to the finally: reads
     ;; performed under them (a validator fn that derefs) are the
     ;; ONLY bounded read waits (Q-STM-WAIT)
@@ -844,14 +1011,17 @@
           (let [cur (cell-deref (:ref e))]
             (when (not= (:base-point e) (:point cur))
               (throw (if (beyond-clock? cur) (basis-fault-ex) (retry-ex :validation)))))))
-      ;; (3) validators against final values
+      ;; (3) validators against final values (each install's final
+      ;; folded once, under the locks: the cell cannot move under them)
+      (reset! finals (into {} (map (fn [e] [(:seq (:ref e))
+                                             (if (written? e)
+                                               (fold-actions (:base-value e) (:actions e))
+                                               (fold-actions (:value (cell-deref (:ref e))) (:actions e)))]))
+                           installs))
       (doseq [e installs]
         (let [validator (:validator @(:state (:ref e)))]
           (when validator
-            (let [final (if (written? e)
-                          (fold-actions (:base-value e) (:actions e))
-                          (fold-actions (:value (cell-deref (:ref e))) (:actions e)))]
-              (ea/validator-check! validator final)))))
+            (ea/validator-check! validator (get @finals (:seq (:ref e)))))))
       ;; (4) claim the commit point -- only an attempt with installs
       ;; claims one: a read-only attempt must not advance the shared
       ;; clock (stock's lastPoint moves on committing writers only;
@@ -860,8 +1030,16 @@
       ;; break cross-process clock reproducibility -- the ants jank
       ;; seat's stage-(a) probe caught exactly that), (5) install
       ;; per ref
-      (let [cp (when (seq installs) (claim-point!))]
-        (mapv (fn [e] (install! att e cp)) installs))
+      ;; -- a seated commit claims with its seated writes (the clock
+      ;; record a waiter decides a dead holder by)
+      (let [writes (into {} (keep (fn [e] (when-let [sid (:sid (:ref e))]
+                                            [sid (get @finals (:seq (:ref e)))])))
+                         installs)
+            cp (when (seq installs) (claim-point! att writes))
+            _ (when (seq writes) (reset! claimed true))
+            out (mapv (fn [e] (install! att e cp (get @finals (:seq (:ref e))))) installs)]
+        (when @claimed (finish-claim! att))
+        out)
       (finally
         (doseq [r @locked]
           (unlock! att r))

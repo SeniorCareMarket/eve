@@ -74,7 +74,11 @@
 
 (defn broker-role [dir store-url secret api-key lease-ttl port]
   (let [domain (ea/persistent-atom-domain (str dir "/broker"))
-        presign (presign/hmac-presigner {:url store-url :secret secret :now-ms proc/now-ms})
+        ;; JN_KEY_PREFIX: this broker's own key space in a store other brokers use too (eve.net.broker's ns doc: a
+        ;; store two collecting brokers share must not be shared by bare key) — the presign adds it, clients never see it
+        base (presign/hmac-presigner {:url store-url :secret secret :now-ms proc/now-ms})
+        prefix (or (System/getenv "JN_KEY_PREFIX") "")
+        presign (fn [k mode ttl] (base (str prefix k) mode ttl))
         collected (io/file dir "collected.log")
         commits (io/file dir "commits.log")
         b (broker/broker {:api-key api-key :domain-id "jn" :presign presign :lease-ttl lease-ttl

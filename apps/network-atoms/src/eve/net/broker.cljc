@@ -33,6 +33,13 @@
    collector — and when it lands they leave every retired batch still queued (the block is held again). A CAS
    without blob_keys is not guarded (a client that predates the guard).
 
+   The same keys make collection DOMAIN-wide: two atoms whose values hold the same bytes name one blob, and one atom
+   letting it go must not delete it under the other (measured: JOURNAL-AND-NTM.md N2/N6, identical ref cells). The
+   rows keep, in the -cas! that lands (row-step; the HOLDERS entry of a map row store), which atoms' roots reach each
+   blob a guarded CAS named, and a retired key some other atom still holds is not handed to the collector. A store
+   two brokers collect from must not be shared by bare key: each broker's blobs need their own key space (its own
+   bucket, or a prefix its :presign adds).
+
    The rows sit behind IAtomRows: in memory (mem-rows, the default, in the broker's :state under :atoms) or in one eve
    disk atom (eve.net.broker-disk/disk-rows), so a local broker survives a restart. This namespace needs no eve.atom,
    so it runs wherever eve's portable core does (ValueScript among them).
@@ -57,7 +64,9 @@
   (-cas! [rs aid old-key fields]
     "atomically: when the row's root_key equals old-key (an absent row is one at old-key, epoch 0), the row becomes
      fields (:root_key the new key, the root fields, :retired the retired keys) at epoch + 1 → [true new-row]; else
-     [false row]")
+     [false row]. fields' :born (a guarded CAS's blob_keys), when given, is not part of the row: aid is recorded as a
+     holder of each, and dropped as one of each :retired key, in the same statement (the domain's holders)")
+  (-holders [rs ks] "{key [atom-id …]} for those of the blob keys ks some atom's root holds")
   (-lease! [rs aid epoch expires-at] "a reader lease on aid at epoch until expires-at; answers its id (unique across restarts)")
   (-release! [rs lid] "the lease dropped, whether or not it existed")
   (-renew! [rs lid now expires-at] "a live lease (expires-at >= now) moved to expires-at → true; else false")
@@ -71,12 +80,31 @@
           [new out] (f old)]
       (if (compare-and-set! a old new) out (recur)))))
 
+(def HOLDERS
+  "the rows map's entry (never an atom id: ids are strings) for the domain's holders: {blob-key [atom-id …]}, the atoms
+   whose roots reach each blob a guarded CAS named (WIRE.md §2: its blob_keys, born; its retired_keys, let go)"
+  ::holders)
+
+(defn holders-step
+  "holders after atom aid's landed CAS let go of retired and took born"
+  [h aid retired born]
+  (let [h (reduce (fn [h k] (if-let [as (get h k)]
+                              (let [as (filterv (fn [a] (not= a aid)) as)] (if (seq as) (assoc h k as) (dissoc h k)))
+                              h))
+                  (or h {}) retired)]
+    (reduce (fn [h k] (let [as (or (get h k) [])] (if (some (fn [a] (= a aid)) as) h (assoc h k (conj as aid)))))
+            h born)))
+
 (defn row-step
-  "[rows' out] of -cas! over the map rows"
+  "[rows' out] of -cas! over the map rows (fields' :born, when given, kept in HOLDERS with :retired, in the same step)"
   [rows aid old-key fields]
   (let [row (or (get rows aid) {:root_key old-key :epoch 0})]
     (if (= old-key (:root_key row))
-      (let [n (assoc fields :epoch (inc (:epoch row)))] [(assoc rows aid n) [true n]])
+      (let [n (-> fields (dissoc :born) (assoc :epoch (inc (:epoch row))))
+            rows (if (or (contains? fields :born) (contains? rows HOLDERS))
+                   (update rows HOLDERS holders-step aid (:retired fields) (:born fields))
+                   rows)]
+        [(assoc rows aid n) [true n]])
       [rows [false row]])))
 
 (defn lease-ops
@@ -114,6 +142,7 @@
                                (let [row {:root_key initial-key :epoch 0}] [(assoc-in s [k aid] row) row])))))
      (-cas! [_ aid old-key fields]
        (swap-out! st (fn [s] (let [[rows out] (row-step (get s k) aid old-key fields)] [(assoc s k rows) out]))))
+     (-holders [_ ks] (select-keys (get-in @st [k HOLDERS]) ks))
      (-lease! [_ aid epoch expires-at] ((:lease! ls) aid epoch expires-at))
      (-release! [_ lid] ((:release! ls) lid))
      (-renew! [_ lid now expires-at] ((:renew! ls) lid now expires-at))
@@ -153,14 +182,20 @@
           ready? (fn [{:keys [atom-id epoch]}] (let [e (get low atom-id)] (or (nil? e) (>= e epoch))))
           ;; a ready batch's pinned keys (a CAS in flight names them) stay queued; the rest are handed over, each
           ;; recorded as being collected until the hook returns
+          ;; a key another atom of the domain still holds is not collected (the store holds a block once, for every
+          ;; atom whose root reaches it): dropped from its batch — whichever atom lets go of it last retires it again
+          holders (let [s @(:state b)]
+                    (-holders (:rows b) (vec (distinct (for [r (:retiring s) :when (ready? r) k (:keys r)] k)))))
+          held? (fn [k] (seq (get holders k)))
           ready (swap-out! (:state b)
                            (fn [s] (let [q (:retiring s)
                                          pinned? (fn [k] (pos? (get (:pins s) k 0)))
-                                         go (keep (fn [r] (when (ready? r) (let [ks (vec (remove pinned? (:keys r)))]
+                                         go (keep (fn [r] (when (ready? r) (let [ks (vec (remove (fn [k] (or (pinned? k) (held? k))) (:keys r)))]
                                                                                (when (seq ks) (assoc r :keys ks)))))
                                                   q)
                                          stay (keep (fn [r] (if (ready? r)
-                                                              (let [ks (filterv pinned? (:keys r))] (when (seq ks) (assoc r :keys ks)))
+                                                              (let [ks (filterv (fn [k] (and (pinned? k) (not (held? k)))) (:keys r))]
+                                                                (when (seq ks) (assoc r :keys ks)))
                                                               r))
                                                     q)]
                                      [(-> s
@@ -274,8 +309,9 @@
               [won? row] (if refused
                            [false row]
                            (try (let [r (-cas! (:rows b) aid old-key
-                                               (merge {:root_key (get req "new_key") :retired retired}
-                                                      (into {} (map (fn [k] [k (get req (name k))])) ROOT-FIELDS)))]
+                                               (cond-> (merge {:root_key (get req "new_key") :retired retired}
+                                                              (into {} (map (fn [k] [k (get req (name k))])) ROOT-FIELDS))
+                                                 bks (assoc :born (vec bks))))]
                                   (reset! landed (first r))
                                   r)
                                 ;; unpinned however the CAS ends (a throwing row store included)

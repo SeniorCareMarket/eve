@@ -116,6 +116,12 @@ repeated by the bb and JVM readers.
 | J9 | VERIFIED (stand-in broker) | `JN J9 PASS {:reads 750, :distinct-epochs 53, :torn 0, :errors 0, :first-error nil}` |
 | J10 | VERIFIED (stand-in broker) | `JN J10 PASS {:swaps 10, :mismatched [], :branch-retired-sizes [[:seed 22 0] [:assoc-in 7 3] [:grow-vec-past-32 5 2] [:grow-vec-past-1024 36 3] [:set-entry 5 4] [:dissoc 0 5] [:nested-map 9 0] [:pop 2 2] [:scalar-for-coll 0 40] [:replace-all 57 27]]}` |
 
+Rerun 2026-12-07 (ET) over the merge of eve's main (`3fbae4f4`) and §5 D8 (the domain's holders, and its cost fix):
+every line above PASSes again, `Ran 8 tests containing 46 assertions. 0 failures, 0 errors.` (log `jn-after3.log`),
+J6's `JN J6 PASS {:killed-after-commits 25, :final-n 90, :acked 90, :row-epoch 90, :lost-acked 0, :root-walk
+:every-GET-answered, :exits [0 0 0]}` among them. Between the two, one run with the holders map but before its cost fix
+failed J4 (§5 D8).
+
 Under workerd (the Durable Object broker) and against the deployed broker: NOT VERIFIED — §5 D7.
 
 What each check asserts, beyond the plan's column: J1 counts acknowledged commits per peer log and the final `:n`;
@@ -130,6 +136,43 @@ J7 writes hostile data with the api key and has the driver, a bb and a JVM reade
 (`eve.host/swap!` on the domain atom) beside network writers through `eve.net.gateway`; J9 checks every value a
 racing reader saw against the value's own invariants; J10 decodes each swap's graft from the store and compares its
 branch and retired lists with an independent pruned diff of the old and new trees.
+
+## 3a. N results (run 2026-12-06, ET)
+
+The checks are `apps/network-atoms/test/eve/net/ntm_test.clj` (the driver) over
+`apps/network-atoms/test/eve/net/ntm.clj` (the peer roles) and `apps/network-atoms/src/eve/net/cell.cljc` (a ref's cell
+and lock as network atoms). The world is one store process and k + 1 broker processes (the clock's broker, then one
+per ref; brokers on the JVM with `JN_JVM_CP`, each collecting in its own key space of the store, §5 D8); every peer is
+its own process on babashka or the JVM and runs `eve.stm` against the atoms, fetching every block from the store. N1
+runs `test/eve/stm/portable.cljc` with every ref and the clock seated on network atoms; N6 runs on the disk seating
+first and then on the network, each twice: once with the waiter's staleness bound pushed past the run (`JN_STALE_MS`
+3,600,000 — the old behaviour, the gap measured) and once with `eve.stm`'s own bound. Run:
+
+    JN_TMP=<scratch> JN_JVM_CP=<classpath> nice -n 10 bb -cp "$(bb classpath bb):test:apps/network-atoms/test" \
+      -m eve.runner.bb-main test eve.net.ntm-test
+
+Lines from the run over the fixes of §5 (D8–D10), 2026-12-06 00:24–01:17 ET, logs `jn-n6-dead-lock-holder.log`,
+`jn-n2-no-jagged-reads.log`, `jn-n3-n4-skew-and-commute.log` and `jn-n1-portable-contract.log`. "Before" lines are the
+same checks with only part of the fixes in: before D8, before D9 and before the clock's printed-id keys. N2 and N6
+were run again on 2026-12-07 (ET) over the merge of eve's main (`3fbae4f4`) and D8's cost fix (log
+`jn-chain3.log`); their "after" lines below are that run's (the 2026-12-06 run passed with the same counts:
+`JN N2 PASS {:transfers 60, :audits 60, :jagged 0, :distinct-snapshots 14, …}`, `JN N6-net PASS {… :resolved
+"finished 3 transfers in 71015 ms" …}`). N1, N3 and N4 are the 2026-12-06 run's.
+
+| # | status | result line |
+|---|---|---|
+| N1 | VERIFIED (stand-in brokers, 4) | `JN N1 PASS {:summary "PROBE-STM-PORTABLE: ALL 15 CHECKS PASS", :seated-refs 7, :fails [], :brokers 4}` (the portable suite's 8×200 commutes and 4×500 transfers among them; the JVM peer, about 37 min) |
+| N2 | VERIFIED after fixes D8, D10 (codec) | before: `JN N2 FAIL {:transfers 0, :audits 25, :jagged 0, :distinct-snapshots 1, :final-accts [1000 1000 1000 1000], :hosts [:bb :jvm], :exits [1 1 1]}` · after: `JN N2 PASS {:transfers 60, :audits 60, :jagged 0, :distinct-snapshots 43, :final-accts [978 995 1018 1009], :hosts [:bb :jvm], :exits [0 0 0]}` |
+| N3 | VERIFIED (stand-in brokers) | `JN N3 PASS {:x 40, :y 10, :x+y 50, :decrements 50, :exits [0 0]}` |
+| N4 | VERIFIED (stand-in brokers) | `JN N4 PASS {:counter 60, :commutes 60, :peers 3, :exits [0 0 0]}` |
+| N6 (disk) | VERIFIED after fix D10 | the gap and its fix in one line: `JN N6-disk PASS {:old-wait "blocked 45211 ms on the dead holder's lock", :resolved "finished 3 transfers in 61362 ms", :final-accts [997 1004 999 1000], :sum 4000, :stale-locks-resolved 2}` |
+| N6 (network) | VERIFIED after fixes D8, D10 | before D8: `JN N6-net FAIL {:old-wait "blocked 45231 ms on the dead holder's lock", :resolved "did not finish in 34178 ms", :final-accts nil, :sum nil, :stale-locks-resolved nil}` (a 404, §5 D8) · after: `JN N6-net PASS {:old-wait "blocked 45216 ms on the dead holder's lock", :resolved "finished 3 transfers in 68111 ms", :final-accts [997 1004 999 1000], :sum 4000, :stale-locks-resolved 2}` |
+
+N1 ran its peer on the JVM, N2–N4 their peers on both hosts. N6's peers run on babashka: the holder is killed (kill -9)
+once it holds its locks inside its commit, and `:old-wait` is the gap measured with resolution disabled.
+
+N5 (the ants world on Cloudflare) and N7 (latency against the deployed brokers): NOT VERIFIED — both need deployed
+brokers, and this unit's rules forbid deploys (§5 D7).
 
 ## 4. Order
 
@@ -205,3 +248,57 @@ therefore open there, with a 300 s window rather than a request's: a value that 
 it let go (J4 (revival)'s toggle, or two atoms of one domain holding the same bytes) loses the block to the GC.
 The guard of D2 needs the same three moves in that collector (answer `read_seq`, refuse on `blob_keys`, delete
 revived keys from `retired_keys` when the CAS lands). Not edited here (atom.broker's tree).
+
+**D8 — a block another atom still held was collected (FIXED in `eve.net.broker` within a domain; a store two
+collecting brokers share must be split by key space).** The store keys a block by its content, so two atoms whose
+values hold the same bytes name the same blobs: in NTM two refs' locks both free (`nil`), or two cells with equal
+balances. The collector deleted what one atom let go while another still named it. Measured in N6 (network) and N2
+before the fix: N6's surviving peer hit `Blob fetch failed: 13164f… -> 404` — broker b3 collected the block when
+`acct-2-lock` moved off root `8115…` at epoch 2, while `acct-3-lock` on broker b1 still stood at root `8115…`; N2's
+peers all exited 1 on `Blob fetch failed: 8b0347… -> 404`. Two separate holes:
+
+- *within one broker's domain*: retirement was per atom. Fix: the domain keeps one holders map (`eve.net.broker`
+  `HOLDERS`, `holders-step`, `row-step`) — each blob key to the atoms whose current root holds it, updated from the
+  CAS's `blob_keys` (born) and `retired_keys` in the same rows step as the CAS — and `tick!` hands the collector no key
+  an atom still holds. Pinned by `eve.net.broker-test/a-block-another-atom-holds-is-not-collected` and
+  `eve.net.broker-disk-test/the-domain-holders-live-in-the-disk-rows`. Its cost: the map holds one entry per block of
+  the domain's live values, so its step must touch only the CAS's own keys. The first version did not: `disk-rows`
+  converted the whole rows map (`eve->clj`) on every `-cas!` and `-row`, and wrote it all back, and `tick!` read the
+  whole map through `-row`. Measured on the JVM, 30 disk-rows CASes, each with 12 born and 6 retired keys:
+  `BENCH no-holders 6486 ms` · `BENCH holders 25108 ms` · `BENCH no-holders-again 3915 ms` · `BENCH holders-again
+  22840 ms`, and J4 failed on it (its churn outlived the reader's 60 s lease: `JN J4 FAIL {… :walk "Blob fetch
+  failed: f73349adeccad331… -> 404", :kept-while-leased false …}`). Fix: `disk-rows` steps the eve map in place (the
+  swap assocs the changed entries; a read converts only the entry asked for), and `IAtomRows` gained `-holders [rs
+  ks]`, so `tick!` reads only the keys of the batches it is about to hand over. After (same bench, 2026-12-07 ET, over the merge of main):
+  `BENCH no-holders 3537 ms` · `BENCH holders 2974 ms` · `BENCH no-holders-again 2299 ms` · `BENCH holders-again
+  2672 ms` — the holders step within noise of none, and the plain CAS itself faster than before, since no CAS converts
+  the whole map any more.
+- *across brokers*: two brokers (two domains) collecting in one store by bare key cannot see each other's holders. The
+  world must give each collecting domain its own key space, as production does with a bucket per domain. The N world
+  does it with a key prefix per broker (`JN_KEY_PREFIX`, applied inside the broker's presign, so peers never see it).
+  atom.broker (read, NOT run): `TIGRIS_BUCKET_<DOMAIN>` gives a domain its own bucket, but a domain without one falls
+  back to the shared `TIGRIS_BUCKET` with bare keys, and its GC (`coordinator/gc.vs`) checks neither another atom of
+  the domain nor another domain before its DELETE — the within-domain hole above is open there, and the cross-domain
+  one is open for every domain on the shared bucket. Not edited here (atom.broker's tree).
+
+**D9 — two seated processes took each other's commit locks (FIXED in `eve.stm`).** A seated lock holds its holder's
+attempt id, and every process numbered its attempts 1, 2, … from the same start, so a peer whose attempt id equalled a
+dead peer's read the dead peer's lock as its own. The first N6 run passed falsely this way: the surviving peer "held"
+the killed peer's locks. Fix: seating gives the process a unique tag (`ensure-process-tag!`,
+`src/eve/stm.cljc:558`) that prefixes its attempt ids; `seat-process-tag!` replaces it with one claimed from a shared
+counter. With it, the old-bound N6 runs show the gap (below).
+
+**D10 — a peer that died holding seated commit locks blocked every other peer forever (FIXED in `eve.stm`, both
+tiers).** §3 N6's question, measured on disk first, as the order asks: with resolution disabled (the waiter's bound
+pushed past the run) the surviving peer waited 45 s on the dead holder's lock and did not finish, on disk and on the
+network alike (§3a N6 lines, `:old-wait`). Fix (`src/eve/stm.cljc`, doc/stm.md §Disk-tier seating): a seated commit
+claims its point in the seated clock as a record `{:point :tx {attempt {:cp :writes}} :aborted [...]}`
+(`claim-point!`, `:302-340`); a waiter that watches one holder keep a lock past `*seated-lock-stale-ms*` (30 s,
+`watch-holder`) decides it there (`resolve-stale-lock!`, `:953`): a holder whose claim is in the record committed, and
+its write of the ref is rolled forward at its point (`roll-forward!`, `:937`; an install already at or past that point
+is skipped, so twice installs once); a holder with no claim is refused in `:aborted`, so a claim it makes later fails
+(retry cause `:lock-taken`). Claim and refusal are both CASes on the clock, so the dead holder's transaction is
+installed whole or not at all. The clock record's `:tx` is keyed by the attempt id printed (`tx-key`): a vector key is
+refused by the network codec (`codec: a key that is not a string, keyword, symbol or number`, N2's first run).
+Pinned by `test/eve/stm_stale_lock_test.cljc` (never-claimed holder refused; claimed holder rolled forward whole;
+refused-before-claim retries once) and by N6 on both seats.
