@@ -2493,6 +2493,17 @@
 (defn- atom-domain-state [a]
   (-domain-state a))
 
+(defn swap-unanswered!
+  "swap! for a writer that does not keep the answer: (apply f current args) committed exactly as swap! commits it,
+   answering nil. swap!'s answer is a view of the new root holding a pin at its epoch until the host GC ends it, and
+   the commit's superseded root is stamped at that same epoch, so while an unkept answer waits for the GC the flush
+   cannot free what the write let go (eve.flat.transfer-test's first-transfer residual read [2 0 ...] for
+   [2 1 ...]: the fresh domain's superseded block, kept by transfer!'s discarded answer). This builds no answer
+   (mmap-swap!'s answer? false, as the registry's own writes are), so the commit's flush frees it."
+  [a f & args]
+  (mmap-swap! (-domain-state a) (-atom-slot-idx a) f (vec args) false false)
+  nil)
+
 (defn persistent?
   "True for a value inside an atom: slab-backed, rooted in a domain (built in
    a swap!, or read inside a swap! or a $ region). False for flat data — what

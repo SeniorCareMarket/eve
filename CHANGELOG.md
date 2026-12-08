@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Fixed: `transfer!` (and `transfer-direct!`, `place-image!`, the stream transfer) left the superseded root to the
+  host GC.** Each answered its atom and dropped `swap!`'s answer, a view pinning the new root's epoch, which is the
+  epoch the commit stamps the superseded root with. So the flush could not free that root until the GC collected the
+  dropped view. `eve.flat.transfer-test` :153/:167 read `[2 0 0 0 0 0]` for `[2 1 0 0 0 0]` at every pin since the
+  view landed (re-derived at `c122cbcf`). New: `eve.atom/swap-unanswered!`, swap! without the answer (the registry's
+  own `answer? false` write), which these writers now use.
 - **Added: the xxh3 feature (`eve.xxh3`, adapters/xxh3) — a host XXH3-128 on the JVM and babashka.** Every host row
   carries `adapters/xxh3/portable` (nil: eve.hamt-util's portable XXH3-128 serves); `:jvm` and `:bb` carry
   `adapters/xxh3/jvm` before it, XXH3-128 over 64-bit longs, which eve.hamt-util registers at load through
