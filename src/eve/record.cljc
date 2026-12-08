@@ -1,9 +1,8 @@
 (ns eve.record
   "Immutable nominal records in Eve memory. No process-local payloads."
-  (:refer-clojure :exclude [defrecord])
+  (:refer-clojure :exclude [defrecord unchecked-int])
   #?(:cljs (:require-macros [eve.record]))
-  (:require [eve.host]
-            #?(:clje [eve.host :refer [unchecked-int]])
+  (:require [eve.host :refer [unchecked-int]]
             [eve.core :as e]
             [eve.deftype]
             [eve.deftype.registry :as registry]
@@ -109,9 +108,9 @@
       (when (and (ifn? x) (not (keyword? x)) (not (symbol? x)))
         (throw (ex-info "functions can't be stored in Eve memory; pass them as call arguments"
                         {:eve.record/error :function :path path})))
-      (try
+      (eve.host/try-any
       (binding [ser/*shared-write* true] (codec/encode-key x))
-      (catch #?(:cljs :default :lpy python/Exception :default Exception) _
+      (catch :exception _
         (fail! path "private REF/host value is forbidden")))))
   x)
 
@@ -198,7 +197,7 @@
 (defn hash-record [r]
   ;; Type identity is part of the content; metadata never is. Canonical key
   ;; bytes, NOT host hash, are identical on every host and independent of slab offsets.
-  (hu/portable-hash-bytes (codec/encode-key (canonical r))))
+  (hu/key-hash (codec/encode-key (canonical r))))
 
 (defn print-record [r]
   (str "#" (type-key r)

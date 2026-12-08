@@ -5,7 +5,7 @@
          "adapters/coll/protocols/src" "adapters/slab/heap/src" "adapters/region/jvm-nio-lock/src"
          "adapters/encoding/java/src" "adapters/int32/jvm/src" "adapters/codec/byte-array/src"
          "adapters/process/java/src" "adapters/thread/jvm/src" "adapters/types/bb/src"
-         "adapters/flat-io/portable/src"]
+         "adapters/flat-io/portable/src" "adapters/xxh3/jvm/src" "adapters/xxh3/portable/src"]
  :tasks
  {:requires ([babashka.fs :as fs] [clojure.edn :as edn] [clojure.string :as str])
   :init (do (defn roots
@@ -55,7 +55,7 @@
   atom-swap {:doc "Run bb atom swap example"
              :task (load-file "examples/bb_atom_swap.clj")}
   test:bb   {:doc "The shared (.cljc) tests on babashka (namespaces named after the task run alone)"
-             :task (apply shell "bb" "-cp" (str/join ":" (roots :bb "test" "apps/aegis/test" "apps/network-atoms/test")) "-m" "eve.runner.bb-main" "test"
+             :task (apply shell "bb" "-cp" (str/join ":" (roots :bb "test" "apps/aegis/src" "apps/aegis/test" "apps/network-atoms/test")) "-m" "eve.runner.bb-main" "test"
                           *command-line-args*)}
   test:flat-io {:doc "eve.flat-io's conformance test (adapters/flat-io/test) on babashka, over hosts.edn's :bb roots"
                 :task (shell "bb" "-cp" (str/join ":" (roots :bb "adapters/flat-io/test" "test")) "-m" "eve.runner.bb-main" "test"

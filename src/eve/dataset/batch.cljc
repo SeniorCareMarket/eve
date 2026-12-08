@@ -39,7 +39,8 @@
 
    JVM in this wave: eve.flat.column's reader/writer throws on
    ClojureScript until lane H4, and so does this bridge through it."
-  (:require [eve.array :as arr]
+  (:require [eve.host]
+            [eve.array :as arr]
             [eve.dataset :as ds]
             [eve.deftype-proto.data :as d]
             [eve.flat.column :as col])
@@ -173,9 +174,8 @@
                     (col/encode-batch names cols
                                       {:shape 0 :wide? wide?
                                        :field-opts field-opts}))
-           [enc wide?] (try [(encode false) false]
-                            (catch #?(:clj clojure.lang.ExceptionInfo
-                                      :cljs :default) ex
+           [enc wide?] (eve.host/try-any [(encode false) false]
+                            (catch ex
                               (if (= :offset-overflow
                                      (:eve.flat.column/check (ex-data ex)))
                                 [(encode true) true]

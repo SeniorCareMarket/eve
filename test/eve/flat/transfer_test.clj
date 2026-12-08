@@ -156,9 +156,13 @@
           (is (= v @b))
           (is (= v @a))
           (testing "the writer-route control, judged against its OWN census (probe3 arm W)"
+            ;; the writer route transfer! takes: a write that builds no answer (ea/swap-unanswered!). swap!'s answer
+            ;; is a view pinning the new root's epoch, the epoch the superseded block is stamped at — kept, it keeps
+            ;; that block; dropped, until the host GC ends it (2026-12-08: this control and transfer! itself read
+            ;; [2 0 0 0 0 0] while their unkept answers waited for the GC — the arm below pins it)
             (let [c (fresh-atom "t1-1/c" nil)
                   c-free0 (free-counts c)]
-              (swap! c (fn [_] v))
+              (ea/swap-unanswered! c (fn [_] v))
               (let [c-free1 (free-counts c)
                     c-census (image-census (st/detach c))
                     ccvec (mapv (fn [ci] (get (:by-class c-census) ci 0)) (range 6))]
@@ -166,6 +170,16 @@
                     "the control's reachable set is exactly its own census")
                 (is (= [2 1 0 0 0 0] (mapv - ccvec (mapv - c-free0 c-free1)))
                     "the writer route shows the same superseded-root residual as transfer"))))
+          (testing "swap!'s kept answer keeps the superseded block: its view pins the epoch the block is stamped at"
+            (let [w (fresh-atom "t1-1/w" nil)
+                  w-free0 (free-counts w)
+                  answer (swap! w (fn [_] v))
+                  w-free1 (free-counts w)
+                  w-census (image-census (st/detach w))
+                  wvec (mapv (fn [ci] (get (:by-class w-census) ci 0)) (range 6))]
+              (is (some? answer))
+              (is (= [2 0 0 0 0 0] (mapv - wvec (mapv - w-free0 w-free1)))
+                  "the class-1 superseded block waits for the answer's pin")))
           (testing "no host collection was built: the shared block is one block in B"
             (let [x-off (ea/read-pinned b (fn [bv] (d/-root-header-off (get bv :x))))
                   y-off (ea/read-pinned b (fn [bv] (d/-root-header-off (get bv :y))))]

@@ -70,13 +70,22 @@
         (route/ref? k) (try (route/ref-ok? k bs) (catch #?(:clj Exception :cljs :default) _ false))
         :else false))
 
+(defn- meta-bands
+  "{seal band} of the records among blocks that carry their attestation in their metadata (eve.net.codec's encode: an
+   attested record's image, ::attest)"
+  [blocks]
+  (into {} (keep (fn [[s img]] (when-let [at (codec/attestation img)] [s (codec/attest-band at)]))) blocks))
+
 (defn route-blocks!
   "{seal {:address :blob}} of the tree blocks ({seal body}: collection and value blocks, their seals named by
-   eve.net.codec/child-keys) routed bottom-up — a child outside them by cfg's route index — and learned"
-  [cfg blocks]
-  (let [rs (route/route-all blocks codec/child-keys (fn [s] (address-of cfg s)))]
-    (learn! cfg (map (fn [[s {:keys [address]}]] [s address]) rs))
-    rs))
+   eve.net.codec/child-keys) routed bottom-up — a child outside them by cfg's route index — and learned. bands ({seal
+   band}, and the attestation an image carries in its metadata) names the records among them: each a RECORD blob
+   (eve.net.route kind 4, its band beside its image, its seal the record's digest)"
+  ([cfg blocks] (route-blocks! cfg blocks {}))
+  ([cfg blocks bands]
+   (let [rs (route/route-all blocks codec/child-keys (fn [s] (address-of cfg s)) (merge (meta-bands blocks) bands))]
+     (learn! cfg (map (fn [[s {:keys [address]}]] [s address]) rs))
+     rs)))
 
 (def PARALLEL "requests sent together — 32 at a time" 32)
 
@@ -105,15 +114,24 @@
         bs
         (throw (ex-info (str "blob address mismatch: asked for " a ", received " (route/address-hex bs)) {:address a}))))))
 
-(defn- believe
-  "the body of blob bs for seal k — its SHA-256 checked against k (THE CHECK), its trailer's routes learned (kids names
-   the body's seals); throws ex-info {:sha k} when the body is not the one k names"
+(defn- believe-parts
+  "the parts of blob bs for seal k (eve.net.route/parts) — the SHA-256 of what its seal covers (its body; a record's
+   image ‖ band) checked against k (THE CHECK), its trailer's routes learned (kids names the seals of the body, the image
+   alone at a record); throws ex-info {:sha k} when the blob is not the one k names"
   [cfg k bs kids]
-  (let [[body addrs] (route/split bs)]
-    (when-not (route/seal-ok? k body)
-      (throw (ex-info (str "blob hash mismatch: asked for " k ", received " (route/seal-hex body)) {:sha k :type :seal-mismatch})))
-    (learn! cfg (route/learned (kids body) addrs))
-    body))
+  (let [p (route/parts bs)
+        sealed (route/sealed p)]
+    (when-not (route/seal-ok? k sealed)
+      (throw (ex-info (str "blob hash mismatch: asked for " k ", received " (route/seal-hex sealed)) {:sha k :type :seal-mismatch})))
+    (learn! cfg (route/learned (kids (:body p)) (:routes p)))
+    p))
+
+(defn- believe
+  "the body of blob bs for seal k (believe-parts' checks): a record's image, carrying the attestation its band names
+   (eve.net.codec/with-band: decode gives the record its attestation, and encode keys it by its digest again)"
+  [cfg k bs kids]
+  (let [p (believe-parts cfg k bs kids)]
+    (if-let [band (:band p)] (codec/with-band (:body p) band) (:body p))))
 
 (defn- get-addresses
   "{address blob} of every address: one presign call per 100, then the presigned GETs, PARALLEL at a time, each blob's
@@ -131,13 +149,25 @@
 
 (defn fetch-blocks
   "{seal body} of every seal (tree blocks: collections and value blocks) — each routed by cfg's route index (a seal with
-   no route throws :no-route), GET from the store by its address, and believed only when its body's SHA-256 is the seal;
-   the routes its trailer names are learned"
+   no route throws :no-route), GET from the store by its address, and believed only when the SHA-256 of what its seal
+   covers is the seal; the routes its trailer names are learned. A record's body is its image (fetch-block-parts for its
+   band)"
   [cfg ks]
   (let [ks (vec (distinct ks))
         addr (into {} (map (fn [k] [k (route-of! cfg k)])) ks)]
     (r/fmap (get-addresses cfg (vals addr))
             (fn [blobs] (into {} (map (fn [k] [k (believe cfg k (get blobs (get addr k)) codec/child-keys)])) ks)))))
+
+(defn fetch-block-parts
+  "{seal {:body :band}} of every seal — fetch-blocks' routes and checks, a record's band beside its image (:band nil at
+   every other kind): what an adopt of a record needs (its digest covers the band)"
+  [cfg ks]
+  (let [ks (vec (distinct ks))
+        addr (into {} (map (fn [k] [k (route-of! cfg k)])) ks)]
+    (r/fmap (get-addresses cfg (vals addr))
+            (fn [blobs] (into {} (map (fn [k] [k (select-keys (believe-parts cfg k (get blobs (get addr k)) codec/child-keys)
+                                                               [:body :band])]))
+                              ks)))))
 
 (defn fetch-refs
   "{reference body} of every reference (a root key, a graft key: address ‖ seal) — GET by its address and believed only
@@ -150,6 +180,21 @@
                         {:type :old-format :key x}))))
     (r/fmap (get-addresses cfg (map route/ref-address refs))
             (fn [blobs] (into {} (map (fn [x] [x (believe cfg (route/ref-seal x) (get blobs (route/ref-address x)) kids)])) refs)))))
+
+(defn fetch-ref-blobs
+  "{reference blob} of every reference — fetch-refs' checks (its XXH3-128 the reference's address, its body's SHA-256
+   the seal, its routes learned), answering the whole stored blob (a stamped root's own header with it: route/parts)"
+  [cfg refs kids]
+  (let [refs (vec (distinct refs))]
+    (doseq [x refs]
+      (when-not (route/ref? x)
+        (throw (ex-info (str "eve.net.blobs: not a reference (written before the 2026-12-07 break?): " (pr-str x))
+                        {:type :old-format :key x}))))
+    (r/fmap (get-addresses cfg (map route/ref-address refs))
+            (fn [blobs] (into {} (map (fn [x] (let [bs (get blobs (route/ref-address x))]
+                                                (believe cfg (route/ref-seal x) bs kids)
+                                                [x bs])))
+                              refs)))))
 
 (defn believe-ref
   "the body of the stored blob bs for the reference x — its XXH3-128 checked against x's address and its body's SHA-256
@@ -211,11 +256,13 @@
                (fn [heads] (r/then (head-missing heads as) put!)))))))
 
 (defn upload-blocks
-  "the tree blocks ({seal body}) routed (route-blocks!: a child outside them by the route index) and uploaded as
-   upload-blobs does; fresh ({seal body}) blobs with no routes PUT with no HEAD — the addresses PUT"
-  ([cfg blocks] (upload-blocks cfg blocks {}))
-  ([cfg blocks fresh]
-   (let [rs (route-blocks! cfg blocks)
+  "the tree blocks ({seal body}) routed (route-blocks!: a child outside them by the route index; bands the records
+   among them) and uploaded as upload-blobs does; fresh ({seal body}) blobs with no routes PUT with no HEAD — the
+   addresses PUT"
+  ([cfg blocks] (upload-blocks cfg blocks {} {}))
+  ([cfg blocks fresh] (upload-blocks cfg blocks fresh {}))
+  ([cfg blocks fresh bands]
+   (let [rs (route-blocks! cfg blocks bands)
          fr (into {} (map (fn [[s body]] (let [bl (route/blob body [])] [s {:address (route/address-hex bl) :blob bl}]))) fresh)]
      (learn! cfg (map (fn [[s {:keys [address]}]] [s address]) fr))
      (upload-blobs cfg (into {} (map (fn [[_ {:keys [address blob]}]] [address blob])) rs)

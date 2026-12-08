@@ -4,9 +4,12 @@
    another hash that reaches it splits it, at shift 30 as at any shift above,
    because bits 30-31 still tell the two apart (DIVERGENCE-CENSUS §8, D1).
 
-   3870166 and 8239693 have the same hash; 4140288's differs from it only in
-   bit 30. The first two make a collision node under the root, the third walks
-   the five levels below it to shift 30."
+   2676549 and 3891116 have the same hash (eve.hamt-util/key-hash, 295597966);
+   5201668's (1369339790) differs from it only in bit 30. The first two make a
+   collision node under the root, the third walks the five levels below it to
+   shift 30. (Found by a search over the int keys 0..6,000,000 when the trie
+   hash moved from Murmur3 to XXH3-128, 2026-12-08; the Murmur3 keys were
+   3870166, 8239693 and 4140288.)"
   (:require [clojure.test :refer [deftest is testing]]
             [eve.map :as em]
             [eve.core :as e]
@@ -15,11 +18,11 @@
             [eve.deftype-proto.alloc :as alloc]
             [eve.deftype-proto.data :as d]))
 
-(def ^:private a 3870166)
-(def ^:private b 8239693)
-(def ^:private c 4140288)
+(def ^:private a 2676549)
+(def ^:private b 3891116)
+(def ^:private c 5201668)
 
-(defn- key-hash [k] (hu/portable-hash-bytes (codec/encode-key k)))
+(defn- key-hash [k] (hu/key-hash (codec/encode-key k)))
 
 (defn- abc-map []
   (-> (em/hash-map (alloc/heap-domain-sio! {}))
@@ -27,6 +30,7 @@
 
 (deftest the-keys-meet-at-the-last-level
   (testing "the reproduction's premise, on this host"
+    (is (= [295597966 295597966 1369339790] (mapv key-hash [a b c])) "the trie hashes, on every host")
     (is (= (key-hash a) (key-hash b)) "a and b collide")
     (is (not= (key-hash a) (key-hash c)))
     (is (= (bit-and (key-hash a) 0x3fffffff) (bit-and (key-hash c) 0x3fffffff))
@@ -73,7 +77,7 @@
           absent [:missing 9999 "no" 123456]]
       (doseq [k (concat present absent)]
         (let [kb (codec/encode-key k)
-              kh (hu/portable-hash-bytes kb)
+              kh (hu/key-hash kb)
               vb (em/hamt-get-bytes sio root kh kb)
               from-bytes (if (nil? vb) ::absent (codec/decode sio vb))
               from-get (get m k ::absent)]

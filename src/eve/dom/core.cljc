@@ -31,7 +31,8 @@
      :call          [f args] -> f called as the page calls it, args a vector (optional; default apply: every
                     ClojureScript fn is a JavaScript fn, which takes any argument count — a host whose fns are
                     arity-strict, ValueScript, calls with the leading arguments f takes)"
-  (:require [eve.dom.codec :as c]
+  (:require [eve.host]
+            [eve.dom.codec :as c]
             [clojure.string :as str]))
 
 ;; ---------------------------------------------------------------------------------------------------------------
@@ -232,8 +233,8 @@
 (defn op-set! [m k v]
   (let [w (begin-op! c/OP-SET)]
     (c/i32! w (:h m)) (c/str! w k)
-    (try (write-value w v (str/starts-with? k "on") (str "the property " k))
-         (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
+    (eve.host/try-any (write-value w v (str/starts-with? k "on") (str "the property " k))
+         (catch e (abort-op! e)))
     (end-queued-op!)
     (when (nil? @(:shadow m))
       (vreset! (:shadow m) {})
@@ -265,16 +266,16 @@
 (defn op-apply [m this-arg args]
   (let [w (begin-op! c/OP-APPLY)]
     (c/i32! w (:h m))
-    (try (write-value w this-arg false "a page function's this")
+    (eve.host/try-any (write-value w this-arg false "a page function's this")
          (write-args w args false (str "the page function " @(:type m)))
-         (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
+         (catch e (abort-op! e)))
     (answer!)))
 
 (defn op-new [m args]
   (let [w (begin-op! c/OP-NEW)]
     (c/i32! w (:h m))
-    (try (write-args w args (boolean (re-find #"Observer$" @(:type m))) (str "new " @(:type m)))
-         (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
+    (eve.host/try-any (write-args w args (boolean (re-find #"Observer$" @(:type m))) (str "new " @(:type m)))
+         (catch e (abort-op! e)))
     (answer!)))
 
 (def void-learning
@@ -340,14 +341,14 @@
             ty (created-type m k args)
             w (begin-op! c/OP-CALLAS)]
         (c/i32! w rh) (c/i32! w (:h m)) (c/str! w k)
-        (try (write-args w args false where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
+        (eve.host/try-any (write-args w args false where) (catch e (abort-op! e)))
         (end-queued-op!)
         (proxy-for rh 0 ty))
 
       (contains? returns-arg k)
       (let [w (begin-op! c/OP-CALLQ)]
         (c/i32! w (:h m)) (c/str! w k)
-        (try (write-args w args false where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
+        (eve.host/try-any (write-args w args false where) (catch e (abort-op! e)))
         (end-queued-op!)
         (nth args (get returns-arg k)))
 
@@ -356,21 +357,21 @@
             ty (get @(:objs st) (objs-key m k args))
             w (begin-op! c/OP-CALLAS)]
         (c/i32! w rh) (c/i32! w (:h m)) (c/str! w k)
-        (try (write-args w args ok? where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
+        (eve.host/try-any (write-args w args ok? where) (catch e (abort-op! e)))
         (end-queued-op!)
         (proxy-for rh 0 ty))
 
       (contains? @(:void st) (void-key m k))
       (let [w (begin-op! c/OP-CALLQ)]
         (c/i32! w (:h m)) (c/str! w k)
-        (try (write-args w args ok? where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
+        (eve.host/try-any (write-args w args ok? where) (catch e (abort-op! e)))
         (end-queued-op!)
         ((host :undefined)))
 
       :else
       (let [w (begin-op! c/OP-CALL)]
         (c/i32! w (:h m)) (c/str! w k)
-        (try (write-args w args ok? where) (catch #?(:clj Throwable :cljs :default :default :default) e (abort-op! e)))
+        (eve.host/try-any (write-args w args ok? where) (catch e (abort-op! e)))
         (let [v (answer!)]
           ;; the reply's tag, not the host's value: a host with no undefined (VS) learns the same voids
           (when (and @(:last-undef st) (re-find void-learning @(:type m)))
@@ -420,8 +421,8 @@
     (vreset! (:raf st) [])
     (doseq [e cbs]
       (when-not @(:cancelled e)
-        (try ((:f e) ts)
-             (catch #?(:clj Throwable :cljs :default :default :default) err
+        (eve.host/try-any ((:f e) ts)
+             (catch err
                (println "eve.dom: an animation frame callback threw:" (str err)))))))
   (flush!))
 
@@ -451,8 +452,8 @@
     (let [r (c/reader args)
           n (c/r-u32 r)
           xs (vec (repeatedly n #(read-value r false)))]
-      (try ((or (get @(:host st) :call) apply) f xs)
-           (catch #?(:clj Throwable :cljs :default :default :default) e
+      (eve.host/try-any ((or (get @(:host st) :call) apply) f xs)
+           (catch e
              (println "eve.dom: a callback threw:" (str e))))
       (flush!)))
   nil)

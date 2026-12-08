@@ -35,6 +35,72 @@
       (is (= :old-format (type-of (fn [] (route/split [])))))
       (is (= :bad-trailer (type-of (fn [] (route/split [9 0 0 0 2]))))))))
 
+(deftest a-stamped-root-carries-its-own-header-as-a-region
+  (let [body [1 2 3 4 5 6]
+        a1 "000102030405060708090a0b0c0d0e0f"
+        hdr (vec (map (fn [i] (mod (* 7 i) 256)) (range route/HEADER)))
+        bl (route/stamped-blob hdr body [a1])
+        plain (route/blob body [a1])]
+    (testing "header ‖ body ‖ routes ‖ count u32 LE ‖ kind 3"
+      (is (= (+ 256 6 16 4 1) (count bl)))
+      (is (= [1 0 0 0 3] (subvec (vec bl) (- (count bl) 5))))
+      (is (= {:kind 3 :header hdr :body body :band nil :routes [a1]} (route/parts bl))))
+    (testing "split, body-of and the seal read a stamped root as they read its plain blob: the header is outside the seal"
+      (is (= (route/split plain) (route/split bl)))
+      (is (= (route/seal-hex body) (route/seal-hex (route/body-of bl))))
+      (is (route/ref-ok? (route/ref-of bl) bl)))
+    (testing "the header is inside the address: another header is another object"
+      (is (not= (route/address-hex plain) (route/address-hex bl)))
+      (is (not= (route/address-hex bl)
+                (route/address-hex (route/stamped-blob (assoc hdr 0 (mod (inc (nth hdr 0)) 256)) body [a1])))))
+    (testing "header-of: the region of a stamped root, nil for a kind-2 blob"
+      (is (= hdr (route/header-of bl)))
+      (is (nil? (route/header-of plain))))
+    (testing "a header that is not 256 bytes is refused, never padded"
+      (is (= :bad-header (type-of (fn [] (route/stamped-blob [1 2 3] body []))))))
+    (testing "a kind-3 blob too short for its header and trailer is :bad-trailer"
+      (is (= :bad-trailer (type-of (fn [] (route/split [9 9 9 0 0 0 0 3]))))))))
+
+(deftest a-record-carries-its-band-as-a-region
+  (let [band (vec (map (fn [i] (mod (* 11 i) 256)) (range route/BAND)))
+        rec (codec/attest {:id "m1" :author "alice"} {:epoch 3 :spec-id (vec (repeat 32 5)) :evaluator (vec (repeat 16 9))
+                                                      :group-root (vec (repeat 32 7)) :principal-commit nil})
+        enc (codec/encode {:r rec})
+        k (some (fn [[k img]] (when (codec/attestation img) k)) (:blocks enc))
+        img (get (:blocks enc) k)
+        at-band (codec/attest-band (codec/attestation img))
+        a1 "000102030405060708090a0b0c0d0e0f"
+        bl (route/record-blob img at-band [a1])]
+    (testing "image ‖ band ‖ routes ‖ count u32 LE ‖ kind 4, the band beside the image"
+      (is (= (+ (count img) 128 16 4 1) (count bl)))
+      (is (= [1 0 0 0 4] (subvec (vec bl) (- (count bl) 5))))
+      (is (= {:kind 4 :header nil :body (vec img) :band at-band :routes [a1]} (route/parts bl))))
+    (testing "the seal is the record's digest, SHA-256(image ‖ band): the key the encode gave it, never the image's SHA"
+      (is (= k (route/seal-hex (route/sealed (route/parts bl)))))
+      (is (not= k (route/seal-hex img)))
+      (is (route/ref-ok? (route/ref (route/address-hex bl) k) bl)))
+    (testing "a band edited is refused by its seal: the address routes the edited blob, the seal never believes it"
+      (let [bad (route/record-blob img (update at-band 20 (fn [x] (bit-xor x 1))) [a1])]
+        (is (not (route/ref-ok? (route/ref (route/address-hex bad) k) bad)))
+        (is (not= k (route/seal-hex (route/sealed (route/parts bad)))))))
+    (testing "the body handed on is the image alone: child-keys reads it by the kind, never the band as slots"
+      (is (= (codec/child-keys img) (codec/child-keys (route/body-of bl))))
+      (is (= at-band (route/band-of bl)))
+      (is (nil? (route/band-of (route/blob img [])))))
+    (testing "a VECTOR record — a T-VEC root image of 81 bytes whose band would read as a node's slots — splits by its kind"
+      (let [vr (codec/attest [1 2 3] {:epoch 1 :spec-id (vec (repeat 32 1)) :evaluator (vec (repeat 16 2))})
+            ve (codec/encode {:v vr})
+            [vk vimg] (some (fn [[k img]] (when (codec/attestation img) [k img])) (:blocks ve))
+            vb (route/record-blob vimg (codec/attest-band (codec/attestation vimg)) [])]
+        (is (= 81 (count (route/body-of vb))))
+        (is (= (codec/child-keys vimg) (codec/child-keys (route/body-of vb))))
+        (is (route/ref-ok? (route/ref (route/address-hex vb) vk) vb))))
+    (testing "the band names the attestation back (codec/band-attestation, attest-band's inverse)"
+      (is (= (codec/attestation img) (codec/band-attestation at-band)))
+      (is (= at-band (codec/attest-band (codec/band-attestation at-band)))))
+    (testing "a band that is not 128 bytes is refused, never padded"
+      (is (= :bad-band (type-of (fn [] (route/record-blob img [1 2 3] []))))))))
+
 (deftest keys-and-references
   (let [bl (route/blob [7 7 7] [])
         r (route/ref-of bl)]

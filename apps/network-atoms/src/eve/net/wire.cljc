@@ -105,13 +105,16 @@
 (defn cas-root
   "POST …/cas-root → {:status \"ok\" :epoch} · {:status \"conflict\" :current-key :current-epoch :root-blob :graft-sha} ·
    {:status \"denied\" :reason :detail :by}; req {:old-key :new-key :root-blob (bytes) :root-count :retired-keys
-   :graft-sha :skeleton-blob (bytes) :skeleton-sha :blob-keys :read-seq} — :blob-keys the blobs the new root reaches
-   that the old did not (WIRE.md §2: a collecting broker refuses a CAS that names one it collected after :read-seq)"
+   :graft-sha :skeleton-blob (bytes) :skeleton-sha :blob-keys :read-seq :aegis (bytes)} — :blob-keys the blobs the
+   new root reaches that the old did not (WIRE.md §2: a collecting broker refuses a CAS that names one it collected
+   after :read-seq); :aegis the claim a claim-gated broker evaluates and its region opening (atom.broker's Coordinator
+   on an aegis domain, broker.coordinator.aegis: the eve-wire bytes of the claim and the opening, base64 in the body)"
   [cfg req]
   (let [url (atom-url cfg "/cas-root")
         body (cond-> {"atom_id" (:atom-id cfg) "old_key" (:old-key req) "new_key" (:new-key req)
                       "root_blob" (some-> (:root-blob req) b/to-b64) "root_count" (or (:root-count req) 0)
                       "retired_keys" (vec (:retired-keys req))}
+               (:aegis req) (assoc "aegis" (b/to-b64 (:aegis req)))
                (:graft-sha req) (assoc "graft_sha" (:graft-sha req))
                (:blob-keys req) (assoc "blob_keys" (vec (:blob-keys req)))
                (:read-seq req) (assoc "read_seq" (:read-seq req))

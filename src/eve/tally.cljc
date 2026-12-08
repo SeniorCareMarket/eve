@@ -58,8 +58,8 @@
   ;; and the name is eve.host's on every host (cljd's core has none —
   ;; an isolate is one thread, so its locking runs the body), as in
   ;; eve.atom / eve.mem / eve.deftype-proto.alloc.
-  (:refer-clojure :exclude [unsigned-bit-shift-right volatile! vswap! locking #?@(:clje [long])])
-  (:require [eve.host :refer [unsigned-bit-shift-right volatile! vswap! locking #?@(:clje [long])]]
+  (:refer-clojure :exclude [unsigned-bit-shift-right volatile! vswap! locking long])
+  (:require [eve.host :refer [unsigned-bit-shift-right volatile! vswap! locking long]]
             [eve.slab-io :as slab]
             [eve.deftype-proto.alloc :as alloc]
             [eve.deftype-proto.serialize :as ser]

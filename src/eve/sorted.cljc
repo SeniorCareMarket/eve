@@ -4,8 +4,8 @@
    eve memory — one definition for every eve host.
 
    ONE CANONICAL TREE. A sorted collection's tree is a treap whose priorities are a pure function of each key: the
-   Murmur3 of its key bytes (eve.hamt-util/portable-hash-bytes over eve.codec/encode-key, which every host computes
-   alike — the HAMT's own hash), ties broken by those bytes (eve.deftype-proto.data/compare-bytes). A treap with
+   key-hash of its key bytes (eve.hamt-util/key-hash — the int32 fold of their XXH3-128 — over eve.codec/encode-key,
+   which every host computes alike — the HAMT's own hash), ties broken by those bytes (eve.deftype-proto.data/compare-bytes). A treap with
    fixed priorities has exactly one shape for a set of keys, so the tree is a function of what it holds, never of
    the order its keys arrived or left in, and the same on every host: content addressing and the byte fixtures can
    name it. Expected depth O(log n), every operation path-copying (insert by split, delete by join), each node
@@ -123,9 +123,9 @@
 (defn- key-bytes [k] (aclone ^bytes (codec/encode-key k)))
 
 (defn- prio-of
-  "A key's priority: the Murmur3 of its key bytes, the same on every host."
+  "A key's priority: the key-hash (XXH3-128, folded) of its key bytes, the same on every host."
   [k]
-  (hu/portable-hash-bytes (codec/encode-key k)))
+  (hu/key-hash (codec/encode-key k)))
 
 (defn- above?
   "True when priority p of key k sits above node n: the larger priority, a tie

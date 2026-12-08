@@ -44,7 +44,10 @@
    owner/target are ordinals into the block table and its field
    position is absolute in the buffer — the reading Z1's producer
    (eve.flat.image) writes, confirmed against its code."
-  (:require [eve.crypto :as crypto]))
+  (:refer-clojure :exclude [bytes])
+  (:require [eve.host :refer [bytes]]
+            [eve.crypto :as crypto]
+            [eve.encoding :as enc]))
 
 ;; ------------------------------------------------------------------ refusals
 
@@ -82,11 +85,10 @@
 ;; ------------------------------------------------------------------ byte reading
 
 (defn- byte-len [bs]
-  #?(:clj (alength ^bytes bs) :cljs (.-length bs)))
+  (alength ^bytes bs))
 
 (defn- u8 [bs i]
-  #?(:clj (bit-and (aget ^bytes bs (int i)) 0xFF)
-     :default (bit-and (aget bs (int i)) 0xFF)))
+  (bit-and (aget ^bytes bs (int i)) 0xFF))
 
 (defn- u16 [bs i]
   (bit-or (u8 bs i) (bit-shift-left (u8 bs (inc i)) 8)))
@@ -726,7 +728,7 @@
    :max-depth — the nesting limit, 64 by default (IMPL-PLAN C4.2)."
   ([bs] (open-checked bs {}))
   ([bs opts]
-   (when-not #?(:clj (bytes? bs) :cljs (instance? js/Uint8Array bs))
+   (when-not (enc/byte-array? bs)
      (refuse :not-bytes "open-checked wants a byte array" :given (str (type bs))))
    (let [len (byte-len bs)
          max-depth (long (get opts :max-depth 64))]

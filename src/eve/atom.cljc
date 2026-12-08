@@ -380,7 +380,7 @@
      (mem/-store-i32! root-r (d/atom-slot-offset s d/ATOM_SLOT_PTR_OFFSET) alloc/NIL_OFFSET)
      (mem/-store-i32! root-r (d/atom-slot-offset s d/ATOM_SLOT_HASH_OFFSET) 0))
   ;; the region's store is fenced: everything above is visible before it
-   (mem/-store-i32! root-r d/ROOT_MAGIC_OFFSET d/ROOT_MAGIC_V2)
+   (mem/-store-i32! root-r d/ROOT_MAGIC_OFFSET d/ROOT_MAGIC_V3)
    root-r))
 
 ;; ---------------------------------------------------------------------------
@@ -861,10 +861,16 @@
     (loop [i 0]
       (let [magic (mem/-load-i32 root-r d/ROOT_MAGIC_OFFSET)]
         (cond
-          (== magic d/ROOT_MAGIC_V2) nil
+          (== magic d/ROOT_MAGIC_V3) nil
+          ;; a V2 domain's tries navigate by Murmur3: refused by name, before any slab is mapped (data.cljc V3)
+          (== magic d/ROOT_MAGIC_V2)
+          (throw (ex-info (str "mmap-atom: " base-path " is a V2 domain (tries navigated by Murmur3); this build's"
+                               " tries navigate by XXH3-128 (V3) — refused, not read: its keys would be misplaced")
+                          {:type :eve.atom/murmur-domain :base-path base-path
+                           :expected d/ROOT_MAGIC_V3 :actual magic}))
           (not (zero? magic))
           (throw (ex-info "mmap-atom: root file has wrong magic (old format?)"
-                          {:expected d/ROOT_MAGIC_V2 :actual magic}))
+                          {:expected d/ROOT_MAGIC_V3 :actual magic}))
           (> (- (proc/now-ms) t0) d/HEARTBEAT_TIMEOUT_MS)
           (throw (ex-info "mmap-atom: the domain's creator never finished writing its root"
                           {:base-path base-path}))
@@ -1665,8 +1671,8 @@
                ;; workloads HUNG at the reference-field read until its 40-minute limit (five isolated runs of that
                ;; workload did not). Not enabled until that hang is understood; the constructor's view is unaffected.
                :lpy (do (reset! view-read-hook ::none) nil)
-               :default (do (try (requiring-resolve 'eve.view/wrap)
-                                 (catch #?(:cljd dynamic :cljr Exception :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))
+               :default (do (eve.host/try-any (requiring-resolve 'eve.view/wrap)
+                                 (catch _ nil))
                             (let [h @view-read-hook]
                               (if (fn? h) h (do (reset! view-read-hook ::none) nil))))))))
 
@@ -1693,10 +1699,9 @@
   ;; would answer an uncounted handle, so that answer is not taken either
   (let [decoded (volatile! 0)
         refused (volatile! false)
-        r (try
+        r (eve.host/try-any
             (binding [*packing* decoded] (deliver raw))
-            (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/Exception :clje _ :glj go/any
-                      :jank jank.runtime.object_ref :default Throwable) ex
+            (catch ex
               (if (= :eve.flat.chunk/atom-ref (:type (ex-data ex)))
                 (do (vreset! refused true) nil)
                 (throw ex))))]
@@ -2011,8 +2016,8 @@
       (= ::none h) nil
       :else #?(:cljs nil
                :clje nil
-               :default (let [v (try (requiring-resolve 'eve.flat.freeze/deliver-flat)
-                                      (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))]
+               :default (let [v (eve.host/try-any (requiring-resolve 'eve.flat.freeze/deliver-flat)
+                                      (catch _ nil))]
                           (if v
                             (do (reset! deref-deliver-hook @v) @v)
                             (do (reset! deref-deliver-hook ::none) nil)))))))
@@ -2487,6 +2492,17 @@
 (defn- atom-domain-state [a]
   (-domain-state a))
 
+(defn swap-unanswered!
+  "swap! for a writer that does not keep the answer: (apply f current args) committed exactly as swap! commits it,
+   answering nil. swap!'s answer is a view of the new root holding a pin at its epoch until the host GC ends it, and
+   the commit's superseded root is stamped at that same epoch, so while an unkept answer waits for the GC the flush
+   cannot free what the write let go (eve.flat.transfer-test's first-transfer residual read [2 0 ...] for
+   [2 1 ...]: the fresh domain's superseded block, kept by transfer!'s discarded answer). This builds no answer
+   (mmap-swap!'s answer? false, as the registry's own writes are), so the commit's flush frees it."
+  [a f & args]
+  (mmap-swap! (-domain-state a) (-atom-slot-idx a) f (vec args) false false)
+  nil)
+
 (defn persistent?
   "True for a value inside an atom: slab-backed, rooted in a domain (built in
    a swap!, or read inside a swap! or a $ region). False for flat data — what
@@ -2526,12 +2542,9 @@
 
 (defn- env-setting
   "A setting from the environment (NAME) or a JVM system property (prop),
-   else nil."
+   else nil (the process feature's)."
   [name prop]
-  #?(:clj (or (System/getenv name) (System/getProperty prop))
-     :cljs (when (and (exists? js/process) (.-env js/process))
-             (aget (.-env js/process) name))
-     :default nil))
+  (proc/env-setting name prop))
 
 (defonce ^:private region-off
   ;; EVE_REGION=off / eve.region=off: `$` runs its body as a plain call —
@@ -3108,10 +3121,9 @@
         (jlog-note-block! ds loc)
         (alloc/sync-touched! sio [blk])))
     (when (some? initial-val)
-      (try
+      (eve.host/try-any
         (mmap-swap! ds loc (constantly initial-val) [] false false)
-        (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/Exception :clje _ :glj go/any
-                  :jank jank.runtime.object_ref :default Throwable) ex
+        (catch ex
           ;; never published: the caller's count goes, and the block with it
           (tally/drop! sio blk :atom (park-fn ds))
           (throw ex))))

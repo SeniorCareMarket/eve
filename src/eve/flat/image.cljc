@@ -35,7 +35,7 @@
 
 (defn read-i32-at
   "The little-endian i32 at byte i of bs."
-  ^long [#?(:clj ^bytes bs :cljs bs) ^long i]
+  ^long [^bytes bs ^long i]
   (let [i (int i)]
     (long (unchecked-int
            (bit-or (bit-and (long (aget bs i)) 0xFF)
@@ -43,13 +43,13 @@
                    (bit-shift-left (bit-and (long (aget bs (+ i 2))) 0xFF) 16)
                    (bit-shift-left (bit-and (long (aget bs (+ i 3))) 0xFF) 24))))))
 
-(defn- u8-at ^long [#?(:clj ^bytes bs :cljs bs) ^long i]
+(defn- u8-at ^long [^bytes bs ^long i]
   (bit-and (aget bs (int i)) 0xFF))
 
 (defn- u16-at ^long [bs ^long i]
   (bit-or (u8-at bs i) (bit-shift-left (u8-at bs (inc i)) 8)))
 
-(defn- put-i32-at! [#?(:clj ^bytes bs :cljs bs) ^long i ^long v]
+(defn- put-i32-at! [^bytes bs ^long i ^long v]
   (let [i (int i)]
     (aset bs i (unchecked-byte v))
     (aset bs (inc i) (unchecked-byte (bit-shift-right v 8)))
@@ -76,7 +76,7 @@
    value (scalar roots are rare and small; exactness over speed)."
   ^long [sio ^long off]
   (let [v (alloc/scalar-block->value sio off)]
-    (+ 1 (alength #?(:clj ^bytes (codec/encode-value sio v) :cljs (codec/encode-value sio v))))))
+    (+ 1 (alength ^bytes (codec/encode-value sio v)))))
 
 (def ^:const SHORT
   "content-size-in's answer when the block runs past the window it was
@@ -483,7 +483,7 @@
 (defn- d-grow-ints
   "a, or a doubled copy when a cannot hold need entries (the shipped
    growth rule: new length 2 * max(need, current length))."
-  [#?(:clj ^ints a :cljs a) ^long need]
+  [^ints a ^long need]
   (if (< (alength a) need)
     #?(:clj (Arrays/copyOf a (int (* 2 (max need (alength a)))))
        :cljs (let [na (js/Int32Array. (* 2 (max need (alength a))))]

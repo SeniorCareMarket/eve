@@ -6,6 +6,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [eve.net.bytes :as b]
             [eve.crypto :as prim]
+            [eve.codec :as codec]
+            [eve.hamt-util :as hu]
             [eve.net.aes :as aes]
             [eve.net.crypto :as c]
             [eve.net.portable-crypto :as pc]
@@ -64,6 +66,29 @@
         (is (= (portable-hmac data key) (prim/hmac-sha256 data key)) (str "hmac with a " n "-byte key"))
         (is (= (aes/aes256-ctr key iv data) (prim/aes256-ctr key iv data)) (str "aes-ctr, " n " bytes"))
         (is (= (pc/xxh3-128 data) (prim/xxh3-128 data)) (str "xxh3-128, " n " bytes"))))))
+
+(defn- byte-vec "a host byte array as a vector of 0..255" [bs]
+  (mapv (fn [i] (bit-and (aget bs i) 0xFF)) (range (alength bs))))
+
+(defn- fold-int32
+  "the int32 fold of a 16-byte digest (0..255 vector): the XOR of its four big-endian u32 words, signed — written
+   here from the definition, not through eve.hamt-util"
+  [d]
+  (let [u (reduce (fn [acc w] (bit-xor acc (+ (* (nth d (* 4 w)) 16777216) (* (nth d (+ 1 (* 4 w))) 65536)
+                                              (* (nth d (+ 2 (* 4 w))) 256) (nth d (+ 3 (* 4 w))))))
+                  0 (range 4))
+        u (bit-and u 0xFFFFFFFF)]
+    (if (> u 2147483647) (- u 4294967296) u)))
+
+(deftest the-trie-hash-is-this-adapters-xxh3-128
+  (testing "the HAMT's navigation hash (eve.hamt-util/key-hash, 2026-12-08: XXH3-128 everywhere, Murmur3 only for
+            Clojure's hash) is the int32 fold of the XXH3-128 eve.crypto answers on this host over the key's EVE bytes"
+    (doseq [k [:a :b :user/name "hello" "" 0 1 -1 42 371 53312 3870166 8239693 4140288 1.5 :eve.map/absent
+               "a-longer-string-key-of-some-length-past-sixteen-bytes"]]
+      (let [kb (codec/encode-key k)
+            d (vec (prim/xxh3-128 (byte-vec kb)))]
+        (is (= d (byte-vec (hu/key-hash-bytes kb))) (str "the digest of " (pr-str k)))
+        (is (= (fold-int32 d) (hu/key-hash kb)) (str "the trie hash of " (pr-str k)))))))
 
 (deftest random-bytes-are-the-operating-systems
   (let [a (prim/random-bytes 64)

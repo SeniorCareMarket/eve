@@ -46,7 +46,8 @@
    host object — it names a handle in this process's reference table and
    cannot leave the process; FORMAT-V1 §3, A12), :bad-image (a named
    structural check), :block-size-unknown, :not-a-slab-value."
-  (:require [eve.atom :as ea]
+  (:require [eve.host]
+            [eve.atom :as ea]
             [eve.deftype-proto.alloc :as alloc]
             [eve.deftype-proto.data :as d]
             [eve.deftype-proto.serialize :as ser]
@@ -347,10 +348,10 @@
           (< ci 6) (if (<= (class-size sio ci) 24)
                      prefix
                      (alloc/-sio-read-bytes sio old 0 (class-size sio ci)))
-          :else (try (alloc/-sio-read-bytes sio old 0 262144)
-                     (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _
-                       (try (alloc/-sio-read-bytes sio old 0 32768)
-                            (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _
+          :else (eve.host/try-any (alloc/-sio-read-bytes sio old 0 262144)
+                     (catch _
+                       (eve.host/try-any (alloc/-sio-read-bytes sio old 0 32768)
+                            (catch _
                               (alloc/-sio-read-bytes sio old 0 4096))))))))
 
 (defn- walk
@@ -453,7 +454,7 @@
     ba))
 
 (defn- ea-atom? [x]
-  (some? (try (ea/-domain-state x) (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))))
+  (some? (eve.host/try-any (ea/-domain-state x) (catch _ nil))))
 
 (defn- detach-value
   "Image bytes for one slab value. Refuses anything that is not a slab
@@ -509,8 +510,8 @@
         (doseq [[i b] idxs]
           (aset offs (int i) (long (alloc/-sio-alloc! sio (long (:size b))))))
         (let [csize (long (nth alloc/CLASS_BLOCK_SIZES ci))
-              run (try (alloc/alloc-run! sio ci (count idxs))
-                       (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))
+              run (eve.host/try-any (alloc/alloc-run! sio ci (count idxs))
+                       (catch _ nil))
               run (or run (mapv (fn [_] (alloc/-sio-alloc! sio csize)) idxs))]
           (doseq [[k [i _]] (map-indexed vector idxs)]
             (aset offs (int i) (long (nth run k)))))))
@@ -537,7 +538,12 @@
    :unchecked-bytes (Check's gate, collation repair: transfer's own
    detach output crossed that door unvouched)."
   [a ^bytes bs]
-  (place/place a (check/open-checked bs))
+  ;; place/place's write, with no answer built (ea/swap-unanswered!): this answers a, and an unkept answer's view
+  ;; pin would hold the superseded root until the GC
+  (when (nil? a)
+    (refuse! :no-atom "place-image! wants an Eve atom, got nil" {}))
+  (let [image (check/open-checked bs)]
+    (ea/swap-unanswered! a (fn [_] (place/place-value d/*domain-sio* image {}))))
   a)
 
 ;; ---------------------------------------------------------------------------
@@ -554,8 +560,8 @@
    cycle is broken here, at the verb. If the stream namespace cannot
    be resolved (it always can in this tree), transfer! falls back to
    the detach+zip path below."
-  (delay (try (requiring-resolve 'eve.flat.stream/stream-transfer!)
-              (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil)))))
+  (delay (eve.host/try-any (requiring-resolve 'eve.flat.stream/stream-transfer!)
+              (catch _ nil)))))
 
 (defn transfer!
   "T1's verb (eve.flat/transfer! delegates here; the signature is W0's):
@@ -576,11 +582,11 @@
                                                (detach-value v))))]
             (if bs
               (place-image! a bs)
-              (do (swap! a (fn [_] @x)) a)))
+              (do (ea/swap-unanswered! a (fn [_] @x)) a)))
           (satisfies? d/IEveRoot x)
           (place-image! a (detach-value x))
           :else
-          (do (swap! a (fn [_] x)) a))))
+          (do (ea/swap-unanswered! a (fn [_] x)) a))))
 
 (defn transfer-direct!
   "transfer! without the buffer between the domains (T1.6): the walk's
@@ -588,7 +594,7 @@
    inside one swap attempt — the same blocks, no image assembled."
   [a x]
   (let [place (fn [src root-off]
-                (swap! a (fn [_]
+                (ea/swap-unanswered! a (fn [_]
                            (let [sio d/*domain-sio*
                                  {:keys [chunks relocs]} (walk src root-off)
                                  offs (claim-blocks! sio (mapv (fn [c] {:size (:size c)}) chunks))]
@@ -606,11 +612,11 @@
     (cond (ea-atom? x)
           (ea/read-pinned x (fn [v] (if (satisfies? d/IEveRoot v)
                                       (place (d/-eve-sio v) (d/-root-header-off v))
-                                      (do (swap! a (fn [_] v)) a))))
+                                      (do (ea/swap-unanswered! a (fn [_] v)) a))))
           (satisfies? d/IEveRoot x)
           (place (d/-eve-sio x) (d/-root-header-off x))
           :else
-          (do (swap! a (fn [_] x)) a))))
+          (do (ea/swap-unanswered! a (fn [_] x)) a))))
 
 ;; ---------------------------------------------------------------------------
 ;; the :zip foreign policy (eve.atom's resolve-new-ptr branch calls in)
@@ -626,7 +632,7 @@
   ^long [sio {:keys [chunks relocs]}]
   (let [n (count chunks)
         offs (claim-blocks! sio (mapv (fn [c] {:size (:size c)}) chunks))]
-    (try
+    (eve.host/try-any
       ;; every pointer rewritten in its owner's bytes first (the walk's
       ;; chunk bytes are this placement's own copies, exactly :size long),
       ;; then one block write per block: no per-pointer slab write
@@ -638,10 +644,10 @@
       (dotimes [i n]
         (alloc/-sio-write-bytes! sio (aget offs i) 0 (:bytes (nth chunks i))))
       (aget offs 0)
-      (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) t
+      (catch t
         (dotimes [i n]
-          (try (alloc/-sio-free! sio (aget offs i))
-               (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil)))
+          (eve.host/try-any (alloc/-sio-free! sio (aget offs i))
+               (catch _ nil)))
         (throw t)))))
 
 (defn zip-root!

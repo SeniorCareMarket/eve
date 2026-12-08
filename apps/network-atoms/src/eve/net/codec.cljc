@@ -606,6 +606,25 @@
 
 (defn attestation "the attestation x carries (attest's at), or nil" [x] (attest-of x))
 
+(defn band-attestation
+  "the attestation (attest's at) an attested band names — attest-band's inverse: a zero GROUP_ROOT or PRINCIPAL_COMMIT
+   is nil (attest-band writes zeros for nil)"
+  [band]
+  (let [v (vec band)
+        some-bytes (fn [a z] (let [x (subvec v a z)] (when (some pos? x) x)))]
+    (when-not (= 128 (count v)) (unencodable (str "an attested band is 128 bytes, not " (count v)) {:got (count v)}))
+    {:epoch (bytes-i64 (subvec v 0 8))
+     :spec-id (subvec v 16 48)
+     :group-root (some-bytes 48 80)
+     :principal-commit (some-bytes 80 112)
+     :evaluator (subvec v 112 128)}))
+
+(defn with-band
+  "img, a record's image read from its blob, carrying the attestation its band names (the metadata encode reads and
+   decode gives the record back: with-attest)"
+  [img band]
+  (vary-meta (vec img) assoc ::attest (band-attestation band)))
+
 (defn- attested-rec
   "[the band of the record x, its record, acc with its image]: §2.6 with ATTESTED set — the image built whole (a
    record's band is its content and its attestation, never a cut of a value it replaces), its digest

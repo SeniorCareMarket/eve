@@ -53,6 +53,22 @@
   [proto & impls]
   (list* 'extend-protocol proto nil (concat impls (cons 'Object impls))))
 
+(defmacro try-any
+  "(try-any body... (catch e handler...) (finally ...)): try whose catch clauses name no class (core/clojure's
+   try-any): (catch e ...) catches Throwable, (catch :exception e ...) Exception, (catch :unsupported e ...)
+   UnsupportedOperationException — the classes a .cljc's :clj arm named on VS."
+  [& forms]
+  (cons 'try
+        (map (fn [f]
+               (if (and (seq? f) (= 'catch (first f)))
+                 (let [a (second f)
+                       more (drop 2 f)]
+                   (cond (= a :exception) (list* 'catch 'Exception more)
+                         (= a :unsupported) (list* 'catch 'UnsupportedOperationException more)
+                         :else (list* 'catch 'Throwable (rest f))))
+                 f))
+             forms)))
+
 ;; ---------------------------------------------------------------------------
 ;; locking: reentrant mutual exclusion on a value, across the program's threads (HOST-CONTRACT §10), as Clojure's
 ;; monitor is. A value's lock is a slot of a table in linear memory — [key owner depth] — keyed by the value's slab

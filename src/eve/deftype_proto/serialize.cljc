@@ -7,6 +7,7 @@
    tags, the registries a type registers its constructors and writers in, the
    slab's default I/O."
   (:require
+   [eve.host]
    [eve.deftype-proto.data :as d]
    [eve.process :as proc]))
 
@@ -410,7 +411,7 @@
    (swap! deftype-layouts assoc-in [(int type-id) (int name-hash)] fields)
    ;; clojerl's analyzer cannot resolve clojure.core/long (its one
    ;; use in this file); Erlang integers need no coercion anyway.
-   (swap! deftype-sizes assoc-in [(int type-id) (int name-hash)] #?(:clje total-size :default (long total-size)))))
+   (swap! deftype-sizes assoc-in [(int type-id) (int name-hash)] (eve.host/long total-size))))
 
 (defn deftype-layout
   "The pointing fields of the eve-deftype block at header-off of sio (its

@@ -73,6 +73,20 @@
   `(do (extend-type nil ~proto ~@impls)
        (extend-type ~'default ~proto ~@impls)))
 
+(defmacro try-any
+  "(try-any body... (catch e handler...) (finally ...)): try whose catch clauses name no class (core/clojure's
+   try-any; a kind keyword after catch — :exception, :unsupported — is accepted). JavaScript catches every kind by :default."
+  [& forms]
+  (cons 'try
+        (map (fn [f]
+               (if (and (seq? f) (= 'catch (first f)))
+                 (let [[_ a & more] f]
+                   (if (keyword? a)
+                     (list* 'catch :default more)
+                     (list* 'catch :default a more)))
+                 f))
+             forms)))
+
 (defmacro field
   "(field x f): the value of field f of x, a type's instance: (.-f x) (eve.host's name for a field read; on jank the
    completion's read by name). Squint munges a dashed property name on .-

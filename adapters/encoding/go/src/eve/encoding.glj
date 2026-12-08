@@ -218,6 +218,12 @@
   [a b]
   (eveglj:host.BytesEqual a b))
 
+(defn illegal-state
+  "The host's illegal-state exception (an operation the value's state refuses: pop on an empty vector), with
+   message msg."
+  [msg]
+  (IllegalStateException. msg))
+
 (defn illegal-argument
   "The host's illegal-argument exception, with message msg."
   [msg]
@@ -363,3 +369,12 @@
 (def b64->bytes nil)
 (def bytes->hex nil)
 (def hex->bytes nil)
+
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  ;; glojure's byte arrays are Go []int8, which its [B class does not name: the subtype discriminates them
+  (boolean (and (host-array? x)
+                (let [sb (array-subtype+bytes x)]
+                  (and sb (= 2 (nth sb 0)))))))

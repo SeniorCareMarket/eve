@@ -24,7 +24,8 @@
    (block-scan in eve.flat.transfer carries the matching cases).
    Reads walk the links once, linearly, gather the stream and
    open it; the gathered handle is cached on the value."
-  (:require #?(:clje [eve.host :refer [long double bytes shorts ints longs floats doubles objects booleans]])
+  (:require [eve.host]
+            #?(:clje [eve.host :refer [long double bytes shorts ints longs floats doubles objects booleans]])
             #?(:clje [eve.host :refer [unsigned-bit-shift-right alength aget aset object-array unchecked-byte]])
             [eve.deftype-proto.alloc :as alloc]
             [eve.deftype-proto.data :as d]
@@ -478,8 +479,8 @@
      ;; BasedValue EMBEDDING this frozen value by reference —
      ;; never to a materialization. plain-of stays available
      ;; as the explicit escape hatch.
-     (cons [this x] (try (conj (-handle this sio hdr) x)
-                         (catch #?(:jank jank.runtime.object_ref :clj UnsupportedOperationException :cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :default Throwable) _
+     (cons [this x] (eve.host/try-any (conj (-handle this sio hdr) x)
+                         (catch :unsupported _
                            (conj (based-of this) x))))
      (empty [_] (throw (UnsupportedOperationException. "empty on a frozen value")))
      (equiv [this other] (= (-handle this sio hdr) other))
@@ -489,13 +490,13 @@
      clojure.lang.Associative
      (containsKey [this k] (contains? (-handle this sio hdr) k))
      (entryAt [this k] (find (-handle this sio hdr) k))
-     (assoc [this k v] (try (assoc (-handle this sio hdr) k v)
-                            (catch #?(:jank jank.runtime.object_ref :clj UnsupportedOperationException :cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :default Throwable) _
+     (assoc [this k v] (eve.host/try-any (assoc (-handle this sio hdr) k v)
+                            (catch :unsupported _
                               (based-assoc this k v))))
      clojure.lang.IPersistentStack
      (peek [this] (peek (-handle this sio hdr)))
-     (pop [this] (try (pop (-handle this sio hdr))
-                       (catch #?(:jank jank.runtime.object_ref :clj UnsupportedOperationException :cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :default Throwable) _
+     (pop [this] (eve.host/try-any (pop (-handle this sio hdr))
+                       (catch :unsupported _
                          (based-pop this))))
      clojure.lang.Seqable
      (seq [this] (seq (-handle this sio hdr)))
@@ -522,8 +523,8 @@
      ;; BasedValue EMBEDDING this frozen value by reference —
      ;; never to a materialization. plain-of stays available
      ;; as the explicit escape hatch.
-     (cons [this x] (try (conj (-handle this sio hdr) x)
-                         (catch #?(:jank jank.runtime.object_ref :clj UnsupportedOperationException :cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :default Throwable) _
+     (cons [this x] (eve.host/try-any (conj (-handle this sio hdr) x)
+                         (catch :unsupported _
                            (conj (based-of this) x))))
      (empty [_] (throw (UnsupportedOperationException. "empty on a frozen value")))
      (equiv [this other] (= (-handle this sio hdr) other))
@@ -533,13 +534,13 @@
      clojure.lang.Associative
      (containsKey [this k] (contains? (-handle this sio hdr) k))
      (entryAt [this k] (find (-handle this sio hdr) k))
-     (assoc [this k v] (try (assoc (-handle this sio hdr) k v)
-                            (catch #?(:jank jank.runtime.object_ref :clj UnsupportedOperationException :cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :default Throwable) _
+     (assoc [this k v] (eve.host/try-any (assoc (-handle this sio hdr) k v)
+                            (catch :unsupported _
                               (based-assoc this k v))))
      clojure.lang.IPersistentStack
      (peek [this] (peek (-handle this sio hdr)))
-     (pop [this] (try (pop (-handle this sio hdr))
-                       (catch #?(:jank jank.runtime.object_ref :clj UnsupportedOperationException :cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :default Throwable) _
+     (pop [this] (eve.host/try-any (pop (-handle this sio hdr))
+                       (catch :unsupported _
                          (based-pop this))))
      clojure.lang.Seqable
      (seq [this] (seq (-handle this sio hdr)))
@@ -568,8 +569,8 @@
      ;; BasedValue EMBEDDING this frozen value by reference —
      ;; never to a materialization. plain-of stays available
      ;; as the explicit escape hatch.
-     (cons [this x] (try (conj (-handle this sio hdr) x)
-                         (catch #?(:jank jank.runtime.object_ref :clj UnsupportedOperationException :cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :default Throwable) _
+     (cons [this x] (eve.host/try-any (conj (-handle this sio hdr) x)
+                         (catch :unsupported _
                            (conj (based-of this) x))))
      (empty [_] (throw (UnsupportedOperationException. "empty on a frozen value")))
      (equiv [this other] (= (-handle this sio hdr) other))
@@ -579,13 +580,13 @@
      clojure.lang.Associative
      (containsKey [this k] (contains? (-handle this sio hdr) k))
      (entryAt [this k] (find (-handle this sio hdr) k))
-     (assoc [this k v] (try (assoc (-handle this sio hdr) k v)
-                            (catch #?(:jank jank.runtime.object_ref :clj UnsupportedOperationException :cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :default Throwable) _
+     (assoc [this k v] (eve.host/try-any (assoc (-handle this sio hdr) k v)
+                            (catch :unsupported _
                               (based-assoc this k v))))
      clojure.lang.IPersistentStack
      (peek [this] (peek (-handle this sio hdr)))
-     (pop [this] (try (pop (-handle this sio hdr))
-                       (catch #?(:jank jank.runtime.object_ref :clj UnsupportedOperationException :cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :default Throwable) _
+     (pop [this] (eve.host/try-any (pop (-handle this sio hdr))
+                       (catch :unsupported _
                          (based-pop this))))
      clojure.lang.Seqable
      (seq [this] (seq (-handle this sio hdr)))
@@ -886,7 +887,7 @@
                                     (inc total) mm)))
      (peek [this] (when (pos? total) (nth this (dec total))))
      (pop [this] (if (zero? total)
-                   (throw #?(:jank (ex-info "Can't pop empty vector" {}) :default (IllegalStateException. "Can't pop empty vector")))
+                   (throw (enc/illegal-state "Can't pop empty vector"))
                    (let [hl (peek handles)]
                      (if (== 1 (count hl))
                        (ConcatBatch. (pop handles) (pop cums) (dec total) mm)
@@ -950,7 +951,7 @@
                                     (inc total) mm)))
      (peek [this] (when (pos? total) (nth this (dec total))))
      (pop [this] (if (zero? total)
-                   (throw #?(:jank (ex-info "Can't pop empty vector" {}) :default (IllegalStateException. "Can't pop empty vector")))
+                   (throw (enc/illegal-state "Can't pop empty vector"))
                    (let [hl (peek handles)]
                      (if (== 1 (count hl))
                        (ConcatBatch. (pop handles) (pop cums) (dec total) mm)
@@ -1016,7 +1017,7 @@
                                     (inc total) mm)))
      (peek [this] (when (pos? total) (nth this (dec total))))
      (pop [this] (if (zero? total)
-                   (throw #?(:jank (ex-info "Can't pop empty vector" {}) :default (IllegalStateException. "Can't pop empty vector")))
+                   (throw (enc/illegal-state "Can't pop empty vector"))
                    (let [hl (peek handles)]
                      (if (== 1 (count hl))
                        (ConcatBatch. (pop handles) (pop cums) (dec total) mm)
@@ -1301,7 +1302,7 @@
      (cons [this v] (based-assoc-n base edits tail n bc mm n v))
      (peek [this] (when (pos? n) (nth this (dec n))))
      (pop [this] (if (zero? n)
-                   (throw #?(:jank (ex-info "Can't pop empty vector" {}) :default (IllegalStateException. "Can't pop empty vector")))
+                   (throw (enc/illegal-state "Can't pop empty vector"))
                    (let [i (dec n)]
                      (if (< i bc)
                        (BasedValue. base (dissoc edits i) tail i bc mm)
@@ -1352,7 +1353,7 @@
      (cons [this v] (based-assoc-n base edits tail n bc mm n v))
      (peek [this] (when (pos? n) (nth this (dec n))))
      (pop [this] (if (zero? n)
-                   (throw #?(:jank (ex-info "Can't pop empty vector" {}) :default (IllegalStateException. "Can't pop empty vector")))
+                   (throw (enc/illegal-state "Can't pop empty vector"))
                    (let [i (dec n)]
                      (if (< i bc)
                        (BasedValue. base (dissoc edits i) tail i bc mm)
@@ -1405,7 +1406,7 @@
      (cons [this v] (based-assoc-n base edits tail n bc mm n v))
      (peek [this] (when (pos? n) (nth this (dec n))))
      (pop [this] (if (zero? n)
-                   (throw #?(:jank (ex-info "Can't pop empty vector" {}) :default (IllegalStateException. "Can't pop empty vector")))
+                   (throw (enc/illegal-state "Can't pop empty vector"))
                    (let [i (dec n)]
                      (if (< i bc)
                        (BasedValue. base (dissoc edits i) tail i bc mm)
@@ -1624,10 +1625,7 @@
 (defn- based-assoc-n [base edits tail n bc mm i v]
   (cond
     (or (< i 0) (> i n))
-    (throw #?(:cljs (js/Error. (str i))
-               :cljr (IndexOutOfRangeException. (str i))
-               :clje (ex-info (str i) {})
-               :default (IndexOutOfBoundsException. (str i))))
+    (throw (enc/index-out-of-bounds (str i)))
     (< i bc)
     (BasedValue. base (assoc edits i v) tail n bc mm)
     :else

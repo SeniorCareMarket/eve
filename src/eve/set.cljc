@@ -20,7 +20,7 @@
    [eve.core :as ecore]
    [eve.deftype-proto.serialize :as ser]
    [eve.hamt-batch :as batch]
-   [eve.hamt-util :as hu :refer [portable-hash-bytes popcount32
+   [eve.hamt-util :as hu :refer [key-hash popcount32
                                   bitpos node-bit has-bit? get-index]]
    [eve.platform :as p]
    [eve.deftype-proto.macros :as eve]
@@ -281,7 +281,7 @@
                 (if (value-matches? sio root-off pos vb)
                   [root-off false]
                   (let [[existing-vb _] (read-value-at sio root-off pos)
-                        existing-vh (portable-hash-bytes existing-vb)]
+                        existing-vh (key-hash existing-vb)]
                     (if (>= shift 30)
                       (let [coll (make-collision-node! sio vh [[existing-vb] [vb]])
                             new-data-bm (bit-xor data-bm bit)
@@ -317,7 +317,7 @@
                                   (values-start-off new-node-bm) val-list)
                           [dst-off true]))
                       (let [sub-shift (+ shift SHIFT_STEP)
-                            existing-vh (portable-hash-bytes existing-vb)
+                            existing-vh (key-hash existing-vb)
                             existing-bit (bitpos existing-vh sub-shift)
                             new-bit (bitpos vh sub-shift)]
                         (let [[sub _] (hamt-conj sio NIL_OFFSET existing-vh existing-vb sub-shift)
@@ -685,7 +685,7 @@
        (== cnt (ecore/count other))
        (every? (fn [v]
                  (let [vb (serialize-val-bytes sio v)]
-                   (hamt-find sio root-off v (portable-hash-bytes vb) vb)))
+                   (hamt-find sio root-off v (key-hash vb) vb)))
                (ecore/seq other))))
 
 (defn- root-digest-verdict
@@ -724,12 +724,12 @@
   (valAt [_ v]
     (let [sio sio__
           vb (serialize-val-bytes sio v)
-          vh (portable-hash-bytes vb)]
+          vh (key-hash vb)]
       (if (hamt-find sio root-off v vh vb) v nil)))
   (valAt [_ v not-found]
     (let [sio sio__
           vb (serialize-val-bytes sio v)
-          vh (portable-hash-bytes vb)]
+          vh (key-hash vb)]
       (if (hamt-find sio root-off v vh vb)
         v
         not-found)))
@@ -738,7 +738,7 @@
   (disjoin [this v]
     (let [sio sio__
           vb (serialize-val-bytes sio v)
-          vh (portable-hash-bytes vb)
+          vh (key-hash vb)
           [new-root removed?] (hamt-disj sio root-off vh vb 0)]
       (if-not removed?
         this
@@ -747,14 +747,14 @@
   (get [_ v]
     (let [sio sio__
           vb (serialize-val-bytes sio v)
-          vh (portable-hash-bytes vb)]
+          vh (key-hash vb)]
       (when (hamt-find sio root-off v vh vb) v)))
 
   clojure.lang.IPersistentCollection
   (cons [this v]
     (let [sio sio__
           vb (serialize-val-bytes sio v)
-          vh (portable-hash-bytes vb)
+          vh (key-hash vb)
           [new-root added?] (hamt-conj sio root-off vh vb 0)]
       (if-not added?
         this
@@ -785,11 +785,11 @@
   clojure.lang.IFn
   (invoke [this v]
     (let [vb (serialize-val-bytes sio__ v)
-          vh (portable-hash-bytes vb)]
+          vh (key-hash vb)]
       (when (hamt-find sio__ root-off v vh vb) v)))
   (invoke [this v nf]
     (let [vb (serialize-val-bytes sio__ v)
-          vh (portable-hash-bytes vb)]
+          vh (key-hash vb)]
       (if (hamt-find sio__ root-off v vh vb) v nf)))
 
   
@@ -828,7 +828,7 @@
   clojure.lang.IPersistentSet
   (contains [_ v]
     (let [^bytes vb (serialize-val-bytes sio__ v)
-          vh (portable-hash-bytes vb)]
+          vh (key-hash vb)]
       (hamt-find sio__ root-off v vh vb)))
 
   java.lang.Iterable
@@ -991,7 +991,7 @@
    where the full walk reads every child slot of each node on the path."
   [old-set new-set v]
   (let [sio (d/-eve-sio old-set)
-        vh (portable-hash-bytes (serialize-val-bytes sio v))
+        vh (key-hash (serialize-val-bytes sio v))
         root-of (fn [x] (slab/read-i32 sio (d/-root-header-off x) SABSETROOT_ROOT_OFF_OFFSET))
         ;; the child on vh's path, NIL where vh's slot holds none
         down (fn [off shift]
@@ -1074,7 +1074,7 @@
        (conj [this v]
          (if pending
            (let [vb (serialize-val-bytes sio v)]
-             (set! pending (conj! pending [(portable-hash-bytes vb) vb])))
+             (set! pending (conj! pending [(key-hash vb) vb])))
            (set! s (edit sio s #(ecore/conj % v) v)))
          this)
        (persistent [_]
@@ -1107,7 +1107,7 @@
   [sio _serialize-elem coll]
   (let [entries (mapv (fn [v]
                         (let [vb (codec/encode-key v)
-                              vh (portable-hash-bytes vb)]
+                              vh (key-hash vb)]
                           [vh vb]))
                       coll)]
     (if (empty? entries)

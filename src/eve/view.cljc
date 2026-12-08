@@ -18,8 +18,9 @@
    An eve-deftype's view is its generated flat sister over a field source
    that reads the pinned block: it answers the type's protocols, and the
    fields its methods read come back as views of the same read."
-  (:require #?(:clje [eve.host :refer [long double bytes shorts ints longs floats doubles objects booleans]])
-            #?(:clje [eve.host :refer [volatile!]])
+  (:refer-clojure :exclude [volatile! long double bytes shorts ints longs floats doubles objects booleans])
+  (:require [eve.host :refer [volatile! long double bytes shorts ints longs floats doubles objects booleans]]
+            [eve.process :as proc]
             [eve.deftype-proto.data :as d]
             [eve.atom :as ea]
             [eve.flat.chunk :as chunk]
@@ -68,12 +69,9 @@
 
 (defn- env-setting
   "A setting from the environment (NAME) or a JVM system property (prop),
-   else nil."
+   else nil (the process feature's)."
   [name prop]
-  #?(:clj (or (System/getenv name) (System/getProperty prop))
-     :cljs (when (and (exists? js/process) (.-env js/process))
-             (aget (.-env js/process) name))
-     :default nil))
+  (proc/env-setting name prop))
 
 (defonce ^:private read-end
   ;; where a read outside `$` ends (EVE_READ_END / eve.read-end):

@@ -31,7 +31,7 @@ code, over them; no host is taught what a binary is.
 - `count` — the run's length; `seq` — its bytes, signed (as `(seq byte-array)`). `nth` — a byte SIGNED, -128..127, as Clojure reads a `byte[]`. `ubyte` — the same byte
   unsigned, a named function.
 - `=` — by content: a binary equals another binary of the same bytes; never text, never a host byte array.
-- `hash` — the HAMT's key hash (`hamt-util/portable-hash-bytes`, Murmur3_x86_32) of the binary's eve bytes
+- `hash` — the HAMT's key hash (`hamt-util/key-hash`, the int32 fold of XXH3-128) of the binary's eve bytes
   `[EE DB 28][len varint][run]`: one string is the binary's value bytes, key bytes and hash input (§3, §8). A binary
   used as a map key keys by the same bytes.
 - `compare` — unsigned lexicographic, a shorter run first on a common prefix (flat-io's `bytes-cmp` order).

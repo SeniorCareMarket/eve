@@ -128,13 +128,8 @@
             ;; own Atom. Ref cells / seated clocks and locks are Eve atoms;
             ;; the host seam dispatches both those and ordinary host atoms.
             [eve.host :refer [swap! reset! compare-and-set!]]
-            ;; eve.process exists only in the adapter Eve tree; the
-            ;; seats that need its clock (below) are exactly the ones
-            ;; that tree serves
-            #?@(:lpy [[eve.process :as proc]]
-                :cljr [[eve.process :as proc]]
-                :clje [[eve.process :as proc]]
-                :jank [[eve.process :as proc]])))
+            [eve.process :as proc]
+            [eve.encoding :as enc]))
 
 ;; ---------------------------------------------------------------------------
 ;; the retry signal: ONE shared exception instance, thrown by a failed
@@ -210,27 +205,14 @@
 ;; ---------------------------------------------------------------------------
 ;; host seam: the few things this layer needs from the seat — a wall
 ;; clock, a sleep, an interrupt flag, and the seat's exception shapes.
-;; The clock uses eve.atom's own idiom (#?(:cljs (js/Date.now)
-;; :default (System/currentTimeMillis))) on the seats that have a
-;; System, and Eve's portable adapter clock (eve.process/now-ms) on
-;; the seats that do not (Basilisp, ClojureCLR, clojerl — the reason
-;; eve.process exists). The exception
-;; constructors are reader arms in this one file (not per-host
-;; forks): stock's classes where the seat has them — the JVM and the
-;; JVM-surface dialects through their :clj/:jank arms — and an
-;; ex-info carrying the same fact where it does not (the CLJS
-;; family), so the retry/fault logic never has to name a class its
-;; seat cannot see. The 12-host matrix pass added these arms; the
-;; JVM forms are byte-identical to what ran before it.
+;; The clock is the process feature's (eve.process/now-ms) and the
+;; illegal-state error the encoding feature's (eve.encoding/illegal-state:
+;; IllegalStateException on the JVM, InvalidOperationException on the
+;; CLR, a js/Error on JavaScript, an ex-info where the seat has no class
+;; for it), so the retry/fault logic never names a class its seat cannot
+;; see.
 
-(defn- now-ms []
-  #?(:cljs (js/Date.now)
-     ;; the seats with no java.lang.System take Eve's portable clock
-     ;; (eve.process/now-ms — the adapter clock eve.atom uses there)
-     :lpy (proc/now-ms)
-     :cljr (proc/now-ms)
-     :clje (proc/now-ms)
-     :default (System/currentTimeMillis)))
+(defn- now-ms [] (proc/now-ms))
 
 (defn- sleep-ms [ms]
   #?(:jank (proc/sleep-ms! ms)
@@ -244,13 +226,7 @@
      ;; instead (await-unlocked! bounds the wait by now-ms either way)
      :default nil))
 
-(defn- illegal-state [msg]
-  #?(:lpy (IllegalStateException. msg)
-     :jank (ex-info msg {:eve.stm/illegal-state true})
-     :clj (IllegalStateException. msg)
-     :cljr (System.InvalidOperationException. msg)
-     :cljs (js/Error. msg)
-     :default (ex-info msg {:eve.stm/illegal-state true})))
+(defn- illegal-state [msg] (enc/illegal-state msg))
 
 ;; ---------------------------------------------------------------------------
 ;; attempt statistics (probes read these; the runner maintains them)
@@ -1131,17 +1107,11 @@
                  ;; attempt's commit locks; gates the read-wait bound
                  :locks-held (atom false)}
             outcome (binding [*tx* att]
-                      (try
+                      (eve.host/try-any
                         (let [v (f)
                               watches (commit! att)]
                           {:value v :watches watches})
-                        (catch #?(:clj Throwable
-                                  :cljr System.Exception
-                                  :cljs :default
-                                  ;; basilisp's catch names a host class
-                                  :lpy python/Exception
-                                  :default Throwable)
-                               e {:error e})))]
+                        (catch e {:error e})))]
         (if-let [e (:error outcome)]
           (cond (basis-fault-ex? e)
                 (if (>= basis-faults basis-fault-limit)

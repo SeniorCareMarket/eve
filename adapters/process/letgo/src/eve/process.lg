@@ -10,6 +10,12 @@
 
 (defn now-ms [] (eve.host-native/now-ms))
 
+(defn env-setting
+  "A setting from the environment (NAME) or the host's system property (prop), else nil (a host with neither
+   answers nil)."
+  [name prop]
+  nil)
+
 (defn thread-id
   "The identity a pinned epoch is kept under: let-go's current thread object, as text."
   []

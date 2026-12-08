@@ -206,8 +206,8 @@
         loadable on this host."
        [sym]
        (or (get @chunk-vars sym)
-           (when-let [v (try (requiring-resolve (symbol "eve.flat.chunk" (name sym)))
-                             (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))]
+           (when-let [v (eve.host/try-any (requiring-resolve (symbol "eve.flat.chunk" (name sym)))
+                             (catch _ nil))]
              (swap! chunk-vars assoc sym v)
              v)))))
 
