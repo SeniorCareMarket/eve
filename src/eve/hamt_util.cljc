@@ -34,11 +34,15 @@
    A host-native xxh3-128 may be plugged in through the adapter slot
    (register-xxh3-128-impl!) only after it has passed the KAT suite in
    test/eve/xxh3_kat_test.cljc on that host — identity is proven by
-   measurement, never assumed."
+   measurement, never assumed. The xxh3 feature (eve.xxh3, adapters/xxh3)
+   is that slot's adapter: where its root has one (adapters/xxh3/jvm, the
+   JVM and babashka) this namespace registers it at load over its own
+   secret; the inbuilt root's is nil and the portable one serves."
   (:refer-clojure :exclude [aget aset alength bytes long reset!])
   (:require [eve.host :refer [aget aset alength bytes long reset! const-bytes]]
             [eve.encoding :as enc]
-            [eve.int32 :as i32]))
+            [eve.int32 :as i32]
+            [eve.xxh3 :as host-xxh3]))
 
 ;;=============================================================================
 ;; Portable Murmur3_x86_32 hash — identical output on every host
@@ -644,7 +648,7 @@
         (put-byte! out (+ (* w 4) 3) (mod x 256))))
     out))
 
-(defn- xxh3-128-portable
+(defn xxh3-128-portable
   "Portable XXH3-128 (seed 0, default secret) of a byte array.
    Returns the 16-byte digest as a fresh platform byte array
    (byte[] on JVM, Uint8Array on CLJS), big-endian, high word first."
@@ -669,6 +673,11 @@
    via the KAT suite (test/eve/xxh3_kat_test.cljc) on that host."
   [f]
   (reset! xxh3-128-native-impl f))
+
+;; the xxh3 feature's host XXH3-128, over this namespace's secret (one
+;; definition of it); nil on the inbuilt root
+(when-let [over host-xxh3/xxh3-128-over]
+  (register-xxh3-128-impl! (over xxh3-secret)))
 
 (defn xxh3-128-bytes
   "eve's hash of a byte array: XXH3-128, seed 0, default secret.

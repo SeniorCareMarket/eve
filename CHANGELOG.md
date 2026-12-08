@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Added: the xxh3 feature (`eve.xxh3`, adapters/xxh3) — a host XXH3-128 on the JVM and babashka.** Every host row
+  carries `adapters/xxh3/portable` (nil: eve.hamt-util's portable XXH3-128 serves); `:jvm` and `:bb` carry
+  `adapters/xxh3/jvm` before it, XXH3-128 over 64-bit longs, which eve.hamt-util registers at load through
+  `register-xxh3-128-impl!` over its own secret. Gated by `test/eve/xxh3_kat_test.cljc` (the reference digests, and
+  the portable digest byte for byte on every length path). key-hash: JVM 11,032 -> 191 ns/key, babashka 172 -> 10.6
+  µs/key. An adopter composing its own classpath adds `adapters/xxh3/portable/src` (and, on a JVM,
+  `adapters/xxh3/jvm/src`): eve.hamt-util requires `eve.xxh3`. `eve.hamt-util/xxh3-128-portable` is public (the
+  reference the slot is held to).
 - **Changed (disk format): eve's tries navigate by XXH3-128 — domain format V3.** A map's and a set's trie, the
   sorted treap's priorities, a record's hash and a binary's hash are `eve.hamt-util/key-hash`: the int32 fold
   (`fold-hash-int`) of XXH3-128 over the key's EVE bytes, one definition on every host — the number ValueScript's

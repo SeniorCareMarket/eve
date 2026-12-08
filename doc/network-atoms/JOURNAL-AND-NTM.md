@@ -327,10 +327,16 @@ column, a different node format). Pinned by `test/eve/atom_block_disk_test.clj`
 `test/eve/eve_bytes_fixture_test.cljc` (`key-hash-fixtures`, every host) and `apps/network-atoms/test/eve/net/
 crypto_test.cljc` (`the-trie-hash-is-this-adapters-xxh3-128`); the fixture hashes, the two collision-key sets and the
 sorted treap's `(range 16)` tree were recomputed from the definition by an independent model over the reference
-`xxhash` library (Python), 14/14 rows equal. **Cost (measured, NOT fixed):** eve's XXH3-128 is the portable one
-(16-bit limb arithmetic, no host hash), and no host registers a native one (`register-xxh3-128-impl!`). JVM, the
-10,000 keywords `:k0`..`:k9999` (5-9 key bytes), lightly loaded box: Murmur3 33 ns/key, XXH3-128 + fold 8,094 ns/key; 10,000 string keys on a loaded box: 0.17 µs
-vs 19.8 µs/key, so 10,000 `get`s went from 48 ms to 220 ms (median of 5). babashka: 14 µs vs 431 µs/key. Keyword
-keys and ints 0..4095 keep the per-key memo (`map.cljc` A5), so a key pays it once; every other key pays it per lookup.
-A host-native XXH3-128 (JVM `long` arithmetic, KAT-gated by `test/eve/xxh3_kat_test.cljc`) through the existing slot
-is the fix; it needs a registration point that shared code can reach without a host branch.
+`xxhash` library (Python), 14/14 rows equal. **Cost (measured; FIXED on the JVM and babashka the same day):** at the switch eve's XXH3-128 was the portable one
+(a u64 as two u32 limbs) on every host. JVM, the 10,000 keywords `:k0`..`:k9999` (5-9 key bytes), lightly loaded box:
+Murmur3 33 ns/key, XXH3-128 + fold 8,094 ns/key; 10,000 string keys on a loaded box: 0.17 µs vs 19.8 µs/key, so
+10,000 `get`s went from 48 ms to 220 ms (median of 5); babashka 14 µs vs 431 µs/key. The fix is the xxh3 feature
+(`eve.xxh3`, adapters/README.md): `adapters/xxh3/jvm` (XXH3-128 over 64-bit longs; babashka interprets the same file) is
+on the `:jvm` and `:bb` rows, `adapters/xxh3/portable` (nil) on every row; eve.hamt-util registers the root's
+`xxh3-128-over` of its own secret through `register-xxh3-128-impl!` at load, and `xxh3_kat_test.cljc`'s
+`registered-impl-is-the-portable-digest` holds it to the portable digest byte for byte at 51 lengths (every path's
+edges, multi-block) on two contents. Measured in one process per host, the slot flipped between arms (box load ~8 on 4
+cores, best of 5): JVM, 10,000 `"key-N"` strings — key-hash 191 ns/key native vs 11,032 portable (Murmur3 49), 10,000
+`get`s 19.8 ms vs 123.8 ms; babashka, 1,000 keys — 10.6 µs vs 172 µs/key (Murmur3 5.0), 1,000 `get`s 160 ms vs 364 ms.
+The other hosts still run the portable XXH3 (ClojureScript has no 64-bit integer; ValueScript's kernel has its own
+`xxh3_128`, which its `eve.xxh3` root can name in the next valuescript landing).

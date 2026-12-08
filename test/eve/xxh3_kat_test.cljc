@@ -23,6 +23,14 @@
       (aset ^bytes arr i (unchecked-byte (mod (+ (* i 31) (* len 7) 13) 256))))
     arr))
 
+(defn- pattern-bytes
+  "a second content, unrelated to content-bytes: byte i is (i*i*7 + i*17 + len*131 + 5) mod 256"
+  [len]
+  (let [arr (enc/make-bytes len)]
+    (dotimes [i len]
+      (aset ^bytes arr i (unchecked-byte (mod (+ (* i i 7) (* i 17) (* len 131) 5) 256))))
+    arr))
+
 (defn- hex [b]
   #?(:cljs (str/join (map (fn [i] (let [h (.toString (aget b i) 16)]
                                     (if (< (aget b i) 16) (str "0" h) h)))
@@ -139,3 +147,19 @@
       (is (= f (hu/fold-hash-int hb)))
       (is (<= -2147483648 f 2147483647))))
   )
+
+(def ^:private path-lengths
+  "every length path's edges: 0, 1-3, 4-8, 9-16, 17-128 (its 32/64/96 steps), 129-240 (its rounds), the striped
+   long path (a stripe 64, a block 1024) and multi-block inputs"
+  [0 1 2 3 4 5 7 8 9 12 15 16 17 31 32 33 63 64 65 95 96 97 127 128 129 159 160 161 191 192 193 223 224 239 240
+   241 255 256 257 300 511 512 513 1023 1024 1025 1088 2047 2048 2049 4103])
+
+(deftest registered-impl-is-the-portable-digest
+  ;; the gate on the adapter slot: what xxh3-128-bytes runs (the xxh3 feature's host XXH3-128 where its root has
+  ;; one, else the portable) is the portable digest byte for byte, on every path, on two unrelated contents
+  #?(:clj (testing "the JVM and babashka carry adapters/xxh3/jvm: a host XXH3-128 is registered"
+            (is (fn? @@#'hu/xxh3-128-native-impl))))
+  (doseq [len path-lengths
+          [what bs] [[:content (content-bytes len)] [:pattern (pattern-bytes len)]]]
+    (is (= (hex (hu/xxh3-128-portable bs)) (hex (hu/xxh3-128-bytes bs)))
+        (str "registered xxh3-128 differs from the portable at length " len " " what))))
