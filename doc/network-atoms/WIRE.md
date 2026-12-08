@@ -150,10 +150,24 @@ serves a block: every peer fetches the blocks it reads from the store itself.
   trailer, so no child route ever lands on a kind-3 blob it did not expect (and if one did, `split` reads it). Written
   by `eve.net.atom`'s block root when its cfg names `:stamp` (the header for the new root); read back by
   `(eve.net.atom/root-header ra)` from the root blob the deref carried or the store answered.
+* **A record** (2026-12-08, the coordinator's ruling on the aegis chat's attested records) is an ATTESTED record block
+  (aegis FORMAT.md §2.6: a map or vector root whose digest is SHA-256(image ‖ band), the band its own header's bytes
+  64..191 — EPOCH ‖ SPEC_ID ‖ GROUP_ROOT ‖ PRINCIPAL_COMMIT ‖ EVALUATOR) with that band as a defined region of its blob:
+  `image ‖ band ‖ routes ‖ count ‖ 4` — the same trailer, its kind byte 4, the 128 band bytes between the image and the
+  routes. The band is INSIDE the seal: the seal is SHA-256(image ‖ band), the record's digest — the 32 bytes its
+  parent's slot carries — and the address is XXH3-128 of the whole blob, as at every kind. The kind byte is the whole
+  rule: `eve.net.route/parts` answers `{:body :band}` by it (the body the image alone), so the image handed on — to
+  `eve.net.codec/child-keys`, to a kernel's adopt — never carries a band read as slots (a vector record's 81-byte root
+  image ‖ band would read as a node), and `sealed` is the bytes every seal check hashes (the body; a record's image ‖
+  band). A band edited is another digest: the parent's seal refuses it. Written by every writer that holds a record —
+  eve's own encode (the attestation an image carries, `eve.net.codec/attest`) and a host's `:encode` (`:bands`, the
+  band of each record it cut: ValueScript's tree reads the kernel block's own header); read back by `eve.net.blobs`
+  (`fetch-block-parts` answers the band beside the image; `fetch-blocks` the image carrying the attestation the band
+  names, `eve.net.codec/band-attestation`). A claim's region opening gives a record the bytes its seal covers.
 * **Routing a child.** A reader holding a child's seal takes its address from the trailer of the parent whose body
   named it (or from the reference that named it: the root key, the graft key, a skeleton entry), GETs that address and
   believes the blob iff (1) XXH3-128(blob) is the address, (2) it ends in version 2 with a count that fits, and (3)
-  SHA-256(body) is the seal (a set root's: XOR 0xEE…). (3) is the trust; (1) only refuses a misfiled object early. A
+  SHA-256(body) — a record's SHA-256(image ‖ band) — is the seal (a set root's: XOR 0xEE…). (3) is the trust; (1) only refuses a misfiled object early. A
   reader keeps the route of each seal a believed body names (eve.net.blobs: the handle's route index, `cfg :routes`;
   the first route learned for a seal is kept). The trailer is outside the seal, so a blob whose trailer lies can only
   misroute a child, and that child then fails its own seal check: a misroute is refused, never believed.
@@ -241,7 +255,7 @@ blob (the route trailer, §7) changed. Every BODY did not: every block image, va
 graft is v1's bytes, so every seal (SHA-256) is v1's key bytes — no kernel digest, golden or claim moved, and the
 kernel's ExtCID core (aegis FORMAT.md §2.1) is unchanged. The break is one format version, detected three ways, so
 an old key or blob is never misread: a v1 store key is 64 hex where v2's is 32; a v1 root key is 64 hex where a v2
-reference is 96; a v2 blob ends in its version byte 2 (3: a stamped root, §7) and a count of routes that fits.
+reference is 96; a v2 blob ends in its version byte 2 (3: a stamped root, 4: a record, §7) and a count of routes that fits.
 
 **Genesis.** A v2 reader refuses a root key that is not a 96-hex reference (`:type :old-format`, "restart this atom at
 genesis"); `reset!` replaces it unread, as it replaces a 256-byte reference (eve.net.atom). There is no migration: an

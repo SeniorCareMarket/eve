@@ -149,3 +149,40 @@
   (let [[ra s] (setup)]
     (a/swap! ra (fn [_] {:a 1}))
     (is (not (contains? (last (cas-bodies s)) "aegis")))))
+
+(defn- record [who n]
+  (codec/attest {:id (str "m" n) :author who :ts n :ciphertext (str "c" n)}
+                {:epoch n :spec-id (vec (repeat 32 3)) :evaluator (vec (repeat 16 4)) :group-root (vec (repeat 32 n))
+                 :principal-commit nil}))
+
+(deftest an-attested-record-is-stored-as-a-record-blob
+  ;; aegis FORMAT.md §2.6: a record's digest is SHA-256(image ‖ band) — before eve.net.route kind 4 the record went out as
+  ;; a kind-2 blob of its image alone, whose SHA-256 is not its key, so no reader could believe it
+  (let [seen (atom [])
+        [ra s p] (setup {:claim (fn [ctx] (swap! seen conj ctx) nil)})
+        v {:rooms {:public {:messages [(record "alice" 1) (record "bob" 2)]}}}
+        {:keys [blocks]} (codec/encode v)
+        recs (into {} (filter (fn [[_ img]] (codec/attestation img))) blocks)]
+    (is (= 2 (count recs)))
+    (a/swap! ra (fn [_] v))
+    (testing "each record's blob is kind 4, its band beside its image, answering to the record's digest"
+      (let [stored (vals @(:store s))]
+        (doseq [[k img] recs]
+          (let [bl (some (fn [bl] (when (= 4 (last bl)) (when (= (vec img) (route/body-of bl)) bl))) stored)]
+            (is (some? bl) (str "a kind-4 blob for " k))
+            (is (= (codec/attest-band (codec/attestation img)) (route/band-of bl)))
+            (is (= k (route/seal-hex (route/sealed (route/parts bl)))))))))
+    (testing "the claim's opening gives a record the bytes its seal covers: image ‖ band"
+      (let [op (:opening (first @seen))]
+        (doseq [[k img] recs]
+          (is (= (b/join [img (codec/attest-band (codec/attestation img))]) (get op k)))
+          (is (route/seal-ok? k (get op k))))))
+    (testing "a fresh reader believes each record and gives it its attestation back"
+      (let [got (a/deref (a/remote-atom cfg p))
+            ms (get-in got [:rooms :public :messages])]
+        (is (= v got))
+        (is (= (map codec/attestation (get-in v [:rooms :public :messages])) (map codec/attestation ms)))))
+    (testing "and writes over it: the records it read keep their keys (no re-encode under another digest)"
+      (let [rd (a/remote-atom cfg p)]
+        (a/swap! rd update-in [:rooms :public :messages] conj (record "carol" 3))
+        (is (= 3 (count (get-in (a/deref (a/remote-atom cfg p)) [:rooms :public :messages]))))))))

@@ -329,10 +329,10 @@
       (let [kb (snap/trunk-bytes k)
             sk (b/hex (prim/xxh3-128 kb))]
         (if (collection? v)
-          (let [{:keys [key rec blocks local]} (if-let [t (tree-of ra)]
+          (let [{:keys [key rec blocks local bands]} (if-let [t (tree-of ra)]
                                                  ((:encode t) v (:rec h) (fn [x] (contains? (:counts (st ra)) x)))
                                                  (let [[r acc] (codec/encode-rec v (:rec h))] {:key (codec/rec-key r) :rec r :blocks acc}))]
-            {:kb kb :vb (snap/slot key) :sk sk :key key :rec rec :val v :blocks blocks :local local})
+            {:kb kb :vb (snap/slot key) :sk sk :key key :rec rec :val v :blocks blocks :local local :bands bands})
           {:kb kb :vb (snap/trunk-bytes v) :sk sk :key nil :rec nil :val v})))))
 
 (defn- image-fn
@@ -575,6 +575,9 @@
         entries (into {} (map (fn [[k v]] [k (encode-entry ra held k v)])) new-value)
         changed (filter (fn [[k e]] (not (identical? e (get held k)))) entries)
         upload (apply merge {} (map (fn [[_ e]] (:blocks e)) changed))
+        ;; the records among them (a host's :encode names their bands; eve's own encode carries each in its image's
+        ;; metadata): each stored as a RECORD blob, its band beside its image (eve.net.route kind 4)
+        bands (apply merge {} (map (fn [[_ e]] (:bands e)) changed))
         imgs (merge (or (:imgs s) {}) upload)
         ;; a host's :encode names the new value's own blocks (:local), the ones its walk cut at and every block beneath
         ;; them: the tally holds the whole value written, not only what a reader in the slab adopted
@@ -588,11 +591,11 @@
         [counts gone] (let-go counts old-roots)
         [branch path-retired] (path-diff kids-of old-roots new-roots)
         skel (skeleton image-of (keep :key (vals entries)) branch)
-        entries (into {} (map (fn [[k e]] [k (dissoc e :blocks :local)])) entries)
+        entries (into {} (map (fn [[k e]] [k (dissoc e :blocks :local :bands)])) entries)
         cfg (.-cfg ra)
         ;; every block routed bottom-up (a kept child by the route index), then the snapshot over its roots' routes, then
         ;; the graft: the stored blobs and their addresses (WIRE.md §7)
-        routed (blobs/route-blocks! cfg upload)
+        routed (blobs/route-blocks! cfg upload bands)
         addr-of (fn [sl] (or (blobs/address-of cfg sl)
                              (throw (ex-info (str "eve.net.atom: no route for seal " sl) {:type :no-route :seal sl}))))
         body (snap/frame (map (fn [[_ e]] [(:kb e) (:vb e)]) (sort-by (fn [[_ e]] (:sk e)) entries)))
@@ -666,11 +669,12 @@
    blob and the root key its reference. The graft's lists are the blocks a walk enters down the changed paths, new side
    (branch) and old (retired), and THE REGION OPENING is those blocks with their images (U2-REGION-OPENING.md §2a). When
    cfg names a :claim fn, the CAS carries its answer as :aegis — (claim {:old-value :new-value :old-key :new-key
-   :old-seal :new-seal :epoch :branch :retired :opening}) → bytes, :opening {seal image} over branch ∪ retired (the
-   roots included: the new root is in branch, the old in retired); a block the handle holds no image of throws, never a
-   partial opening. When cfg names a :stamp fn, (stamp {:old-value :new-value :old-key :old-seal :new-seal :epoch}) → the
-   root's own header (256 bytes), and the root blob is the stamped root (eve.net.route/stamped-blob): the key's address
-   covers the header, its seal does not"
+   :old-seal :new-seal :epoch :branch :retired :opening}) → bytes, :opening {seal bytes} over branch ∪ retired (the
+   roots included: the new root is in branch, the old in retired), each block's bytes those its seal covers (its image;
+   a record's image ‖ band); a block the handle holds no image of throws, never a partial opening. A record (a host's
+   :encode names its band in :bands) is stored as a RECORD blob (eve.net.route kind 4). When cfg names a :stamp fn,
+   (stamp {:old-value :new-value :old-key :old-seal :new-seal :epoch}) → the root's own header (256 bytes), and the
+   root blob is the stamped root (eve.net.route/stamped-blob): the key's address covers the header, its seal does not"
   [ra dr new-value]
   (let [s (st ra)
         _ (when-not (collection? new-value)
@@ -678,7 +682,7 @@
                             {:type :not-a-collection :value new-value})))
         t (tree-of ra)
         old (get (:entries s) ::root)
-        {nseal :key rec :rec upload :blocks local :local}
+        {nseal :key rec :rec upload :blocks local :local bands :bands local-band :local-band}
         (if t
           ((:encode t) new-value (:rec old) (fn [x] (contains? (:counts s) x)))
           (let [[r acc] (codec/encode-rec new-value (:rec old))] {:key (codec/rec-key r) :rec r :blocks acc}))
@@ -700,7 +704,15 @@
         header (when-let [stamp (:stamp cfg)]
                  (stamp {:old-value (:value s) :new-value new-value :old-key old-key :old-seal oseal :new-seal nseal
                          :epoch (or (:epoch dr) 0)}))
-        routed (blobs/route-blocks! cfg (if header (dissoc upload nseal) upload))
+        routed (blobs/route-blocks! cfg (if header (dissoc upload nseal) upload) bands)
+        ;; the bytes a block's seal covers: its image, ‖ its band for a record (FORMAT.md §2.6) — the band the encode
+        ;; named, the host's for a block of the value written (:local-band) or one it holds (:band), or the attestation
+        ;; eve's own image carries
+        band-of (fn [k] (or (get bands k)
+                            (when local-band (local-band k))
+                            (when-let [f (when t (:band t))] (f k))
+                            (when-let [at (some-> (get imgs k) codec/attestation)] (codec/attest-band at))))
+        sealed-of (fn [k] (when-let [img (image-of k)] (if-let [bd (band-of k)] (b/join [img bd]) img)))
         addr-of (fn [sl] (or (blobs/address-of cfg sl)
                              (throw (ex-info (str "eve.net.atom: no route for seal " sl) {:type :no-route :seal sl}))))
         root-img (fn [] (or (image-of nseal) (throw (ex-info "eve.net.atom: no image of the root block" {:seal nseal}))))
@@ -728,7 +740,7 @@
                 (claim {:old-value (:value s) :new-value new-value :old-key old-key :new-key key
                         :old-seal oseal :new-seal nseal :epoch (or (:epoch dr) 0)
                         :branch branch :retired path-retired
-                        :opening (into {} (map (fn [k] [k (or (image-of k)
+                        :opening (into {} (map (fn [k] [k (or (sealed-of k)
                                                                (throw (ex-info (str "eve.net.atom: no image of " k " for the region opening")
                                                                                {:type :opening-incomplete :seal k})))]))
                                        (concat branch path-retired))}))
