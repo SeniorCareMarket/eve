@@ -11,13 +11,15 @@
    WIRE.md §7): the tree structure is the chunking, as VSv1's per-node layout had it. There is no other collection
    reference: a 256-byte one (the whole-image reference of the Nov 14 fold, or the band root before it) is refused, its
    atom restarted at genesis. Entries are ordered by their key's XXH3-128, so every host writes the same blob for a
-   value. The root key is the hex SHA-256 of the blob.
-
-   `snapshot` writes one (every collection encoded whole, for a writer with no record: eve.net.gateway); `entries`,
-   `root-keys` and `value-of` read one."
+   value. The snapshot is a BODY (WIRE.md §7, §9 — v2): its stored blob is the body ‖ the route trailer naming the
+   address of each distinct root seal in entry order (`kids`, eve.net.route), and the atom's root key is that blob's
+   reference (its XXH3-128 address ‖ the SHA-256 of the body). `entries`, `root-keys`, `value-of`, `kids` and
+   `old-references?` read a BODY; `snapshot` writes one whole (every collection encoded whole, for a writer with no
+   record: eve.net.gateway) and answers its stored blob and reference."
   (:require [eve.net.bytes :as b]
             [eve.net.codec :as codec]
             [eve.codec :as ec]
+            [eve.net.route :as route]
             [eve.crypto :as prim]
             [eve.host :as host]))
 
@@ -114,15 +116,30 @@
     (let [{:keys [root blocks]} (codec/encode v)] [(slot root) blocks])
     [(serialize-scalar v) {}]))
 
+(declare root-keys)
+
+(defn kids
+  "the seals a VSNP body names — its collection entries' root seals, distinct, in entry order: the order of its blob's
+   routes"
+  [body]
+  (vec (distinct (root-keys body))))
+
 (defn snapshot
-  "{:blob :key :blocks} of a map: its VSNP blob, the root key, every block its collection values reach"
+  "{:body :blob :key :blobs :blocks :routes} of a map: its VSNP body, the body's stored blob (its routes), the root key
+   (the blob's reference: address ‖ seal), {address blob} of every block its collection values reach, routed, the
+   same blocks as {seal body}, and their [seal address] pairs"
   [m]
   (when-not (map? m)
     (throw (ex-info (str "snapshot: the atom's value must be a map, not " (pr-str m)) {:type :not-a-map :value m})))
   (let [parts (map (fn [[k v]] (let [[kb _] (serialize k) [vb blocks] (serialize v)] {:kb kb :vb vb :blocks blocks})) m)
         entries (map (fn [p] [(:kb p) (:vb p)]) (sort-by (fn [p] (b/hex (prim/xxh3-128 (:kb p)))) parts))
-        blob (frame entries)]
-    {:blob blob :key (b/hex (prim/sha256 blob)) :blocks (apply merge {} (map :blocks parts))}))
+        body (frame entries)
+        rs (route/route-all (apply merge {} (map :blocks parts)) codec/child-keys (fn [_] nil))
+        blob (route/blob body (mapv (fn [s] (:address (get rs s))) (kids body)))]
+    {:body body :blob blob :key (route/ref-of blob)
+     :blobs (into {} (map (fn [[_ {:keys [address blob]}]] [address blob])) rs)
+     :blocks (apply merge {} (map :blocks parts))
+     :routes (mapv (fn [[sl {:keys [address]}]] [sl address]) rs)}))
 
 (defn entries
   "the [key value] pairs of a VSNP blob, each scalar read and each collection [::block key]; none for an empty or short
@@ -144,19 +161,29 @@
 ;; ── the skeleton (WIRE.md §4) ──
 
 (def SKEL-MAGIC "\"SKEL\" as bytes" [0x53 0x4B 0x45 0x4C])
-(def SKEL-VERSION 1)
+(def SKEL-VERSION "2: references (address ‖ seal, 48 bytes) since the 2026-12-07 break; 1 listed 32-byte SHAs" 2)
+(def ^:private SKEL-REF 48)
 
 (defn skeleton-blob
-  "the SKEL blob naming the branch blocks keys (64 hex each): \"SKEL\" · version u32 LE · prior-count u32 LE (0) ·
-   branch-count u32 LE · the branch SHAs"
-  [keys]
-  (b/join (concat [SKEL-MAGIC (b/u32le SKEL-VERSION) (b/u32le 0) (b/u32le (count keys))] (map b/unhex keys))))
+  "the SKEL blob naming the branch blocks by reference ([address-hex seal-hex] pairs): \"SKEL\" · version u32 LE (2) ·
+   prior-count u32 LE (0) · branch-count u32 LE · each block's 16-byte address then its 32-byte seal"
+  [refs]
+  (b/join (concat [SKEL-MAGIC (b/u32le SKEL-VERSION) (b/u32le 0) (b/u32le (count refs))]
+                  (mapcat (fn [[a s]] [(b/unhex a) (b/unhex s)]) refs))))
 
-(defn skeleton-keys
-  "the branch keys (64 hex each) of a SKEL blob; none for nil, an empty blob or one that is not a SKEL blob"
+(defn skeleton-refs
+  "the branch references ([address-hex seal-hex] pairs) of a SKEL blob; none for nil, an empty blob, one that is not a
+   SKEL blob, or a version-1 one (32-byte SHAs, written before the break: it routes nothing)"
   [blob]
   (let [v (vec blob)]
-    (if (and (<= 16 (count v)) (= SKEL-MAGIC (subvec v 0 4)))
-      (let [np (b/read-u32le v 8) nb (b/read-u32le v 12) at (+ 16 (* 32 np))]
-        (mapv (fn [i] (b/hex (subvec v (+ at (* 32 i)) (+ at (* 32 (inc i)))))) (range nb)))
+    (if (and (<= 16 (count v)) (= SKEL-MAGIC (subvec v 0 4)) (= SKEL-VERSION (b/read-u32le v 4)))
+      (let [np (b/read-u32le v 8) nb (b/read-u32le v 12) at (+ 16 (* SKEL-REF np))]
+        (when (< (count v) (+ at (* SKEL-REF nb)))
+          (throw (ex-info "snapshot: a short skeleton" {:len (count v) :need (+ at (* SKEL-REF nb))})))
+        (mapv (fn [i] (let [o (+ at (* SKEL-REF i))]
+                        [(b/hex (subvec v o (+ o 16))) (b/hex (subvec v (+ o 16) (+ o SKEL-REF)))]))
+              (range nb)))
       [])))
+
+(defn skeleton-keys "the branch seals (64 hex each) of a SKEL blob (skeleton-refs')" [blob]
+  (mapv second (skeleton-refs blob)))

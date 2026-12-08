@@ -31,6 +31,11 @@ absent field as nil.
 An atom id is one path segment: an atom's registered name with each `/` written `%2F`. A broker may add a
 `_server_timing` field to any answer; a client ignores fields it does not know.
 
+What the key fields hold (§5): `root_key`, `old_key`, `new_key`, `current_key` and `graft_sha` are REFERENCES (a
+blob's XXH3-128 address and its SHA-256 seal, 96 hex); `retired_keys`, `blob_keys`, `delta_keys` and `presign`'s
+`keys` are ADDRESSES (32 hex: object-store keys); `skeleton_sha` and `freelist_sha` are the SHA-256 hex of the blob
+the same message carries inline (never fetched from the store).
+
 Semantics the shapes carry:
 
 * **cas-root** compares `old_key` with the atom's `root_key` (`nil` = `nil` for an empty atom); an unknown atom is
@@ -72,14 +77,15 @@ domain's own atoms, keeps no lease past a request, and deletes nothing from the 
 
 ## 4. The skeleton blob (`SKEL`)
 
-Bytes: `"SKEL"` (0x53 0x4B 0x45 0x4C) · version u32 **little-endian** (1) · prior-count u32 LE · branch-count u32 LE ·
-prior SHAs (32 B each) · branch SHAs (32 B each).
+Bytes: `"SKEL"` (0x53 0x4B 0x45 0x4C) · version u32 **little-endian** (2) · prior-count u32 LE · branch-count u32 LE ·
+prior references · branch references, each 48 bytes: the block's 16-byte address then its 32-byte seal (§5). (Version
+1, before the 2026-12-07 break, listed 32-byte SHAs; a v2 reader reads a version-1 skeleton as naming nothing.)
 
 A writer sends one with every cas-root (`skeleton_blob`, base64, and `skeleton_sha`, its SHA-256 hex); the broker
 stores it with the root, answers it on deref and 409, and pushes it on watch (§6). Its branch SHAs are the value's
 BRANCH blocks, breadth first from the entries' roots: a map or set root and its HAMT nodes, walked into (the
 collections they hold included); a vector's or a list's root, named and not walked into (their nodes are read as they
-are used); never a value block; at most 128 keys (4 KB). The swap's CHANGED PATH comes first — the blocks of the
+are used); never a value block; at most 128 references (6 KB). The swap's CHANGED PATH comes first — the blocks of the
 graft's branch list (§7) this walk reaches through blocks of that list — then the rest, the top levels first, to the
 cap; a reset's changed path is its whole tree, so its skeleton is the plain breadth-first one. A reader takes them in
 ahead of use — one presigned GET each, the batch at once (VSv1's phase 4: every branch resident, each leaf one batch
@@ -87,11 +93,29 @@ away) — so a peer that takes a push in reads the entry the swap changed with n
 valuescript net_tree_test over pair a3acd7b36129c1e8: breadth first alone, a 1,000-entry map's push named 128 keys and
 the changed entry's two lowest blocks were past them — `(get users "u1")` cost 2 GETs after the push.)
 
-## 5. Keys
+## 5. Keys — a blob is ADDRESSED by XXH3-128 and SEALED by SHA-256
 
-* An atom's root key (`root_key` / `new_key` / `current_key`): the client's content address of its root blob — the
-  SHA-256 hex (64 lowercase hex characters) of the VSNP snapshot (§7). A broker stores it as an opaque string.
-* An object-store key is the bare `<sha>` of the blob it names.
+Operator decision, 2026-12-07 (verbatim, the option chosen): "XXH3 address + SHA-256 seal — Every block is addressed
+and fetched by XXH3-128, as you ruled. Each block also keeps its SHA-256 in its header, and signed claims bind the
+SHA-256 of the roots. The broker checks SHA-256, so forged blocks can't pass. Costs one SHA-256 per block written."
+The reason for keeping the seal: XXH3 has no adversarial collision resistance (a colliding pair is built by hand in
+`apps/network-atoms/test/eve/net/route_test.cljc`), so whatever decides that a blob IS the block a root names must check SHA-256.
+
+* **The seal** of a blob is the SHA-256 of its BODY (§7) — 32 bytes; a set root's XOR 0xEE… (§7). It is the 32 bytes
+  v1 used as the key, unchanged for every block: a parent's slot image carries the child's seal (the kernel slot's
+  bytes 32..63, FORMAT.md §2.1, unchanged), a graft lists seals, the kernel's SHA table and read Bloom are keyed by
+  seals, and a signed claim binds the seals of the roots (aegis FORMAT.md §2.9). No digest changed at the break.
+* **The address** of a blob is the XXH3-128 (default secret, seed 0; the kernel's `xxh3_128`, `eve.crypto/xxh3-128`:
+  16 bytes, big-endian hi then lo) of the WHOLE STORED BLOB — body and route trailer (§7). It routes and nothing else:
+  it names the object in the store, and no reader believes a body because of it.
+* **An object-store key** is the blob's address as 32 lowercase hex (a domain on a shared bucket: the broker signs it
+  under `<domain-id>.`, §8; the client names the bare key). A 64-hex key is v1's: a v2 client never names or serves one
+  (§9).
+* **A reference** is an address followed by a seal — 96 lowercase hex (32 + 64). The wire names a blob by reference
+  where no parent's trailer routes it: an atom's root key (`root_key` / `old_key` / `new_key` / `current_key`), the
+  graft (`graft_sha`), a skeleton entry (§4, as 48 bytes). A broker stores and compares a reference as an opaque
+  string, so its CAS compares seals as well as addresses.
+* **A list of store objects** — `retired_keys`, `blob_keys`, `delta_keys`, `presign`'s `keys` — holds addresses.
 
 ## 6. The watch push
 
@@ -103,7 +127,31 @@ serves a block: every peer fetches the blocks it reads from the store itself.
 
 ## 7. The blob wire
 
-* **A block** is the object whose key is the SHA-256 hex of its body; the body is the block's seal image exactly as
+* **A stored blob** (every object in the store: a block, a value child, the snapshot, the graft) is
+  `body ‖ routes ‖ count ‖ version`: the BODY is exactly the bytes the bullets below give for it (v1's bytes,
+  unchanged); ROUTES is one 16-byte address per DISTINCT seal the body names, in first-appearance order — a block's in
+  the order `eve.net.codec/child-keys` reads them (by position in the image; an inline scalar is not a seal and has no
+  route), a snapshot's its collection entries' root seals in entry order, a value child's and a graft's none; COUNT
+  is the number of routes, u32 LE; VERSION is one byte, 2. The seal is SHA-256(body), the address XXH3-128(the whole
+  blob) (§5): the trailer is routing, outside every seal, and the address covers it, so a blob whose trailer lies is
+  another object, never the honest one.
+* **Routing a child.** A reader holding a child's seal takes its address from the trailer of the parent whose body
+  named it (or from the reference that named it: the root key, the graft key, a skeleton entry), GETs that address and
+  believes the blob iff (1) XXH3-128(blob) is the address, (2) it ends in version 2 with a count that fits, and (3)
+  SHA-256(body) is the seal (a set root's: XOR 0xEE…). (3) is the trust; (1) only refuses a misfiled object early. A
+  reader keeps the route of each seal a believed body names (eve.net.blobs: the handle's route index, `cfg :routes`;
+  the first route learned for a seal is kept). The trailer is outside the seal, so a blob whose trailer lies can only
+  misroute a child, and that child then fails its own seal check: a misroute is refused, never believed.
+* **Writing.** Bodies are routed bottom-up: a child's address is known before its parent's trailer is cut. A child the
+  writer did not cut (kept from the value it replaces) is routed by the index — it was believed or written by this
+  handle; a seal with no route is a thrown `:no-route`, never a guess.
+* **The kernel does not change.** The ExtCID slot keeps the child's seal at 32..63 and its head 0..31 (slab
+  addressing) is never imaged; a block's own header is unchanged; a deferred slot never reaches the wire (a body is cut
+  from a sealed block, its deferred images resolved by the seal: eve.vs `_ser_deferred`). The address is a property of
+  the stored blob, which only the network tier builds: the kernel's SHA table, its by-content fault
+  (`eve_slot_resolve`) and its read Bloom stay keyed by seal, and ValueScript's block tier (vs.base.net.tree) asks
+  eve.net.blobs for a seal, which routes it.
+* **A block's body** is the block's seal image exactly as
   the kernel seals it (ValueScript's `src/vs/kernel/wasm/eve.vs`, THE SEAL IMAGE; ExtCID v3, FORMAT.md §2.6):
   `[type-tag:1][payload]` with every inner child slot — the kernel's 64-byte slot, the ExtCID v3 core (FORMAT.md
   §2.1: page-CID 0..15, inner offset 16..21, VERSION @22, FLAGS @24, SHA-256 @32..63) — replaced by its 32-byte image,
@@ -111,19 +159,20 @@ serves a block: every peer fetches the blocks it reads from the store itself.
   its child, a T_VEC node cut at its last occupied slot. A reader ADOPTS a body: it expands the image to the block's
   layout, rebuilds the block — its type CID @0 from the tag, its own offset @16, VERSION 3, ACTIVE, the root's meta
   words — writes every child slot as a REFERENCE BY CONTENT (CID 0, inner 0, VERSION 3 @22, FLAGS ACTIVE @24, the
-  child's key @32), answered through its SHA table once the child is adopted, else faulted by key, and re-seals the
-  rebuilt block against the key. Every block of a collection is its own blob: the tree structure is the chunking
+  child's seal @32), answered through its SHA table once the child is adopted, else faulted by seal, and re-seals the
+  rebuilt block against the seal. Every block of a collection is its own blob: the tree structure is the chunking
   (VSv1's per-node layout, atom.broker 0621c9989).
 * **A set root** is a map root block (tag 0xED) whose set-ness is a flag byte outside the sealed payload; its parent
-  slot carries the root's SHA XOR 0xEE (32 bytes). A key equal to a body's SHA XOR 0xEE…EE therefore names a set
-  root: the reader adopts the body as a map root with the set flag.
+  slot carries the root's SHA XOR 0xEE (32 bytes): its seal. A seal equal to a body's SHA XOR 0xEE…EE therefore names a
+  set root: the reader adopts the body as a map root with the set flag. The address is not XORed — a map root and a
+  set root with one body and one trailer are one object in the store, named by two seals.
 * **Scalar children** ride inline in the slot's image (slot bytes 32..63, the 32 bytes the image carries:
   `[type-CID 16][payload][zeros]`): nil, booleans, int32, the 8-byte kinds, and a number's FLOAT64 box — a double (8
   payload bytes) or a long (16: the double and the exact i64).
 * **A value child** — a string (one leaf), keyword, symbol, char, bigint, bigdec or ratio — is a blob: its value
   block's CANONICAL bytes `[CID or typekey 16][count u32 @16][word u32 @20][count bytes @24]`, every head byte that is
   not content written as zero (a string leaf's index word @20; a flat value's bytes 4..15, and its word @20 unless it
-  is a char's code point). The band and the key are the SHA-256 of those bytes.
+  is a char's code point). The band and the seal are the SHA-256 of those bytes; its blob has no routes.
 * **Not portable** (a writer refuses the value naming it): a string past one leaf (a rope), a function, an atom, a
   regex or a big-integer box (a band holding a local offset), a list holding a collection (the list copies the child
   root inline: no child block), a sorted map.
@@ -134,17 +183,21 @@ serves a block: every peer fetches the blocks it reads from the store itself.
   its root block by content — exactly the slot `eve.vs` serialize_value writes for a collection: 22 zero bytes (CID,
   inner offset), `03` (VERSION) @22, `00` @23, `01 00 00 00` (FLAGS ACTIVE) @24, 4 zero bytes, the root block's key
   @32..63 (a set root's: its SHA XOR 0xEE…). There is no kind byte: the root block's own tag says what it is. Entries
-  are ordered by their key bytes' XXH3-128. `root_key = sha256(root_blob)`. A 256-byte reference (the whole-image
-  reference of the Nov 14 fold, or the band root before it) is refused: an atom written so restarts at genesis.
+  are ordered by their key bytes' XXH3-128. The snapshot is the body; `root_blob` is its stored blob (§7's first
+  bullet: the routes of its entries' root seals, entry order), and `root_key` is that blob's reference — its address
+  ‖ SHA-256 of the VSNP body. A 256-byte reference (the whole-image reference of the Nov 14 fold, or the band root
+  before it) is refused: an atom written so restarts at genesis.
 * **The graft**: `GRFT` V3 — magic u32 LE 0x47524654, version u8 3, flags u8 0, epoch u32 LE, timestamp u64 LE (lo,
   hi), 6 reserved, old root SHA (32), new root SHA (32), three u32 LE counts, branch SHAs, new blob SHAs, retired SHAs.
-  It is a blob under its SHA, which is `graft_sha` on cas-root; the broker stores it with the root and echoes it on
-  409 as `graft_sha`. A loser fetches the winner's graft by that key and retries at once when its READ BLOOM holds
+  Every SHA in it is a seal (the roots' are the seals of the VSNP bodies), so the kernel's read Bloom tests it
+  unchanged. It is the body of a blob with no routes, named by its reference, which is `graft_sha` on cas-root; the
+  broker stores it with the root and echoes it on 409 as `graft_sha`. A loser fetches the winner's graft by that
+  reference and retries at once when its READ BLOOM holds
   none of the winner's branch and retired keys. The read Bloom is 512 bytes (4,096 bits); a key's four positions are
   the u32 LE at its bytes 0, 4, 8 and 12, each mod 4,096; bit h is bit h & 31 of the LE word h >> 5. A reader marks
   the node each map lookup ends in, by that node's key.
-* **Encryption** (optional, default on for network atoms): a block's body is AES-256-CTR under the per-block HKDF key
-  (`eve.net.crypto`); the key (`<sha>`) stays the plaintext's SHA.
+* **Encryption** (optional, default on for network atoms): the stored bytes are the blob under AES-256-CTR with the
+  per-blob HKDF key (`eve.net.crypto`; its nonce the 16-byte address); the address and the seal are the plaintext's.
 
 **The codec fold (trunk consolidation, Nov 14 2026).** Its one wire change, inside the root blob's entry forms:
 **scalar entries are the trunk's canonical scalar bytes** (eve.codec/value->eve-bytes), not the hand-copied fast-tag
@@ -152,14 +205,67 @@ forms. Byte forms change for: nil (was [0xEE 0xDB 0], now empty), keyword and sy
 0x07–0x0D), and integers outside int32 (trunk INT64 tag 0x0F; the old hand copy used tag 7 with the same 8-byte
 little-endian payload). int32, double, string, boolean and char forms are byte-identical to before.
 
-Trust: a fetched block is believed iff its SHA-256 is its key (the store's address check; a set root's XOR 0xEE…).
-A reader that decodes a tree (eve.net.atom's own read) checks it canonical first (MD-2's rule, eve.net.codec
-CANON-REASONS) — anything else is refused `:non-canonical`; a kernel reader re-seals each adopted block against its key.
+Trust: a fetched blob is believed iff its body's SHA-256 is the seal that named it — its parent's slot image, or the
+reference's seal (a set root's XOR 0xEE…); its XXH3-128 matching its address is checked too, and proves nothing about
+content. A reader that decodes a tree (eve.net.atom's own read) checks it canonical first (MD-2's rule, eve.net.codec
+CANON-REASONS) — anything else is refused `:non-canonical`; a kernel reader re-seals each adopted block against its
+seal.
 
 ## 8. Credentials
 
 Clients never hold the domain's object-store secret. `POST …/presign` is the only way to a blob URL: a client batches
-≤ 100 SHAs per call, `mode "read"` for GET, `"write"` for PUT, `"head"` for the HEAD a client makes before a PUT (the
+≤ 100 addresses per call, `mode "read"` for GET, `"write"` for PUT, `"head"` for the HEAD a client makes before a PUT (the
 dedup: a presigned URL signs its method, so a HEAD needs its own URL), `"delete"`; `ttl` ≤ the broker's cap (300 s
 default, 3600 s max). `POST …/credentials`, where a broker serves it, answers `{endpoint, bucket, region,
 expires_in}` and nothing else: no answer of any route carries the store's secret or access key id.
+
+## 9. The format break — v2, XXH3-128 addresses (2026-12-07)
+
+**What changed and what did not.** Every store key, every root key, the skeleton (§4, version 2) and every stored
+blob (the route trailer, §7) changed. Every BODY did not: every block image, value block, VSNP snapshot and GRFT V3
+graft is v1's bytes, so every seal (SHA-256) is v1's key bytes — no kernel digest, golden or claim moved, and the
+kernel's ExtCID core (aegis FORMAT.md §2.1) is unchanged. The break is one format version, detected three ways, so
+an old key or blob is never misread: a v1 store key is 64 hex where v2's is 32; a v1 root key is 64 hex where a v2
+reference is 96; a v2 blob ends in its version byte 2 and a count of routes that fits.
+
+**Genesis.** A v2 reader refuses a root key that is not a 96-hex reference (`:type :old-format`, "restart this atom at
+genesis"); `reset!` replaces it unread, as it replaces a 256-byte reference (eve.net.atom). There is no migration: an
+atom written before the break restarts at genesis the first time a v2 client writes it: that write retires the old
+root blob (its 64-hex key — the one v1 key a v2 client names), and the old tree's other v1 blobs stay in the store
+under 64-hex keys no v2 root reaches (a collecting broker never sees them retired; a store lifecycle rule may expire
+them).
+
+**Cost per block written (measured 2026-12-08 ET, this box: 4 cores, load average 9–14 from other jobs, so read the
+ratios, not the absolutes).** A v1 write hashed a block once (SHA-256 of its image); a v2 write hashes it twice —
+SHA-256 of the body (the seal, unchanged) and XXH3-128 of the blob (the address, new). Per call, µs, by block size —
+`eve.crypto/sha256` (the host's digest behind eve's byte vectors), `eve.crypto/xxh3-128` (eve's portable cljc XXH3:
+the JDK has none), and the JDK's `MessageDigest` on a `byte[]` for scale:
+
+| host | 37 B | 72 B | 300 B | 1,129 B | 4,096 B |
+|---|---|---|---|---|---|
+| JVM: SHA-256 (eve.crypto) | 23.3 | 27.4 | 50.5 | 53.0 | 145.3 |
+| JVM: XXH3-128 (eve.crypto, portable) | 59.2 | 47.3 | 134.2 | 275.1 | 1,367.4 |
+| JVM: SHA-256 (MessageDigest, byte[]) | 1.83 | 0.34 | 0.33 | 0.95 | 3.05 |
+| babashka: SHA-256 (eve.crypto) | 15.8 | 25.8 | 83.8 | 180.7 | 224.8 |
+| babashka: XXH3-128 (eve.crypto, portable) | 426 | 662 | 1,354 | 4,255 | 14,153 |
+
+So on the JVM and babashka the ADDRESS, not the seal, is the added cost: eve's portable XXH3 runs 2–9× (JVM) and
+20–60× (babashka) the host SHA-256 call, because the host has a native SHA-256 and no native XXH3. The decision's
+"costs one SHA-256 per block written" holds where both are native (the kernel's WAT rows; VS's figure is recorded in
+valuescript's commit of the switch). A host adapter with a native XXH3 (a JVM byte[] implementation) would close the
+JVM gap; eve's portable one is the reference every adapter is held to (the KATs in `eve.net.xxh3-test`).
+
+**Who switches, in one break.** The break lands where the format is: eve.net (`eve.net.route` — the trailer, the
+address, the reference — `eve.net.blobs`, `eve.net.snapshot`, `eve.net.atom`, `eve.net.gateway`). ValueScript's
+network atom is eve's (`vs.atom/at`'s `:net` rung runs `eve.net.atom` with `vs.base.net.tree` as its `:tree`, whose
+block tier fetches through `eve.net.blobs` by seal), so it switches when valuescript's `vendor/eve` moves to the eve
+commit carrying the break (or under `VS_EVE_ROOT`). A broker compares references as opaque strings (§2) and presigns
+whatever keys it is given (§8): atom.broker's Coordinator, eve.net.broker and the stand-in change no code, only
+their tests' key shapes (`d1.<32 hex>` store keys, 96-hex root keys). The aegis gate's opening and its seal check are
+aegis FORMAT.md §2.9's (the "Addressing" paragraph there): an aegis root key stays the SHA-256 seal of the root image
+(the claim binds it, the gate recomputes it, the row holds the stamped root block), and the chat writer's cas-root
+carries a SKEL v2 `skeleton_blob` naming the root block's own reference, the route a reader enters the tree by
+(atom.broker `src/aegis/chat/publish.vs`). Live atoms that restart at genesis when their clients are
+redeployed on v2 — every deploy is the operator's: every network atom on the deployed brokers (eve-db2's
+clojurians-mirror and script-broker domains, chat01's chat atoms). NOT VERIFIED here which of those atoms hold data:
+no deployed broker was read.

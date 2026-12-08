@@ -12,6 +12,8 @@
             [eve.net.bytes :as b]
             [eve.net.codec :as codec]
             [eve.net.graft :as graft]
+            [eve.net.blobs :as blobs]
+            [eve.net.route :as route]
             [eve.net.run :as r]
             [eve.net.wire :as wire]
             [eve.net.sha256 :as sha]
@@ -41,34 +43,46 @@
   (let [[ra s _] (setup)
         v {:users {"u1" {:tags #{"x" "y"}}} :msgs [1 2 3] :l '(1 2)}]
     (a/reset! ra v)
-    (let [{:keys [blob]} (a/snapshot v)
-          slots (into {} (map (fn [[kb vb]] [(snap/trunk-value kb) vb]) (snap/unframe blob)))
-          stored @(:store s)]
+    (let [{:keys [body]} (a/snapshot v)
+          slots (into {} (map (fn [[kb vb]] [(snap/trunk-value kb) vb]) (snap/unframe body)))
+          stored @(:store s)
+          addr (fn [k] (blobs/address-of (.-cfg ra) k))]
       (testing "each entry's slot names the root block the codec cuts — the key the kernel seals it under"
         (doseq [[k x] v]
           (is (= (:root (codec/encode x)) (snap/slot-key (get slots k))) (str k))))
-      (testing "every stored block's key is the SHA-256 of its image (a set root's XOR 0xEE…)"
-        (doseq [[k bs] stored
-                :when (#{:map-root :node :vec-root :vec-node :list-root :list-node :value} (codec/block-kind bs))]
-          (is (or (= k (sha/sha256-hex bs)) (= k (xor-ee (sha/sha256-hex bs)))) k)))
-      (testing "a set root is stored under its SHA XOR 0xEE…"
+      (testing "every stored blob's key is the XXH3-128 of the blob (its address), and every block's seal — the SHA-256
+                of its body, the key the codec and the kernel name it by (a set root's XOR 0xEE…) — routes to it"
+        (doseq [[k bs] stored]
+          (is (= k (route/address-hex bs)) k))
+        (doseq [x (vals v)
+                [sl body] (:blocks (codec/encode x))]
+          (is (or (= sl (sha/sha256-hex body)) (= sl (xor-ee (sha/sha256-hex body)))) sl)
+          (is (= body (route/body-of (get stored (addr sl)))) sl)))
+      (testing "a set root is named by its SHA XOR 0xEE…, its blob stored under the blob's address"
         (let [{:keys [root blocks set-root?]} (codec/encode #{"x" "y"})]
           (is set-root?)
           (is (= root (xor-ee (sha/sha256-hex (get blocks root)))))
-          (is (contains? stored root))))
-      (testing "the graft names the keys the store holds"
-        (let [g (graft/decode (get stored (get-in @(:state s) [:atoms "a1" :graft_sha])))]
+          (is (= (get blocks root) (route/body-of (get stored (addr root)))))))
+      (testing "the graft (stored under its reference's address) names seals the store holds"
+        (let [gref (get-in @(:state s) [:atoms "a1" :graft_sha])
+              g (graft/decode (route/body-of (get stored (route/ref-address gref))))]
+          (is (route/ref? gref))
           (is (seq (:branch g)))
-          (is (every? (fn [k] (contains? stored k)) (:branch g))))))))
+          (is (every? (fn [k] (contains? stored (addr k))) (:branch g))))))))
 
 (deftest the-skeleton-rides-the-cas-the-deref-and-the-push
   (let [[ra s p] (setup)]
     (a/reset! ra {:users users :msgs msgs :n 1})
     (let [row (get-in @(:state s) [:atoms "a1"])
-          skel (snap/skeleton-keys (b/from-b64 (:skeleton_blob row)))]
-      (testing "the CAS carried the skeleton: the maps' roots and HAMT nodes, the vector's root — no element, no value block"
+          skel (snap/skeleton-keys (b/from-b64 (:skeleton_blob row)))
+          refs (snap/skeleton-refs (b/from-b64 (:skeleton_blob row)))]
+      (testing "the CAS carried the skeleton: the maps' roots and HAMT nodes, the vector's root — no element, no value block
+                — each by reference (its address, then its seal)"
         (is (< 30 (count skel) (inc a/SKEL-MAX)))
-        (is (every? (fn [k] (#{:map-root :node :vec-root :list-root} (codec/block-kind (get @(:store s) k)))) skel))
+        (is (every? (fn [[ad sl]] (let [bl (get @(:store s) ad)]
+                                    (and (route/seal-ok? sl (route/body-of bl))
+                                         (#{:map-root :node :vec-root :list-root} (codec/block-kind (route/body-of bl))))))
+                    refs))
         (is (= (:skeleton_sha row) (sha/sha256-hex (b/from-b64 (:skeleton_blob row))))))
       (testing "a watch push carries it, and a peer takes it in: the skeleton's blocks in one read batch per 100 keys"
         (let [peer (a/remote-atom cfg p)
@@ -101,9 +115,16 @@
     (testing "a 256-byte reference is refused, never misread"
       (is (= :old-reference (type-of (fn [] (doall (snap/entries blob))))))
       (is (snap/old-references? blob)))
-    (testing "an atom whose root holds one: deref refuses; reset! replaces it unread"
+    (testing "a v2 root (a reference, a route trailer) whose snapshot holds one: deref refuses it, never misreads it"
+      (let [[t2 _ p2] (setup)
+            v2 (route/blob blob [])]
+        (is (= "ok" (:status (r/run p2 (wire/cas-root cfg {:old-key nil :new-key (route/ref-of v2) :root-blob v2 :root-count 1})))))
+        (is (= :old-reference (type-of (fn [] (a/deref t2)))))
+        (is (= {:x [1]} (a/reset! t2 {:x [1]})) "reset! replaces it unread")))
+    (testing "an atom whose root holds one, under a v1 root key (written before the 2026-12-07 break): deref refuses
+              (:old-format); reset! replaces it unread"
       (is (= "ok" (:status (r/run p (wire/cas-root cfg {:old-key nil :new-key (sha/sha256-hex blob) :root-blob blob :root-count 1})))))
-      (is (= :old-reference (type-of (fn [] (a/deref ra)))))
+      (is (= :old-format (type-of (fn [] (a/deref ra)))))
       (is (= {:x [1]} (a/reset! ra {:x [1]})))
       (is (= {:x [1]} (a/deref (a/remote-atom cfg p))) "a fresh reader reads the restarted atom")
       (is (some #{(sha/sha256-hex blob)} (get-in @(:state s) [:atoms "a1" :retired])) "the old root blob retired"))))

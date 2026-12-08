@@ -3,7 +3,7 @@
    (eve.net.stand-in) — T-4.4 every swap PUTs the changed blocks, each under the SHA of its bytes; T-4.5 a nested map's
    inner blocks are uploaded; T-4.6 a 409 reaches the conflict branch and the retry wins; T-4.7 a 403 throws once; the
    lease held, released and renewed, and held to the end of a read region (eve.alpha/$); the root blob a VSNP snapshot
-   whose key is its SHA-256; the retired keys."
+   whose key is its reference (WIRE.md §5: its XXH3-128 address ‖ the SHA-256 of the snapshot); the retired keys."
   (:require [clojure.test :refer [deftest is testing]]
             [clojure.string :as str]
             [eve.read-region :as rr]
@@ -12,7 +12,11 @@
             [eve.net.codec :as codec]
             [eve.net.sha256 :as sha]
             [eve.net.snapshot :as snap]
+            [eve.net.route :as route]
             [eve.net.stand-in :refer [stand-in]]))
+
+(defn- routed "{seal {:address :blob}} of a whole encode's blocks ({seal body}): the blobs the store holds for them" [blocks]
+  (route/route-all blocks codec/child-keys (fn [_] nil)))
 
 (def ^:private cfg {:endpoint "https://broker.example" :domain-id "d1" :atom-id "a1" :api-key "k"})
 
@@ -33,31 +37,35 @@
   (let [[ra s slept] (setup)]
     (testing "an empty atom derefs to {}"
       (is (= {} (a/deref ra))))
-    (testing "swap! commits f's value; the broker holds the root key = sha256 of the root blob, epoch 1"
+    (testing "swap! commits f's value; the broker holds the root key = the root blob's reference (its XXH3-128 address ‖
+              the SHA-256 of its body, the snapshot), epoch 1"
       (is (= {:n 1} (a/swap! ra assoc :n 1)))
       (let [row (get-in @(:state s) [:atoms "a1"])
             blob (b/from-b64 (:root_blob row))]
         (is (= 1 (:epoch row)))
-        (is (= (sha/sha256-hex blob) (:root_key row)))
-        (is (= snap/MAGIC (b/read-u32le blob 0)) "a VSNP blob")
+        (is (= (str (route/address-hex blob) (sha/sha256-hex (route/body-of blob))) (:root_key row)))
+        (is (route/ref-ok? (:root_key row) blob))
+        (is (= snap/MAGIC (b/read-u32le (route/body-of blob) 0)) "a VSNP body")
         (is (= 1 (:root_count row)))))
-    (testing "T-4.4: every PUT is keyed by the SHA of its bytes, each once"
+    (testing "T-4.4: every PUT is keyed by the XXH3-128 of its bytes (its address), each once"
       (let [ps (puts s)]
         (is (seq ps))
         (is (= (count ps) (count (distinct ps))))
-        (is (every? (fn [k] (and (= 64 (count k)) (= k (sha/sha256-hex (get @(:store s) k))))) ps))))
+        (is (every? (fn [k] (and (= 32 (count k)) (= k (route/address-hex (get @(:store s) k))))) ps))))
     (testing "T-4.5: a nested map's inner blocks reach the store, and a fresh handle reads the value back"
       (a/swap! ra assoc :deep {:a {:b [1 2 3 {:c #{"x" "y"}}]} :s "str" :d 2.5})
       (let [want {:n 1 :deep {:a {:b [1 2 3 {:c #{"x" "y"}}]} :s "str" :d 2.5}}
-            {:keys [root blocks]} (codec/encode (:deep want))]
-        (is (every? (fn [k] (contains? @(:store s) k)) (keys blocks)) "every block of the nested value is stored, under its key")
-        (is (contains? @(:store s) root) "its root block among them")
+            {:keys [root blocks]} (codec/encode (:deep want))
+            rs (routed blocks)]
+        (is (every? (fn [[_ {:keys [address blob]}]] (= blob (get @(:store s) address))) rs)
+            "every block of the nested value is stored, its blob under its address")
+        (is (contains? @(:store s) (:address (get rs root))) "its root block among them")
         (is (= want (a/deref (a/remote-atom cfg (.-platform ra)))) "a fresh handle (empty cache) fetches and decodes it")))
     (testing "a swap retires the old root and the old blocks the new value no longer reaches"
       (let [old (get-in @(:state s) [:atoms "a1" :root_key])]
         (a/swap! ra update :deep dissoc :s)
         (let [retired (set (get-in @(:state s) [:atoms "a1" :retired]))]
-          (is (contains? retired old))
+          (is (contains? retired (route/ref-address old)) "the old root blob, by its address")
           (is (< 1 (count retired))))))
     (testing "reset! sets the value; no conflict, no backoff"
       (is (= {:x "y"} (a/reset! ra {:x "y"})))
@@ -140,8 +148,8 @@
       (is (= root (snap/slot-key vb)) "the root block's key @32"))))
 
 (deftest encrypted-blocks
-  (testing "T-4.8: with the domain's gak every stored block is ciphertext (not its image), keyed by its plaintext's SHA,
-            and a reader holding the gak derefs the value equal"
+  (testing "T-4.8: with the domain's gak every stored block is ciphertext (not its blob), keyed by its plaintext's
+            address, and a reader holding the gak derefs the value equal"
     (let [gak (vec (range 200 232))
           s (stand-in {})
           p {:request (:request s) :sleep (fn [_] nil) :now-ms (fn [] 0) :seed 1}
@@ -151,10 +159,10 @@
       ((:request s) {:method "POST" :url (str (:endpoint cfg) "/v1/domains/d1/atoms/a1/create")
                      :headers {"Authorization" "Bearer k"} :body "{\"atom_id\":\"a1\"}"})
       (a/reset! ra v)
-      (let [blocks (:blocks (codec/encode (:secret v)))]
-        (is (seq blocks))
-        (is (every? (fn [[k img]] (let [stored (get @(:store s) k)] (and stored (not= img stored)))) blocks)
-            "the store holds ciphertext under each block's plaintext key")
+      (let [rs (routed (:blocks (codec/encode (:secret v))))]
+        (is (seq rs))
+        (is (every? (fn [[_ {:keys [address blob]}]] (let [stored (get @(:store s) address)] (and stored (not= blob stored)))) rs)
+            "the store holds ciphertext under each block's plaintext address")
         (is (= v (a/deref (a/remote-atom ecfg p))) "a fresh reader with the gak reads it")
         (is (thrown? #?(:cljs :default :lpy python/Exception :jank nil :default Exception) (a/deref (a/remote-atom cfg p)))
             "a reader without the gak fails the address check")))))
