@@ -135,6 +135,21 @@ serves a block: every peer fetches the blocks it reads from the store itself.
   is the number of routes, u32 LE; VERSION is one byte, 2. The seal is SHA-256(body), the address XXH3-128(the whole
   blob) (§5): the trailer is routing, outside every seal, and the address covers it, so a blob whose trailer lies is
   another object, never the honest one.
+* **A stamped root** (2026-12-08, the coordinator's ruling on the aegis chat atom's root header) is a root block with
+  its ExtCID v3 OWN HEADER (aegis FORMAT.md §2.1: the 256-byte header the kernel's `root-stamp!` writes — VERSION,
+  FLAGS, its SHA band, PREV_ROOT, EPOCH, SPEC_ID, EVALUATOR) as a defined region of its blob:
+  `header ‖ body ‖ routes ‖ count ‖ 3` — the same trailer, its kind byte 3 instead of 2, the 256 header bytes leading
+  the blob. The kind byte is the whole rule: a reader learns the region from the blob itself (`eve.net.route/parts`:
+  `{:header :body :routes}`; `split` answers body and routes of either kind; `header-of` the header, nil at kind 2), so
+  no reader carries a header-length rule of its own. The seal is SHA-256(body) as at kind 2 — the header is OUTSIDE
+  the seal (a root is stamped after it is sealed, as the kernel does: R₁ is SHA-256 of the image, and the header's SHA
+  band names it) — and INSIDE the address (XXH3-128 of the whole blob), so a reference names one header. The header
+  carries no trust of its own: a reader that relies on a field re-checks it (atom.broker's Coordinator re-checks every
+  field — PREV_ROOT, EPOCH n+1, SPEC_ID, EVALUATOR, the SHA band = R₁ = the reference's seal — against the claim and
+  its row: aegis `claim/root-header`). Only a ROOT is stamped: a root blob is named by a reference, never by a parent's
+  trailer, so no child route ever lands on a kind-3 blob it did not expect (and if one did, `split` reads it). Written
+  by `eve.net.atom`'s block root when its cfg names `:stamp` (the header for the new root); read back by
+  `(eve.net.atom/root-header ra)` from the root blob the deref carried or the store answered.
 * **Routing a child.** A reader holding a child's seal takes its address from the trailer of the parent whose body
   named it (or from the reference that named it: the root key, the graft key, a skeleton entry), GETs that address and
   believes the blob iff (1) XXH3-128(blob) is the address, (2) it ends in version 2 with a count that fits, and (3)
@@ -226,7 +241,7 @@ blob (the route trailer, §7) changed. Every BODY did not: every block image, va
 graft is v1's bytes, so every seal (SHA-256) is v1's key bytes — no kernel digest, golden or claim moved, and the
 kernel's ExtCID core (aegis FORMAT.md §2.1) is unchanged. The break is one format version, detected three ways, so
 an old key or blob is never misread: a v1 store key is 64 hex where v2's is 32; a v1 root key is 64 hex where a v2
-reference is 96; a v2 blob ends in its version byte 2 and a count of routes that fits.
+reference is 96; a v2 blob ends in its version byte 2 (3: a stamped root, §7) and a count of routes that fits.
 
 **Genesis.** A v2 reader refuses a root key that is not a 96-hex reference (`:type :old-format`, "restart this atom at
 genesis"); `reset!` replaces it unread, as it replaces a 256-byte reference (eve.net.atom). There is no migration: an

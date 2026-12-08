@@ -13,6 +13,15 @@
      address = XXH3-128(blob)               (eve.crypto/xxh3-128: 16 bytes, big-endian hi then lo — the store key)
      reference = address-hex ‖ seal-hex     (96 hex: a root key, the graft key)
 
+   A STAMPED ROOT (kind byte 3) is a root block with its ExtCID v3 own header as a defined region of the blob:
+
+     blob = header ‖ body ‖ routes ‖ count ‖ 3          (header: HEADER = 256 bytes, the root's own header)
+
+   — the header outside the seal (seal = SHA-256(body), as at kind 2: a root is stamped after it is sealed), inside the
+   address (XXH3-128 of the whole blob). split answers the body and routes of either kind; header-of the header of a
+   stamped root (nil at kind 2). The header carries no trust of its own: a reader that relies on a field re-checks it
+   (an aegis gate checks every field against the claim and its row).
+
    The address only routes: XXH3 has no adversarial collision resistance, so a body is believed only when its SHA-256 is
    the seal that named it (seal-ok?). Bytes are vectors of 0..255 (eve.net.bytes); hex is lowercase."
   (:require [clojure.string :as str]
@@ -20,6 +29,8 @@
             [eve.crypto :as prim]))
 
 (def VERSION "the blob format's version byte (v1 blobs had no trailer)" 2)
+(def STAMPED "the kind byte of a stamped root: its own header leads the blob" 3)
+(def HEADER "a stamped root's own header, in bytes (ExtCID v3 EXTCID_OWN)" 256)
 (def ADDR "an address's bytes" 16)
 (def SEAL "a seal's bytes" 32)
 
@@ -66,20 +77,37 @@
   [body addrs]
   (b/join (concat [(vec body)] (map b/unhex addrs) [(b/u32le (count addrs)) [VERSION]])))
 
-(defn split
-  "[body [address-hex …]] of a stored blob; throws ex-info {:type :old-format} for bytes that do not end in a v2
-   trailer (a v1 blob, or none)"
+(defn stamped-blob
+  "the stored blob of a stamped root: its own header (HEADER bytes) ‖ body ‖ routes (addrs, hex each) ‖ count ‖ 3"
+  [header body addrs]
+  (when-not (= HEADER (count header))
+    (throw (ex-info (str "route: a stamped root's header is " HEADER " bytes, not " (count header)) {:type :bad-header :len (count header)})))
+  (b/join (concat [(vec header) (vec body)] (map b/unhex addrs) [(b/u32le (count addrs)) [STAMPED]])))
+
+(defn parts
+  "{:header :body :routes} of a stored blob — :header nil at kind 2; throws ex-info {:type :old-format} for bytes that
+   do not end in a v2 trailer (a v1 blob, or none)"
   [bs]
-  (let [v (vec bs) n (count v)]
-    (when (or (< n 5) (not= VERSION (nth v (dec n))))
+  (let [v (vec bs) n (count v) kind (when (pos? n) (nth v (dec n)))]
+    (when (or (< n 5) (not (contains? #{VERSION STAMPED} kind)))
       (throw (ex-info "route: not a v2 blob (no route trailer): written before the 2026-12-07 break — restart this atom at genesis"
                       {:type :old-format :len n})))
     (let [k (b/read-u32le v (- n 5))
+          start (if (= kind STAMPED) HEADER 0)
           body-end (- n 5 (* ADDR k))]
-      (when (neg? body-end)
+      (when (< body-end start)
         (throw (ex-info (str "route: a trailer of " k " routes in a " n "-byte blob") {:type :bad-trailer :len n :count k})))
-      [(subvec v 0 body-end)
-       (mapv (fn [i] (b/hex (subvec v (+ body-end (* ADDR i)) (+ body-end (* ADDR (inc i)))))) (range k))])))
+      {:header (when (= kind STAMPED) (subvec v 0 HEADER))
+       :body (subvec v start body-end)
+       :routes (mapv (fn [i] (b/hex (subvec v (+ body-end (* ADDR i)) (+ body-end (* ADDR (inc i)))))) (range k))})))
+
+(defn split
+  "[body [address-hex …]] of a stored blob of either kind; throws ex-info {:type :old-format} for bytes that do not end
+   in a v2 trailer (a v1 blob, or none)"
+  [bs]
+  (let [p (parts bs)] [(:body p) (:routes p)]))
+
+(defn header-of "the own header of a stamped root's blob (HEADER bytes), nil for a kind-2 blob" [bs] (:header (parts bs)))
 
 (defn body-of "the body of a stored blob" [bs] (first (split bs)))
 

@@ -24,7 +24,14 @@
      at 2 s, × (0.5 + a draw from the seeded PRNG) — and retries, at most 50 attempts; a 403 throws once, the handle
      usable after. NAMED LIMIT: a plain Clojure value records no reads, so a winner's graft never spares the backoff
      here (VS's kernel tracks a read Bloom: P7);
-   - a watch push (on-push!) takes the pushed skeleton's blocks in ahead of the next deref.
+   - a watch push (on-push!) takes the pushed skeleton's blocks in ahead of the next deref;
+   - a BLOCK ROOT (cfg :root :block): the value is one tree and the root its root block — the root blob that block's
+     stored blob, the root key its reference — for a claim-gated atom (atom.broker's Coordinator on an aegis domain).
+     Its swap's graft lists ARE the region opening the gate verifies (aegis/docs/chat-peer/U2-REGION-OPENING.md §2a):
+     cfg :claim, given them with their images and both roots' seals, answers the bytes the CAS carries as `aegis`.
+     cfg :stamp answers the root's ExtCID v3 own header (256 bytes): the root blob is then a STAMPED ROOT
+     (eve.net.route: header ‖ body ‖ routes ‖ count ‖ 3), the header a region of the root block, outside its seal and
+     inside its address; a reader's (root-header ra) answers it from the root blob it read.
 
    CONSOLIDATION (trunk audit entries 1 + 4 + 7, Nov 14 2026): the handle is a host type (NetAtom) above
    Eve's atom contract — deref / swap! / reset! / compare-and-set! — with the step runner (eve.net.run) as
@@ -186,6 +193,12 @@
 ;; checked canonical (decode-rec) before its value is trusted.
 
 (defn- tree-of [ra] (:tree (.-platform ra)))
+
+(defn- block-root?
+  "is the atom a BLOCK ROOT (cfg :root :block): its value one tree whose root block is the root — the root blob that
+   block's stored blob, the root key its reference — rather than a VSNP snapshot of top-level entries (the default)"
+  [ra]
+  (= :block (:root (.-cfg ra))))
 
 (defn- fetch-tree-step
   "a step answering imgs with every block the keys reach that it lacks: one presign batch and its GETs per level (each
@@ -374,6 +387,43 @@
                           (r/done {:value value :entries entries :counts counts :skel skel
                                    :imgs (if t {} (select-keys imgs (keys counts)))}))))))))
 
+;; ── a block root (cfg :root :block) ──────────────────────────────────────────────────────────────────────────────
+;; The value is ONE tree (a map, vector, set or list) and the atom's root is its root block: the root blob is that
+;; block's stored blob (its image ‖ the routes of its children, WIRE.md §5) and the root key its reference (the blob's
+;; XXH3-128 ‖ the image's SHA-256, the seal every parent slot and every claim names). A claim-gated atom (atom.broker's
+;; Coordinator on an aegis domain, aegis/docs/chat-peer IMPL-PLAN D2) is one: the gate opens the tree at the paths a
+;; write changed, and that region is the swap's graft (U2-REGION-OPENING.md §2a). The handle keeps one entry, ::root
+;; {:key seal :rec :val}, in :entries, so the lease, the tally and the skeleton are the snapshot kind's.
+
+(defn- block-sync-step
+  "sync-step for a block root: the tree read from the root seal (eve's own read: fetched whole, only the blocks the handle
+   lacks, the root block from the deref; a host's :tree: opened, its blocks read as used), the tally moved from the old
+   root to the new"
+  [ra dr s]
+  (let [cfg (.-cfg ra)
+        t (tree-of ra)
+        rk (:root-key dr)
+        seal (when (some? rk) (route/ref-seal rk))
+        old (get (:entries s) ::root)
+        skel (learn-skeleton! cfg (:skeleton-blob dr))]
+    (if (nil? seal)
+      (r/done {:value nil :entries {} :counts {} :skel [] :imgs {} :header nil})
+      (do
+        ;; the root block's own route is its address (its trailer named its children's: checked-root learned them)
+        (blobs/learn! cfg [[seal (route/ref-address rk)]])
+        (r/then (hydrate-step ra skel (cond-> (or (:imgs s) {}) (and (not t) (:root-body dr)) (assoc seal (:root-body dr))))
+                (fn [imgs]
+                  (r/then (if t (r/done imgs) (fetch-tree-step cfg [seal] imgs (or (:counts s) {})))
+                          (fn [imgs]
+                            (let [get-block (fn [k] (or (get imgs k) (throw (ex-info "eve.net.atom: a block not fetched" {:key k}))))
+                                  [v rec] (if t [((:open t) cfg seal) nil] (codec/decode-rec (b/unhex seal) get-block))
+                                  same? (= seal (:key old))
+                                  [counts _] (if same? [(or (:counts s) {}) nil] (hold (or (:counts s) {}) (image-fn ra imgs) [seal]))
+                                  [counts _] (if (or same? (nil? (:key old))) [counts nil] (let-go counts [(:key old)]))]
+                              (r/done {:value v :entries {::root {:key seal :rec rec :val v}} :counts counts :skel skel
+                                       :imgs (if t {} (select-keys imgs (keys counts)))
+                                       :header (:root-header dr)}))))))))))
+
 (defn- release-lease! [ra lease-id]
   (when lease-id (run ra (wire/release-reader (.-cfg ra) lease-id))))
 
@@ -381,13 +431,13 @@
   "does the broker's deref name a root this reader cannot read: a root key that is not a v2 reference (64 hex: written
    before the 2026-12-07 break), a root blob with no route trailer, or a snapshot holding a 256-byte reference (written
    before the per-block layout) — an atom written so restarts at genesis"
-  [dr]
+  [ra dr]
   (let [k (:root-key dr) blob (:root-blob dr)]
     (boolean
      (or (and (some? k) (not (route/ref? k)))
          (and (seq blob)
               (let [body (try (route/body-of blob) (catch #?(:clj Exception :cljs :default) _ nil))]
-                (or (nil? body) (snap/old-references? body))))))))
+                (or (nil? body) (and (not (block-root? ra)) (snap/old-references? body)))))))))
 
 (defn- checked-root
   "dr with :root-body, the snapshot its root key names — THE SEAL IS THE CHECK (WIRE.md §2: a broker need not check
@@ -397,14 +447,20 @@
    learned from its trailer. A root that fails throws: the reader never decodes a root its key does not name (J7); a
    root key written before the 2026-12-07 break throws {:type :old-format}"
   [ra dr]
-  (let [cfg (.-cfg ra) k (:root-key dr) blob (:root-blob dr)]
+  (let [cfg (.-cfg ra) k (:root-key dr) blob (:root-blob dr)
+        ;; the seals the root body names: a snapshot's entries' roots, or (a block root) the block's children
+        kids (if (block-root? ra) codec/child-keys snap/kids)]
     (cond
       (nil? k) dr
       (not (route/ref? k))
       (throw (ex-info (str "eve.net.atom: the root key " k " is not a v2 reference (written before the 2026-12-07 break): restart this atom at genesis")
                       {:type :old-format :root-key k}))
-      (seq blob) (assoc dr :root-body (blobs/believe-ref cfg k blob snap/kids))
-      :else (assoc dr :root-body (get (run ra (blobs/fetch-refs cfg [k] snap/kids)) k)))))
+      (seq blob) (assoc dr :root-body (blobs/believe-ref cfg k blob kids) :root-header (route/header-of blob))
+      (block-root? ra)
+      ;; a block root's whole blob: a stamped root's own header is a region of it (eve.net.route STAMPED)
+      (let [bs (get (run ra (blobs/fetch-ref-blobs cfg [k] kids)) k)]
+        (assoc dr :root-body (route/body-of bs) :root-header (route/header-of bs)))
+      :else (assoc dr :root-body (get (run ra (blobs/fetch-refs cfg [k] kids)) k)))))
 
 (defn- learn-skeleton!
   "the seals of a SKEL blob's references, each reference's route learned"
@@ -422,7 +478,7 @@
   ([ra] (load! ra false))
   ([ra blind?]
   (let [dr (run ra (wire/deref-atom (.-cfg ra)))
-        dr (if (and blind? (old-root? dr)) dr (checked-root ra dr))
+        dr (if (and blind? (old-root? ra dr)) dr (checked-root ra dr))
         s (st ra)
         prev (:lease-id s)]
     ;; inside a `$` the lease it replaces is let go when the region exits, with the others the region holds
@@ -434,12 +490,12 @@
       (and (:entries s) (= (:root-key dr) (:root-key s)))
       {:dr dr :value (:value s)}
 
-      (and blind? (old-root? dr))
+      (and blind? (old-root? ra dr))
       (do (st! ra assoc :entries nil :imgs {} :counts {} :skel [] :value nil :root-key nil)
           {:dr dr :value nil})
 
       :else
-      (let [t (run ra (sync-step ra dr s))]
+      (let [t (run ra (if (block-root? ra) (block-sync-step ra dr s) (sync-step ra dr s)))]
         (st! ra merge t {:root-key (:root-key dr)})
         {:dr dr :value (:value t)})))))
 
@@ -504,7 +560,7 @@
 
 ;; ── writing ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
-(defn- write-attempt!
+(defn- snapshot-write-attempt!
   "attempt!'s write: new-value (f's answer for the value read as dr) cut per entry into blocks — only the changed
    paths imaged — uploaded (a HEAD first: the store keeps a block once) with the snapshot and the graft, and CASed with
    the skeleton; the tally moved from the old roots to the new, the blocks it lets go retired at the new epoch"
@@ -603,6 +659,126 @@
           (st! ra update :orphans (fn [o] {:roots (into (set (:roots o)) (filter roots put))
                                            :blocks (into (set (:blocks o)) (remove roots put))}))
           res)))))
+
+(defn- block-write-attempt!
+  "attempt!'s write for a block root: new-value (one tree) cut into blocks against the record of the value it replaces —
+   only the changed paths imaged — routed bottom-up and uploaded with the graft; the root blob is the root block's stored
+   blob and the root key its reference. The graft's lists are the blocks a walk enters down the changed paths, new side
+   (branch) and old (retired), and THE REGION OPENING is those blocks with their images (U2-REGION-OPENING.md §2a). When
+   cfg names a :claim fn, the CAS carries its answer as :aegis — (claim {:old-value :new-value :old-key :new-key
+   :old-seal :new-seal :epoch :branch :retired :opening}) → bytes, :opening {seal image} over branch ∪ retired (the
+   roots included: the new root is in branch, the old in retired); a block the handle holds no image of throws, never a
+   partial opening. When cfg names a :stamp fn, (stamp {:old-value :new-value :old-key :old-seal :new-seal :epoch}) → the
+   root's own header (256 bytes), and the root blob is the stamped root (eve.net.route/stamped-blob): the key's address
+   covers the header, its seal does not"
+  [ra dr new-value]
+  (let [s (st ra)
+        _ (when-not (collection? new-value)
+            (throw (ex-info (str "eve.net.atom: a block root's value must be a collection, not " (pr-str new-value))
+                            {:type :not-a-collection :value new-value})))
+        t (tree-of ra)
+        old (get (:entries s) ::root)
+        {nseal :key rec :rec upload :blocks local :local}
+        (if t
+          ((:encode t) new-value (:rec old) (fn [x] (contains? (:counts s) x)))
+          (let [[r acc] (codec/encode-rec new-value (:rec old))] {:key (codec/rec-key r) :rec r :blocks acc}))
+        oseal (:key old)
+        imgs (merge (or (:imgs s) {}) upload)
+        image-of (let [f (image-fn ra imgs)] (fn [k] (or (get imgs k) (when local (local k)) (f k))))
+        kids-of (fn [k] (or (second (get (:counts s) k)) (if-let [img (image-of k)] (codec/child-keys img) [])))
+        changed? (not= oseal nseal)
+        old-roots (if (and changed? (some? oseal)) [oseal] [])
+        new-roots (if changed? [nseal] [])
+        [counts born] (hold (or (:counts s) {}) image-of new-roots)
+        [counts gone] (let-go counts old-roots)
+        [branch path-retired] (path-diff kids-of old-roots new-roots)
+        skel (skeleton image-of [nseal] branch)
+        cfg (.-cfg ra)
+        old-key (:root-key dr)
+        ;; a stamped root: its own header, a region of the root blob (eve.net.route STAMPED) — the root is routed here,
+        ;; never under the plain kind
+        header (when-let [stamp (:stamp cfg)]
+                 (stamp {:old-value (:value s) :new-value new-value :old-key old-key :old-seal oseal :new-seal nseal
+                         :epoch (or (:epoch dr) 0)}))
+        routed (blobs/route-blocks! cfg (if header (dissoc upload nseal) upload))
+        addr-of (fn [sl] (or (blobs/address-of cfg sl)
+                             (throw (ex-info (str "eve.net.atom: no route for seal " sl) {:type :no-route :seal sl}))))
+        root-img (fn [] (or (image-of nseal) (throw (ex-info "eve.net.atom: no image of the root block" {:seal nseal}))))
+        blob (cond
+               header (let [img (root-img)] (route/stamped-blob header img (mapv addr-of (codec/child-keys img))))
+               :else (or (:blob (get routed nseal))
+                         (let [img (root-img)] (route/blob img (mapv addr-of (codec/child-keys img))))))
+        raddr (route/address-hex blob)
+        _ (when header (blobs/learn! cfg [[nseal raddr]]))
+        ;; the seal, not the body's SHA: a set root's seal is its body's SHA-256 XOR 0xEE… (eve.net.route/seal-ok?)
+        key (route/ref raddr nseal)
+        gbody (graft/encode {:old-root oseal
+                             :new-root nseal
+                             :epoch (or (:epoch dr) 0)
+                             :timestamp-ms (now ra)
+                             :branch branch
+                             :blobs (vec (sort (keys upload)))
+                             :retired path-retired})
+        gblob (route/blob gbody [])
+        gsha (route/ref-of gblob)
+        gaddr (route/ref-address gsha)
+        tree-blobs (into {} (map (fn [[_ {:keys [address blob]}]] [address blob])) routed)
+        sblob (snap/skeleton-blob (mapv (fn [sl] [(addr-of sl) sl]) skel))
+        aegis (when-let [claim (:claim cfg)]
+                (claim {:old-value (:value s) :new-value new-value :old-key old-key :new-key key
+                        :old-seal oseal :new-seal nseal :epoch (or (:epoch dr) 0)
+                        :branch branch :retired path-retired
+                        :opening (into {} (map (fn [k] [k (or (image-of k)
+                                                               (throw (ex-info (str "eve.net.atom: no image of " k " for the region opening")
+                                                                               {:type :opening-incomplete :seal k})))]))
+                                       (concat branch path-retired))}))
+        put (run ra (blobs/upload-blobs cfg (assoc tree-blobs raddr blob) {gaddr gblob}))
+        orph (:orphans s)
+        held-addrs (into #{} (keep (fn [sl] (blobs/address-of cfg sl))) (keys counts))
+        mine? (fn [a] (or (= a raddr) (= a gaddr) (contains? held-addrs a)))
+        ;; the old root is a block of the old tree: the tally lets it go with the rest (gone); its graft is the swap's
+        retired (vec (distinct (remove mine? (concat (when (route/ref? old-key) [(route/ref-address old-key)])
+                                                      (when-let [g (:graft-sha dr)] (when (route/ref? g) [(route/ref-address g)]))
+                                                      (map addr-of (sort gone))
+                                                      (:roots orph)
+                                                      (when-not t (:blocks orph))))))]
+    (let [res (run ra
+                   (wire/cas-root cfg
+                                  (cond-> {:old-key old-key
+                                           :new-key key
+                                           :root-blob blob
+                                           :root-count (count new-value)
+                                           :graft-sha gsha
+                                           :skeleton-blob sblob
+                                           :skeleton-sha (b/hex (prim/sha256 sblob))
+                                           :retired-keys retired
+                                           :blob-keys (vec (distinct (concat [raddr gaddr] (sort (keys tree-blobs)) (map addr-of born))))
+                                           :read-seq (:read-seq dr)}
+                                    (some? aegis) (assoc :aegis aegis))))]
+      (release! ra)
+      (if (= "ok" (:status res))
+        (do
+          (st! ra assoc :epoch (:epoch res) :root-key key :value new-value :header header
+               :entries {::root {:key nseal :rec rec :val new-value}} :counts counts :skel skel
+               :imgs (if t {} (select-keys imgs (keys counts)))
+               :orphans nil
+               :last-swap {:branch branch :retired path-retired :blobs (vec (sort (keys upload))) :reclaimed (vec (sort gone))})
+          {:status "ok" :value new-value})
+        (let [roots #{raddr gaddr}]
+          (st! ra update :orphans (fn [o] {:roots (into (set (:roots o)) (filter roots put))
+                                           :blocks (into (set (:blocks o)) (remove roots put))}))
+          res)))))
+
+(defn- write-attempt!
+  "attempt!'s write, by the atom's root kind: a VSNP snapshot of entries (the default), or a block root (cfg :root :block)"
+  [ra dr new-value]
+  (if (block-root? ra) (block-write-attempt! ra dr new-value) (snapshot-write-attempt! ra dr new-value)))
+
+(defn root-header
+  "a block root's own header (256 bytes) as the last deref / swap! read or wrote it — a region of the stamped root
+   blob (eve.net.route STAMPED) — or nil (an unstamped root, or none yet)"
+  [ra]
+  (:header (st ra)))
 
 (defn last-swap
   "what the handle's last committed swap changed: {:branch :retired} the region opening's lists (FORMAT.md §2.9: the

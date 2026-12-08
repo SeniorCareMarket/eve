@@ -151,6 +151,21 @@
     (r/fmap (get-addresses cfg (map route/ref-address refs))
             (fn [blobs] (into {} (map (fn [x] [x (believe cfg (route/ref-seal x) (get blobs (route/ref-address x)) kids)])) refs)))))
 
+(defn fetch-ref-blobs
+  "{reference blob} of every reference — fetch-refs' checks (its XXH3-128 the reference's address, its body's SHA-256
+   the seal, its routes learned), answering the whole stored blob (a stamped root's own header with it: route/parts)"
+  [cfg refs kids]
+  (let [refs (vec (distinct refs))]
+    (doseq [x refs]
+      (when-not (route/ref? x)
+        (throw (ex-info (str "eve.net.blobs: not a reference (written before the 2026-12-07 break?): " (pr-str x))
+                        {:type :old-format :key x}))))
+    (r/fmap (get-addresses cfg (map route/ref-address refs))
+            (fn [blobs] (into {} (map (fn [x] (let [bs (get blobs (route/ref-address x))]
+                                                (believe cfg (route/ref-seal x) bs kids)
+                                                [x bs])))
+                              refs)))))
+
 (defn believe-ref
   "the body of the stored blob bs for the reference x — its XXH3-128 checked against x's address and its body's SHA-256
    against x's seal, its routes learned (kids names the body's seals); throws ex-info {:type :root-mismatch}"

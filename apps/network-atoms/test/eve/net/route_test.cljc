@@ -35,6 +35,32 @@
       (is (= :old-format (type-of (fn [] (route/split [])))))
       (is (= :bad-trailer (type-of (fn [] (route/split [9 0 0 0 2]))))))))
 
+(deftest a-stamped-root-carries-its-own-header-as-a-region
+  (let [body [1 2 3 4 5 6]
+        a1 "000102030405060708090a0b0c0d0e0f"
+        hdr (vec (map (fn [i] (mod (* 7 i) 256)) (range route/HEADER)))
+        bl (route/stamped-blob hdr body [a1])
+        plain (route/blob body [a1])]
+    (testing "header ‖ body ‖ routes ‖ count u32 LE ‖ kind 3"
+      (is (= (+ 256 6 16 4 1) (count bl)))
+      (is (= [1 0 0 0 3] (subvec (vec bl) (- (count bl) 5))))
+      (is (= {:header hdr :body body :routes [a1]} (route/parts bl))))
+    (testing "split, body-of and the seal read a stamped root as they read its plain blob: the header is outside the seal"
+      (is (= (route/split plain) (route/split bl)))
+      (is (= (route/seal-hex body) (route/seal-hex (route/body-of bl))))
+      (is (route/ref-ok? (route/ref-of bl) bl)))
+    (testing "the header is inside the address: another header is another object"
+      (is (not= (route/address-hex plain) (route/address-hex bl)))
+      (is (not= (route/address-hex bl)
+                (route/address-hex (route/stamped-blob (assoc hdr 0 (mod (inc (nth hdr 0)) 256)) body [a1])))))
+    (testing "header-of: the region of a stamped root, nil for a kind-2 blob"
+      (is (= hdr (route/header-of bl)))
+      (is (nil? (route/header-of plain))))
+    (testing "a header that is not 256 bytes is refused, never padded"
+      (is (= :bad-header (type-of (fn [] (route/stamped-blob [1 2 3] body []))))))
+    (testing "a kind-3 blob too short for its header and trailer is :bad-trailer"
+      (is (= :bad-trailer (type-of (fn [] (route/split [9 9 9 0 0 0 0 3]))))))))
+
 (deftest keys-and-references
   (let [bl (route/blob [7 7 7] [])
         r (route/ref-of bl)]
