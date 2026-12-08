@@ -261,22 +261,36 @@
 
 (def SKEL-MAX "the most keys a skeleton names (4 KB of SHAs)" 128)
 
-(defn- skeleton
-  "the skeleton keys of the trees under roots, image-of a key's image (nil: not walked into)"
-  [image-of roots]
-  (loop [level (vec (distinct roots)) seen #{} out []]
+(defn- skeleton-walk
+  "out with the skeleton keys of the trees under roots added breadth first (a key already in out is walked through, not
+   named again), following only the keys follow? admits; image-of a key's image (nil: not walked into)"
+  [image-of roots follow? out]
+  (loop [level (vec (distinct (filter follow? roots))) seen #{} out out named (set out)]
     (if (or (empty? level) (>= (count out) SKEL-MAX))
-      (vec (take SKEL-MAX out))
-      (let [[out seen nxt] (reduce (fn [[out seen nxt] k]
-                                     (if (contains? seen k)
-                                       [out seen nxt]
-                                       (let [img (image-of k) kind (when img (codec/block-kind img)) seen (conj seen k)]
-                                         (case kind
-                                           (:map-root :node) [(conj out k) seen (into nxt (codec/child-keys img))]
-                                           (:vec-root :list-root) [(conj out k) seen nxt]
-                                           [out seen nxt]))))
-                                   [out seen []] level)]
-        (recur nxt seen out)))))
+      out
+      (let [[out seen nxt named]
+            (reduce (fn [[out seen nxt named] k]
+                      (if (contains? seen k)
+                        [out seen nxt named]
+                        (let [img (image-of k) kind (when img (codec/block-kind img)) seen (conj seen k)
+                              out' (if (contains? named k) out (conj out k))]
+                          (case kind
+                            (:map-root :node) [out' seen (into nxt (filter follow? (codec/child-keys img))) (conj named k)]
+                            (:vec-root :list-root) [out' seen nxt (conj named k)]
+                            [out seen nxt named]))))
+                    [out seen [] named] level)]
+        (recur nxt seen out named)))))
+
+(defn- skeleton
+  "the skeleton keys of the trees under roots, image-of a key's image (nil: not walked into): first the swap's changed
+   path — the blocks of path (the swap's branch) the walk reaches through blocks of path — then the rest breadth first,
+   at most SKEL-MAX. A reset's path is its whole tree, so its skeleton is the plain breadth-first one; a swap's puts the
+   blocks it replaced first, so a peer taking the push in reads the changed entry with no GET (WIRE.md §4)"
+  ([image-of roots] (skeleton image-of roots nil))
+  ([image-of roots path]
+   (let [p (set path)
+         first-pass (if (seq p) (skeleton-walk image-of roots (fn [k] (contains? p k)) []) [])]
+     (vec (take SKEL-MAX (skeleton-walk image-of roots (fn [_] true) first-pass))))))
 
 ;; ── the handle's record of the value: its snapshot entries, a collection's by its root key ───────────────────────────
 ;; :entries {map key → {:kb :vb :sk :key :rec :val}} — the entry's key and value serial forms (:kb, :vb; the sort key
@@ -298,10 +312,10 @@
       (let [kb (snap/trunk-bytes k)
             sk (b/hex (prim/xxh3-128 kb))]
         (if (collection? v)
-          (let [{:keys [key rec blocks]} (if-let [t (tree-of ra)]
-                                           ((:encode t) v (:rec h) (fn [x] (contains? (:counts (st ra)) x)))
-                                           (let [[r acc] (codec/encode-rec v (:rec h))] {:key (codec/rec-key r) :rec r :blocks acc}))]
-            {:kb kb :vb (snap/slot key) :sk sk :key key :rec rec :val v :blocks blocks})
+          (let [{:keys [key rec blocks local]} (if-let [t (tree-of ra)]
+                                                 ((:encode t) v (:rec h) (fn [x] (contains? (:counts (st ra)) x)))
+                                                 (let [[r acc] (codec/encode-rec v (:rec h))] {:key (codec/rec-key r) :rec r :blocks acc}))]
+            {:kb kb :vb (snap/slot key) :sk sk :key key :rec rec :val v :blocks blocks :local local})
           {:kb kb :vb (snap/trunk-bytes v) :sk sk :key nil :rec nil :val v})))))
 
 (defn- image-fn
@@ -475,16 +489,20 @@
         changed (filter (fn [[k e]] (not (identical? e (get held k)))) entries)
         upload (apply merge {} (map (fn [[_ e]] (:blocks e)) changed))
         imgs (merge (or (:imgs s) {}) upload)
-        image-of (image-fn ra imgs)
-        kids-of (fn [k] (if-let [img (image-of k)] (codec/child-keys img) []))
+        ;; a host's :encode names the new value's own blocks (:local), the ones its walk cut at and every block beneath
+        ;; them: the tally holds the whole value written, not only what a reader in the slab adopted
+        locals (keep (fn [[_ e]] (:local e)) changed)
+        image-of (let [f (image-fn ra imgs)] (fn [k] (or (get imgs k) (some (fn [l] (l k)) locals) (f k))))
+        ;; an old block's children are the ones the tally counted through it; a new block's, its image's
+        kids-of (fn [k] (or (second (get (:counts s) k)) (if-let [img (image-of k)] (codec/child-keys img) [])))
         old-roots (keep (fn [[k e]] (when (and (:key e) (not (identical? e (get entries k)))) (:key e))) held)
         new-roots (keep (fn [[_ e]] (:key e)) changed)
         [counts born] (hold (or (:counts s) {}) image-of new-roots)
         [counts gone] (let-go counts old-roots)
         [branch path-retired] (path-diff kids-of old-roots new-roots)
-        skel (skeleton image-of (keep :key (vals entries)))
+        skel (skeleton image-of (keep :key (vals entries)) branch)
         sblob (snap/skeleton-blob skel)
-        entries (into {} (map (fn [[k e]] [k (dissoc e :blocks)])) entries)
+        entries (into {} (map (fn [[k e]] [k (dissoc e :blocks :local)])) entries)
         blob (snap/frame (map (fn [[_ e]] [(:kb e) (:vb e)]) (sort-by (fn [[_ e]] (:sk e)) entries)))
         key (b/hex (prim/sha256 blob))
         old-key (:root-key dr)
