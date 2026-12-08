@@ -5,12 +5,13 @@
    Uses ISlabIO protocol for all memory access, sio threaded everywhere.
 
    Uses eve/deftype macro: CLJ protocol names, auto-translated on CLJS."
-  ;; :clje — callees' ^long return tags (alloc/node-i32) resolve in the CALLER's ns on clojerl; take eve.host's `long`.
+  ;; callees' ^long return tags (alloc/node-i32) resolve in the CALLER's ns on clojerl: `long` is eve.host's
+  ;; (HOST-CONTRACT §10).
   (:refer-clojure :exclude [alength unsigned-bit-shift-right volatile! vswap! transient
-                            persistent! conj! bytes #?@(:clje [long])])
+                            persistent! conj! bytes long])
   (:require
    [eve.host :refer [field alength unsigned-bit-shift-right volatile! vswap! transient persistent!
-                     conj! bytes #?@(:clje [long])]]
+                     conj! bytes long]]
    [eve.slab-io :as slab]
    [eve.deftype-proto.alloc :as alloc
     :refer [NIL_OFFSET]]

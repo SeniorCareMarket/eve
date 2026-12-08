@@ -147,6 +147,12 @@
 
 (defn bytes= "Two byte arrays equal, byte for byte." [a b] (eve.host-native/bytes= a b))
 
+(defn illegal-state
+  "The host's illegal-state exception (an operation the value's state refuses: pop on an empty vector), with
+   message msg."
+  [msg]
+  (ex-info msg {:eve/error :illegal-state}))
+
 (defn illegal-argument "The host's illegal-argument exception, with message msg." [msg] (ex-info msg {:eve/error :illegal-argument}))
 
 (defn index-out-of-bounds "The host's index-out-of-bounds exception." [msg] (ex-info (str msg) {:eve/error :index-out-of-bounds}))

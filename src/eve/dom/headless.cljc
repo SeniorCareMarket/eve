@@ -21,7 +21,8 @@
    listener, an animation frame), files the call. take-calls! hands the filed calls to the guest's host, which runs
    each with eve.dom.core/run-callback! after the frame that filed it has returned — as a page's posted callbacks
    arrive after its reply."
-  (:require [clojure.string :as str]
+  (:require [eve.host]
+            [clojure.string :as str]
             [eve.dom.codec :as c]))
 
 ;; ---------------------------------------------------------------------------------------------------------------
@@ -620,7 +621,7 @@
     (dotimes [_ n]
       (let [op (c/r-u8 r)]
         (if (contains? #{c/OP-SET c/OP-CALLQ c/OP-RELEASE c/OP-DEL c/OP-CALLAS} op)
-          (try
+          (eve.host/try-any
             (condp = op
               c/OP-SET (let [o (lookup (c/r-i32 r)) k (c/r-str r) v (read-value r)] (prop-set! o k (arg v)))
               c/OP-CALLQ (let [o (lookup (c/r-i32 r)) k (c/r-str r) args (read-args r)] (call! o k (mapv arg args)))
@@ -630,10 +631,10 @@
               c/OP-DEL (let [o (lookup (c/r-i32 r)) k (c/r-str r)] (swap! o update :props dissoc k))
               c/OP-RELEASE (dotimes [_ (c/r-u32 r)] (let [hd (c/r-i32 r)]
                                                        (when (> hd 2) (swap! st update :objs dissoc hd)))))
-            (catch #?(:clj Throwable :cljs :default :default :default) _
+            (catch _
               (vswap! errors inc)))
           (let [at (c/pos out)]
-            (try
+            (eve.host/try-any
               (condp = op
                 c/OP-GET (let [o (lookup (c/r-i32 r)) k (c/r-str r)]
                            (write-value out (prop-get o k) (not (re-find #"^[A-Z]" k)) 0))
@@ -651,7 +652,7 @@
                              (swap! st assoc :next (+ b k))
                              (write-value out b false 0))
                 (throw (page-error "Error" (str "eve.dom: unknown op " op))))
-              (catch #?(:clj Throwable :cljs :default :default :default) e
+              (catch e
                 (c/seek! out at)
                 (write-error out e)))))))
     (c/patch-u32! out 0 @errors)

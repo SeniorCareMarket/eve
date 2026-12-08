@@ -214,6 +214,12 @@
   [a b]
   (java.util.Arrays/equals ^bytes a ^bytes b))
 
+(defn illegal-state
+  "The host's illegal-state exception (an operation the value's state refuses: pop on an empty vector), with
+   message msg."
+  [msg]
+  (IllegalStateException. ^String msg))
+
 (defn illegal-argument
   "The host's illegal-argument exception, with message msg."
   [msg]

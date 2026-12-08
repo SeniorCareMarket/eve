@@ -1131,17 +1131,11 @@
                  ;; attempt's commit locks; gates the read-wait bound
                  :locks-held (atom false)}
             outcome (binding [*tx* att]
-                      (try
+                      (eve.host/try-any
                         (let [v (f)
                               watches (commit! att)]
                           {:value v :watches watches})
-                        (catch #?(:clj Throwable
-                                  :cljr System.Exception
-                                  :cljs :default
-                                  ;; basilisp's catch names a host class
-                                  :lpy python/Exception
-                                  :default Throwable)
-                               e {:error e})))]
+                        (catch e {:error e})))]
         (if-let [e (:error outcome)]
           (cond (basis-fault-ex? e)
                 (if (>= basis-faults basis-fault-limit)

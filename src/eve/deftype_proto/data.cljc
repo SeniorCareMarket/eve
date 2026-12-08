@@ -713,8 +713,8 @@
       (= ::none h) nil
       :else #?(:cljs nil
                :clje nil
-               :default (do (try (requiring-resolve 'eve.flat.freeze/deliver-flat)
-                                 (catch #?(:cljd dynamic :cljr Exception :lpy python/BaseException :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))
+               :default (do (eve.host/try-any (requiring-resolve 'eve.flat.freeze/deliver-flat)
+                                 (catch _ nil))
                             (let [h @flat-of-hook]
                               (if (fn? h) h (do (reset! flat-of-hook ::none) nil))))))))
 

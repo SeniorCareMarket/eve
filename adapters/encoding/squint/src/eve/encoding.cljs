@@ -70,6 +70,12 @@
            true
            (if (not= (aget a i) (aget b i)) false (recur (inc i)))))))
 
+(defn illegal-state
+  "The host's illegal-state exception (an operation the value's state refuses: pop on an empty vector), with
+   message msg."
+  [msg]
+  (js/Error. msg))
+
 (defn illegal-argument
   "The host's illegal-argument exception, with message msg."
   [msg]

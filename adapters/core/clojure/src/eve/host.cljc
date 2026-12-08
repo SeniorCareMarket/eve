@@ -172,6 +172,40 @@
   (let [root (if (:ns &env) 'default #?(:cljs 'default :default 'Object))]
     `(clojure.core/extend-protocol ~proto nil ~@impls ~root ~@impls)))
 
+(defn catch-class
+  "The class a catch clause names on this host for kind :any (everything a throw can raise: Throwable, JavaScript's
+   :default, Python's BaseException, the CLR's Exception, Go's any, jank's object_ref), :exception (the host's
+   Exception: java.lang.Exception, Python's Exception; :any's elsewhere) or :unsupported (the host's
+   unsupported-operation error, UnsupportedOperationException; :any's elsewhere). cljs? is a ClojureScript compile
+   (its macros run in its compiler's Clojure, so this file's reader feature is not the target's)."
+  [kind cljs?]
+  (if cljs?
+    :default
+    (case kind
+      :exception #?(:cljs :default :cljr 'Exception :lpy 'python/Exception :glj 'go/any
+                    :jank 'jank.runtime.object_ref :default 'Exception)
+      :unsupported #?(:cljs :default :cljr 'Exception :lpy 'python/BaseException :glj 'go/any
+                      :jank 'jank.runtime.object_ref :default 'UnsupportedOperationException)
+      #?(:cljs :default :cljr 'Exception :lpy 'python/BaseException :glj 'go/any
+         :jank 'jank.runtime.object_ref :default 'Throwable))))
+
+(defmacro try-any
+  "(try-any body... (catch e handler...) (finally ...)): try whose catch clauses name no class, the shared code's
+   catch: (catch e ...) catches everything thrown (catch-class :any), (catch :exception e ...) the host's Exception,
+   (catch :unsupported e ...) its unsupported-operation error. The root class of what a host throws is a host fact,
+   so the shared code names a kind and the host its class."
+  [& forms]
+  (let [cljs? (boolean (:ns &env))]
+    (cons 'try
+          (map (fn [f]
+                 (if (and (seq? f) (= 'catch (first f)))
+                   (let [[_ a & more] f]
+                     (if (keyword? a)
+                       (list* 'catch (catch-class a cljs?) more)
+                       (list* 'catch (catch-class :any cljs?) a more)))
+                   f))
+               forms))))
+
 (defmacro field
   "(field x f): the value of field f of x, a type's instance — (.-f x) on every host whose analyzer reads a field
    so (the JVM's, ClojureScript's, babashka's, ...); on jank the completion's read by name (jank's (.-f x) is C++

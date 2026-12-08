@@ -157,6 +157,12 @@
        (loop [i 0]
          (if (>= i (alength a)) true (if (not= (aget a i) (aget b i)) false (recur (inc i)))))))
 
+(defn illegal-state
+  "The host's illegal-state exception (an operation the value's state refuses: pop on an empty vector), with
+   message msg."
+  [msg]
+  (ex-info msg {:eve/illegal-state true}))
+
 (defn illegal-argument [msg] (ex-info msg {:eve/illegal-argument true}))
 (defn index-out-of-bounds [msg] (ex-info msg {:eve/index-out-of-bounds true}))
 

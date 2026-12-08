@@ -18,7 +18,8 @@
    Members of one atom domain (a network atom's replicas, the disk rung's
    processes) share that domain's own block format instead: that is the
    domain, not the wire."
-  (:require [eve.flat.chunk :as chunk]
+  (:require [eve.host]
+            [eve.flat.chunk :as chunk]
             [eve.deftype-proto.data :as d]
             [eve.flat.source :as source]
             #?(:cljs [eve.flat.pack-plain :as pack-plain])))
@@ -77,5 +78,5 @@
   "Can v cross a wire (it holds no host object)?"
   [v]
   (and (data? v)
-       (try (encode v) true
-            (catch #?(:cljs :default :lpy python/Exception :default Throwable) _ false))))
+       (eve.host/try-any (encode v) true
+            (catch _ false))))

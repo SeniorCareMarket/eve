@@ -14,7 +14,8 @@
    host-independent contract of FORMAT-V1 §2–5 — one value packs to the
    same bytes on the JVM and on Node (X1.2)."
   (:refer-clojure :exclude [bytes])
-  (:require #?(:clje [eve.host :refer [long double shorts ints longs floats doubles objects booleans]])
+  (:require [eve.host]
+            #?(:clje [eve.host :refer [long double shorts ints longs floats doubles objects booleans]])
             [eve.codec :as codec]
             [eve.encoding :as enc]
             #?(:clj [eve.crypto :as crypto]
@@ -531,8 +532,8 @@
   [xs]
   (mapv second (sort-by first d/compare-bytes
                         (#?(:jolt mapv :default map)
-                         (fn [x] [(try (key-bytes x)
-                                       (catch #?(:clj Throwable :cljs :default :lpy python/BaseException :cljr Exception :clje _ :default Throwable) _
+                         (fn [x] [(eve.host/try-any (key-bytes x)
+                                       (catch _
                                          (utf8-bytes (pr-str x)))) x]) xs))))
 
 (defn- shaped-keys
@@ -1595,7 +1596,7 @@
     (map? rep)
     (if-let [ks (shaped-keys rep)]
       (write-map-node! w cx (get (:shapes cx) [nil ks]) rep)
-      (let [es (mapv (fn [[k v]] [(try (key-bytes k) (catch #?(:clj Throwable :cljs :default :lpy python/BaseException :cljr Exception :clje _ :default Throwable) _ nil)) k v]) rep)
+      (let [es (mapv (fn [[k v]] [(eve.host/try-any (key-bytes k) (catch _ nil)) k v]) rep)
             es (sort (fn [a b] (if (and (first a) (first b))
                                  (d/compare-bytes (first a) (first b))
                                  (compare (pr-str (second a)) (pr-str (second b))))) es)
@@ -1757,11 +1758,11 @@
                     (let [out (fio/chunk-bytes (fio/buf-chunk w padded))
                           ctx (header-ctx out false)
                           hqv (int (or hq
-                                       (try (node-hasheq* ctx root)
-                                            (catch #?(:clj Throwable :cljs :default :lpy python/BaseException :cljr Exception :clje _ :default Throwable) _ nil))
+                                       (eve.host/try-any (node-hasheq* ctx root)
+                                            (catch _ nil))
                                        -2147483648))
-                          dg (try (handle-digest ctx root)
-                                  (catch #?(:clj Throwable :cljs :default :lpy python/BaseException :cljr Exception :clje _ :default Throwable) _ nil))]
+                          dg (eve.host/try-any (handle-digest ctx root)
+                                  (catch _ nil))]
                       (fio/buf-patch-u32 w 32 hqv)
                       (when dg
                         (fio/buf-seek w 36)
@@ -2404,8 +2405,8 @@
     (flat-handle? b) (if (sister-value? b) (= b a) (node-equiv (handle-ctx b) (handle-off b) a))
     (and (not (coll? a)) (not (coll? b))
          (not (host-bytes? a)) (not (host-bytes? b)))
-    (let [ba (try (flat-bytes-of-plain a) (catch #?(:clj Throwable :cljs :default :lpy python/BaseException :cljr Exception :clje _ :default Throwable) _ nil))
-          bb (try (flat-bytes-of-plain b) (catch #?(:clj Throwable :cljs :default :lpy python/BaseException :cljr Exception :clje _ :default Throwable) _ nil))]
+    (let [ba (eve.host/try-any (flat-bytes-of-plain a) (catch _ nil))
+          bb (eve.host/try-any (flat-bytes-of-plain b) (catch _ nil))]
       (if (and ba bb) (enc/bytes= ba bb) (= a b)))
     (host-bytes? a)
     (and (host-bytes? b) (enc/bytes= a b))
@@ -2522,12 +2523,12 @@
   (or (when (and (== off (.-root ctx)) (some? (.-rdigest ctx)))
         ;; the root recipe (R12): the digest latched at pack time
         (.-rdigest ctx))
-      (try (let [out (fio/buf 4)]
+      (eve.host/try-any (let [out (fio/buf 4)]
              (flat-emit! ctx off out)
              ;; cljs: hash the writer's prefix in place (no copy, no byte-vec)
              (sha-vec #?(:cljs (.subarray (fio/buf-raw out) 0 (fio/buf-pos out))
                          :default (buf-bytes-out out))))
-           (catch #?(:clj Throwable :cljs :default :lpy python/BaseException :cljr Exception :clje _ :default Throwable) _ nil))))
+           (catch _ nil))))
 
 ;; --- read-value --------------------------------------------------------
 
@@ -2557,7 +2558,7 @@
 (defn eve-digest
   "Eve's content digest of a plain value, or nil when it has none."
   [v]
-  (try (sha-vec (flat-bytes-of-plain v)) (catch #?(:clj Throwable :cljs :default :lpy python/BaseException :cljr Exception :clje _ :default Throwable) _ nil)))
+  (eve.host/try-any (sha-vec (flat-bytes-of-plain v)) (catch _ nil)))
 
 (defn- emit-i32le [out v]
   (fio/buf-u8 out (bit-and v 0xFF)) (fio/buf-u8 out (bit-and (bit-shift-right v 8) 0xFF))
@@ -2860,10 +2861,10 @@
     :else (let [bs (flat-bytes-of-plain x)] (fio/buf-bytes out bs 0 (byte-len bs)))))
 
 (defn- row-digest-of [h]
-  (try (let [out (fio/buf 4)]
+  (eve.host/try-any (let [out (fio/buf 4)]
          (emit-flat-any! out h)
          (sha-vec (buf-bytes-out out)))
-       (catch #?(:clj Throwable :cljs :default :lpy python/BaseException :cljr Exception :clje _ :default Throwable) _ nil)))
+       (catch _ nil)))
 
 (defn- vec-rep-of [ctx off]
   (mapv (fn [i] (rep-of (elem-at ctx off i))) (range (elem-count ctx off))))
@@ -7172,12 +7173,12 @@
   "Run an append thunk; nil when it overflowed the u16 target, in which
    case the caller re-packs instead."
   [thunk]
-  (try (thunk)
+  (eve.host/try-any (thunk)
        ;; :cljs :default, as in eve.dataset.batch: cljs.core/ExceptionInfo
        ;; names nothing an SCI host evaluating this file can resolve,
        ;; and the body already discriminates on the ex-data type and
        ;; rethrows everything else.
-       (catch #?(:jank Throwable :clj clojure.lang.ExceptionInfo :cljs :default :lpy basilisp.lang.exception/ExceptionInfo :cljr clojure.lang.ExceptionInfo :clje _) e
+       (catch e
          (if (= ::append-overflow (:type (ex-data e)))
            nil
            (throw e)))))
@@ -7236,10 +7237,10 @@
                           ;; new keys node: a VEC over old key offsets + the
                           ;; new one, in canonical order of key bytes
                           pairs (sort-by first d/compare-bytes
-                                         (conj (mapv (fn [i e] [(try (key-bytes e) (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ (utf8-bytes (pr-str e))))
+                                         (conj (mapv (fn [i e] [(eve.host/try-any (key-bytes e) (catch _ (utf8-bytes (pr-str e))))
                                                                 (nth (child-offsets-of ctx ko) i)])
                                                      (range n) old-elems)
-                                               [(try (key-bytes v) (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ (utf8-bytes (pr-str v)))) eo]))
+                                               [(eve.host/try-any (key-bytes v) (catch _ (utf8-bytes (pr-str v)))) eo]))
                           keys-off (append-vec-node w (mapv second pairs))
                           s (fio/buf-pos w)]
                       (fio/buf-u8 w 0x24) (fio/buf-varint w (inc n)) (fio/buf-off w keys-off)
@@ -7251,10 +7252,7 @@
   (let [ctx (handle-ctx h) off (handle-off h) t (tag-at ctx off) vr (to-rep v)
         n (elem-count ctx off)]
     (cond
-      (or (< i 0) (> i n)) (throw #?(:cljs (js/Error. (str i))
-                    :cljr (IndexOutOfRangeException. (str i))
-                    :clje (ex-info (str i) {})
-                    :default (IndexOutOfBoundsException. (str i))))
+      (or (< i 0) (> i n)) (throw (enc/index-out-of-bounds (str i)))
       (== i n) (cons-flat h v)
       (== t 0x22)
       (or (when (appendable? ctx vr)
@@ -7272,11 +7270,7 @@
       (== t 0x22)
       (let [offs (child-offsets-of ctx off)]
         (if (empty? offs)
-          (throw #?(:jank (ex-info "Can't pop empty vector" {})
-                    :cljs (js/Error. "Can't pop empty vector")
-                    :cljr (InvalidOperationException. "Can't pop empty vector")
-                    :clje (ex-info "Can't pop empty vector" {})
-                    :default (IllegalStateException. "Can't pop empty vector")))
+          (throw (enc/illegal-state "Can't pop empty vector"))
           (or (append-attempt
                (fn [] (let [w (grown-buf ctx)
                             root (append-vec-node w (pop offs))]
@@ -7285,11 +7279,7 @@
       (== t 0x25)
       (let [offs (child-offsets-of ctx off)]
         (if (empty? offs)
-          (throw #?(:jank (ex-info "Can't pop empty list" {})
-                    :cljs (js/Error. "Can't pop empty list")
-                    :cljr (InvalidOperationException. "Can't pop empty list")
-                    :clje (ex-info "Can't pop empty list" {})
-                    :default (IllegalStateException. "Can't pop empty list")))
+          (throw (enc/illegal-state "Can't pop empty list"))
           (or (append-attempt
                (fn [] (let [w (grown-buf ctx)
                             root (write-offsets-node! w 0x25 #(fio/buf-varint w (dec (count offs))) (subvec offs 1))]
