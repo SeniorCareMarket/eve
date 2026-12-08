@@ -145,8 +145,9 @@ the trees behind it are immutable and structurally shared.
 
 Eve maps and sets are 32-way branching HAMTs with bitmap-indexed nodes:
 
-- **Hash:** Murmur3_x86_32 over the key's encoded bytes (`eve.hamt-util/portable-hash-bytes`, through `eve.int32`) —
-  the same 32-bit result on every host, so every host builds the same tree shape.
+- **Hash:** `eve.hamt-util/key-hash` — the int32 fold (`fold-hash-int`) of XXH3-128 over the key's encoded bytes
+  (2026-12-08; Murmur3 before, a V2 domain) — the same 32-bit result on every host, so every host builds the same tree
+  shape.
 - **Node types:** bitmap nodes (sparse 32-way branch) and collision nodes (one hash, several keys).
 - **Structural sharing:** updating one key allocates O(log32 N) new nodes along the root-to-leaf path; the rest of
   the tree is shared with the previous version.
@@ -211,7 +212,7 @@ atoms**; each meta-atom (`eve.atom/meta-atom`) is a named atom too. The `.root` 
 
 | Region | Size | Purpose |
 |---|---|---|
-| Header | 64 B | magic (`ROOT` V2 = `0x524F4F55`), root pointer, epoch counter, hold and in-flight words, tally word (byte 32) |
+| Header | 64 B | magic (V3 = `0x524F4F56`; a V2 `0x524F4F55` domain navigates by Murmur3 and is refused), root pointer, epoch counter, hold and in-flight words, tally word (byte 32) |
 | Worker registry | 6,144 B | 256 slots × 24 B (status, current epoch, heartbeat lo/hi, worker id) |
 | Atom table header | 64 B | magic (`ATOM`), table metadata |
 | Atom table | 2,048 B | 256 slots × 8 B (root pointer, FNV-1a hash of the name) |

@@ -197,7 +197,7 @@
 (defn hash-record [r]
   ;; Type identity is part of the content; metadata never is. Canonical key
   ;; bytes, NOT host hash, are identical on every host and independent of slab offsets.
-  (hu/portable-hash-bytes (codec/encode-key (canonical r))))
+  (hu/key-hash (codec/encode-key (canonical r))))
 
 (defn print-record [r]
   (str "#" (type-key r)

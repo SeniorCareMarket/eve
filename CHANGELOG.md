@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Fixed: `transfer!` (and `transfer-direct!`, `place-image!`, the stream transfer) left the superseded root to the
+  host GC.** Each answered its atom and dropped `swap!`'s answer, a view pinning the new root's epoch, which is the
+  epoch the commit stamps the superseded root with. So the flush could not free that root until the GC collected the
+  dropped view. `eve.flat.transfer-test` :153/:167 read `[2 0 0 0 0 0]` for `[2 1 0 0 0 0]` at every pin since the
+  view landed (re-derived at `c122cbcf`). New: `eve.atom/swap-unanswered!`, swap! without the answer (the registry's
+  own `answer? false` write), which these writers now use.
+- **Added: the xxh3 feature (`eve.xxh3`, adapters/xxh3) — a host XXH3-128 on the JVM and babashka.** Every host row
+  carries `adapters/xxh3/portable` (nil: eve.hamt-util's portable XXH3-128 serves); `:jvm` and `:bb` carry
+  `adapters/xxh3/jvm` before it, XXH3-128 over 64-bit longs, which eve.hamt-util registers at load through
+  `register-xxh3-128-impl!` over its own secret. Gated by `test/eve/xxh3_kat_test.cljc` (the reference digests, and
+  the portable digest byte for byte on every length path). key-hash: JVM 11,032 -> 191 ns/key, babashka 172 -> 10.6
+  µs/key. An adopter composing its own classpath adds `adapters/xxh3/portable/src` (and, on a JVM,
+  `adapters/xxh3/jvm/src`): eve.hamt-util requires `eve.xxh3`. `eve.hamt-util/xxh3-128-portable` is public (the
+  reference the slot is held to).
+- **Changed (disk format): eve's tries navigate by XXH3-128 — domain format V3.** A map's and a set's trie, the
+  sorted treap's priorities, a record's hash and a binary's hash are `eve.hamt-util/key-hash`: the int32 fold
+  (`fold-hash-int`) of XXH3-128 over the key's EVE bytes, one definition on every host — the number ValueScript's
+  `hash` answers for the same scalar. They were Murmur3_x86_32 (`portable-hash-bytes`). Operator ruling 2026-12-07:
+  "Murmur doesn't wait for me. Murmur is a facade for clojure only. We use xxh3-128 everywhere except shim like
+  compat." Murmur3 remains only behind Clojure's own `hash` of a collection (`hash-ordered-coll` /
+  `hash-unordered-coll`, `Murmur3/hashLong` in eve.numeric's hasheq). A disk domain now carries root magic V3
+  (`0x524F4F56`); a V2 domain (`0x524F4F55`, written before this) is **refused by name** at open
+  (`:eve.atom/murmur-domain`), before any slab is mapped and without writing a byte — never misread. There is no
+  migration. ValueScript's `vs.base.atom` (its eve disk participant) still writes V2 with Murmur3, so eve and VS
+  refuse each other's domains until it moves too.
 - **Changed: an atom is a block (FORMAT-DECISIONS §13).** Every atom made from now on — in-process or on disk, named
   or anonymous — is one class-0 (32-byte) slab block of its domain (`+0` kind `0x21`, `+4` the root pointer, `+8`
   its name's FNV-1a hash), so nothing bounds a domain's atoms but its slab: the 255-atom cap of the root's slot

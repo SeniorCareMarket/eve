@@ -380,7 +380,7 @@
      (mem/-store-i32! root-r (d/atom-slot-offset s d/ATOM_SLOT_PTR_OFFSET) alloc/NIL_OFFSET)
      (mem/-store-i32! root-r (d/atom-slot-offset s d/ATOM_SLOT_HASH_OFFSET) 0))
   ;; the region's store is fenced: everything above is visible before it
-   (mem/-store-i32! root-r d/ROOT_MAGIC_OFFSET d/ROOT_MAGIC_V2)
+   (mem/-store-i32! root-r d/ROOT_MAGIC_OFFSET d/ROOT_MAGIC_V3)
    root-r))
 
 ;; ---------------------------------------------------------------------------
@@ -861,10 +861,16 @@
     (loop [i 0]
       (let [magic (mem/-load-i32 root-r d/ROOT_MAGIC_OFFSET)]
         (cond
-          (== magic d/ROOT_MAGIC_V2) nil
+          (== magic d/ROOT_MAGIC_V3) nil
+          ;; a V2 domain's tries navigate by Murmur3: refused by name, before any slab is mapped (data.cljc V3)
+          (== magic d/ROOT_MAGIC_V2)
+          (throw (ex-info (str "mmap-atom: " base-path " is a V2 domain (tries navigated by Murmur3); this build's"
+                               " tries navigate by XXH3-128 (V3) — refused, not read: its keys would be misplaced")
+                          {:type :eve.atom/murmur-domain :base-path base-path
+                           :expected d/ROOT_MAGIC_V3 :actual magic}))
           (not (zero? magic))
           (throw (ex-info "mmap-atom: root file has wrong magic (old format?)"
-                          {:expected d/ROOT_MAGIC_V2 :actual magic}))
+                          {:expected d/ROOT_MAGIC_V3 :actual magic}))
           (> (- (proc/now-ms) t0) d/HEARTBEAT_TIMEOUT_MS)
           (throw (ex-info "mmap-atom: the domain's creator never finished writing its root"
                           {:base-path base-path}))
@@ -2485,6 +2491,17 @@
 
 (defn- atom-domain-state [a]
   (-domain-state a))
+
+(defn swap-unanswered!
+  "swap! for a writer that does not keep the answer: (apply f current args) committed exactly as swap! commits it,
+   answering nil. swap!'s answer is a view of the new root holding a pin at its epoch until the host GC ends it, and
+   the commit's superseded root is stamped at that same epoch, so while an unkept answer waits for the GC the flush
+   cannot free what the write let go (eve.flat.transfer-test's first-transfer residual read [2 0 ...] for
+   [2 1 ...]: the fresh domain's superseded block, kept by transfer!'s discarded answer). This builds no answer
+   (mmap-swap!'s answer? false, as the registry's own writes are), so the commit's flush frees it."
+  [a f & args]
+  (mmap-swap! (-domain-state a) (-atom-slot-idx a) f (vec args) false false)
+  nil)
 
 (defn persistent?
   "True for a value inside an atom: slab-backed, rooted in a domain (built in

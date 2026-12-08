@@ -177,7 +177,7 @@
     (enc/arraycopy (nth r 0) (nth r 1) out (+ 3 k) n)
     out))
 
-(defn- bin-hash [b] (hu/portable-hash-bytes (scalar-bytes b)))
+(defn- bin-hash [b] (hu/key-hash (scalar-bytes b)))
 
 (defn- bin-hex [^Bin b]
   (let [hx "0123456789abcdef"]

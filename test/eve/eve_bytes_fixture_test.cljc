@@ -162,9 +162,9 @@
             (str "decode " bytes))))))
 
 (deftest key-hash-fixtures
-  (testing "Murmur3_x86_32 over the key bytes is the HAMT hash on every host"
+  (testing "eve.hamt-util/key-hash — the int32 fold of XXH3-128 over the key bytes — is the HAMT hash, the same number on every host"
     (doseq [{:keys [value bytes hash]} (filter :hash (read-fixtures))]
-      (is (= hash (hu/portable-hash-bytes (hex->bytes bytes)))
+      (is (= hash (hu/key-hash (hex->bytes bytes)))
           (str "hash of " (pr-str value))))))
 
 (defn- bytes-length [b] #?(:cljs (field b length) :default (alength ^bytes b)))

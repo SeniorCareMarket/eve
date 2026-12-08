@@ -875,7 +875,8 @@
      "transfer! over the stream (STREAM-PLAN S1 form): a slab value or
       an Eve atom's committed value is streamed out of its home domain
       and placed into Eve atom a; anything else is stored by a plain
-      swap!. Returns a."
+      write. Returns a. Its writes build no answer (ea/swap-unanswered!): an
+      unkept answer's view pin would hold the superseded root until the GC."
      [a x]
      (when (nil? a)
        (refuse! :no-atom "stream-transfer! wants an Eve atom, got nil" {}))
@@ -885,13 +886,13 @@
              (let [sent (ea/read-pinned x (fn [v] (when (satisfies? d/IEveRoot v)
                                                    (send v))))]
                (if sent
-                 (swap! a (fn [_] (receive-value d/*domain-sio* (:bytes sent)
+                 (ea/swap-unanswered! a (fn [_] (receive-value d/*domain-sio* (:bytes sent)
                                                  {:check? true :digest-trust :trusted})))
-                 (swap! a (fn [_] @x))))
+                 (ea/swap-unanswered! a (fn [_] @x))))
              (satisfies? d/IEveRoot x)
              (let [sent (send x)]
-               (swap! a (fn [_] (receive-value d/*domain-sio* (:bytes sent)
+               (ea/swap-unanswered! a (fn [_] (receive-value d/*domain-sio* (:bytes sent)
                                                {:check? true :digest-trust :trusted}))))
              :else
-             (swap! a (fn [_] x)))
+             (ea/swap-unanswered! a (fn [_] x)))
        a)))

@@ -239,9 +239,12 @@ scratch reuse among eve's divergences from the memory model.
 
 ### Hash Function
 
-Murmur3_x86_32 (seed 0) over the key's encoded bytes (`eve.hamt-util/portable-hash-bytes`), its 32-bit arithmetic
-through `eve.int32` — identical on every host, so every host builds the same trie. The input is the key's EVE bytes,
-not the host's Clojure hash (which `hasheq` of an eve collection still answers, HOST-CONTRACT §8.11).
+`eve.hamt-util/key-hash`: the int32 fold (`fold-hash-int`, the XOR of the digest's four big-endian u32 words) of
+XXH3-128 (seed 0, default secret; `key-hash-bytes`) over the key's encoded bytes — identical on every host, so every
+host builds the same trie, and the number ValueScript's `hash` answers for the same scalar. The input is the key's EVE
+bytes, not the host's Clojure hash (which `hasheq` of an eve collection still answers, HOST-CONTRACT §8.11: Murmur3
+survives only there, as Clojure's compatibility facade). Until 2026-12-08 the trie hash was Murmur3_x86_32
+(`portable-hash-bytes`); a domain written then carries the V2 root magic and is refused by name, never misread.
 
 ### Trie Navigation
 
@@ -379,7 +382,7 @@ Offset    Size      Region
 
 | Offset | Field | Description |
 |---|---|---|
-| 0 | MAGIC | `0x524F4F55` (V2) |
+| 0 | MAGIC | `0x524F4F56` (V3: tries by XXH3-128; a V2 `0x524F4F55` domain, tries by Murmur3, is refused) |
 | 4 | ATOM_PTR | legacy root pointer (V1) |
 | 8 | EPOCH | the domain's epoch counter |
 | 12 | WORKER_REG_OFFSET | byte offset to the worker registry |

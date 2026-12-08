@@ -2,8 +2,19 @@
   "Shared utilities for EVE HAMT data structures (map and set).
 
    Contains:
-   - portable-hash-bytes: Murmur3_x86_32 hash producing identical output on
-     every host, used for HAMT trie navigation.
+   - key-hash: THE trie navigation hash (map, set, the sorted treap's
+     priority, a record's and a binary's hash): the int32 fold
+     (fold-hash-int) of the key bytes' XXH3-128 (key-hash-bytes). One
+     definition; the node format's 32-bit hash column holds it. Operator
+     ruling 2026-12-07: \"A block's hash is XXH3-128 everywhere (eve, VSv1
+     and VSv2); a 32-bit hash is only a truncated view of it, kept for
+     cohost.\" Domains written before it navigated by Murmur3 and are
+     refused by name (eve.deftype-proto.data/ROOT_MAGIC_V3).
+   - portable-hash-bytes: Murmur3_x86_32 over bytes. NOT eve's hash and no
+     trie navigates by it (2026-12-08); no eve source calls it. It stays a
+     named definition for eve.int32's conformance workload
+     (test/eve/hamt_util_test.cljc) and because ValueScript's
+     toolchain/eve-kernel names it in the set it leaves out of the kernel.
    - xxh3-128-bytes: eve's hash — XXH3-128 over canonical serialized bytes.
      One portable implementation (32-bit limb arithmetic) producing
      identical output on every host; no host hash function is involved.
@@ -23,16 +34,20 @@
    A host-native xxh3-128 may be plugged in through the adapter slot
    (register-xxh3-128-impl!) only after it has passed the KAT suite in
    test/eve/xxh3_kat_test.cljc on that host — identity is proven by
-   measurement, never assumed."
+   measurement, never assumed. The xxh3 feature (eve.xxh3, adapters/xxh3)
+   is that slot's adapter: where its root has one (adapters/xxh3/jvm, the
+   JVM and babashka) this namespace registers it at load over its own
+   secret; the inbuilt root's is nil and the portable one serves."
   (:refer-clojure :exclude [aget aset alength bytes long reset!])
   (:require [eve.host :refer [aget aset alength bytes long reset! const-bytes]]
             [eve.encoding :as enc]
-            [eve.int32 :as i32]))
+            [eve.int32 :as i32]
+            [eve.xxh3 :as host-xxh3]))
 
 ;;=============================================================================
 ;; Portable Murmur3_x86_32 hash — identical output on every host
 ;;=============================================================================
-;; Used for HAMT trie navigation so every host produces the same tree shape.
+;; Retired from trie navigation 2026-12-08 (key-hash below is the trie's hash).
 ;; Input: serialized key bytes (Uint8Array on CLJS, byte[] on JVM, the host's
 ;; byte array elsewhere — signed or unsigned elements both read correctly).
 
@@ -42,8 +57,9 @@
   (bit-and (aget buf i) 0xFF))
 
 (defn portable-hash-bytes
-  "Murmur3_x86_32 hash (seed=0) of byte array.
-   Returns int32, identical on every host. Primitive-hinted (2026-11-05, jvm-heap-grade
+  "Murmur3_x86_32 hash (seed=0) of byte array — not eve's hash: no trie
+   navigates by it since 2026-12-08 (key-hash does). Returns int32, identical
+   on every host. Primitive-hinted (2026-11-05, jvm-heap-grade
    step 3): boxed, this was ~175-215 ns over 6 key bytes on the JVM."
    [^bytes buf]
   (let [len     (alength buf)
@@ -632,7 +648,7 @@
         (put-byte! out (+ (* w 4) 3) (mod x 256))))
     out))
 
-(defn- xxh3-128-portable
+(defn xxh3-128-portable
   "Portable XXH3-128 (seed 0, default secret) of a byte array.
    Returns the 16-byte digest as a fresh platform byte array
    (byte[] on JVM, Uint8Array on CLJS), big-endian, high word first."
@@ -658,6 +674,11 @@
   [f]
   (reset! xxh3-128-native-impl f))
 
+;; the xxh3 feature's host XXH3-128, over this namespace's secret (one
+;; definition of it); nil on the inbuilt root
+(when-let [over host-xxh3/xxh3-128-over]
+  (register-xxh3-128-impl! (over xxh3-secret)))
+
 (defn xxh3-128-bytes
   "eve's hash of a byte array: XXH3-128, seed 0, default secret.
    Returns 16 big-endian digest bytes, identical on JVM and CLJS."
@@ -677,6 +698,16 @@
   [hb]
   (i32/i32 (xor32 (xor32 (read-u32be hb 0) (read-u32be hb 4))
                   (xor32 (read-u32be hb 8) (read-u32be hb 12)))))
+
+(defn key-hash
+  "THE trie navigation hash of serialized key bytes: the int32 fold
+   (fold-hash-int) of their XXH3-128 (key-hash-bytes). The map's and set's
+   nodes hold it in their 32-bit hash column, the sorted treap orders by it,
+   and it is a record's and a binary's hash — one definition, the same int32
+   on every host, and the same number ValueScript's `hash` answers for a
+   scalar (program_runtime.vs fold_wide over the same digest)."
+  [buf]
+  (fold-hash-int (key-hash-bytes buf)))
 
 ;;=============================================================================
 ;; Bitwise HAMT helpers — shared across map and set

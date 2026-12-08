@@ -417,6 +417,16 @@
 
 (def ^:const ROOT_MAGIC_V2 0x524F4F55)       ;; bumped from 0x524F4F54
 
+;; V3 (2026-12-08): the domain's tries navigate by eve.hamt-util/key-hash — the int32
+;; fold of the key bytes' XXH3-128 — where V2's navigated by Murmur3_x86_32
+;; (portable-hash-bytes). The layout is V2's byte for byte; only what the node
+;; hash column (and the sorted treap's priority, a record's hash) holds changed,
+;; so a V2 domain read by this build would misplace every key. It is refused by
+;; name, never misread and never written (eve.atom/await-domain-root! checks the
+;; magic before any slab is mapped). Operator ruling 2026-12-07: "Murmur is a
+;; facade for clojure only. We use xxh3-128 everywhere except shim like compat."
+(def ^:const ROOT_MAGIC_V3 0x524F4F56)       ;; 'ROOV': bumped from V2 0x524F4F55
+
 ;; Atom table header starts right after the worker registry
 (def ^:const ATOM_TABLE_HEADER_START (+ ROOT_SAB_HEADER_SIZE WORKER_REGISTRY_SIZE))
 (def ^:const ATOM_TABLE_HEADER_SIZE 64)

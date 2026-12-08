@@ -42,6 +42,7 @@
             [eve.net.bytes :as b]
             [eve.net.json :as json]
             [eve.net.presign :as presign]
+            [eve.net.route :as route]
             [eve.net.run :as r]))
 
 ;; ---------------------------------------------------------------------------
@@ -113,7 +114,7 @@
   "The wire's config for the gateway's own store I/O — with :gak when its clients encrypt their blobs (eve.net.blobs):
    the gateway, a member holding the domain, reads and writes the same blobs they do."
   [g]
-  (select-keys g [:endpoint :domain-id :api-key :gak]))
+  (select-keys g [:endpoint :domain-id :api-key :gak :routes]))
 
 (defn- run [g step] (r/run (:sp g) step))
 
@@ -131,19 +132,18 @@
 (def ^:private BLOCKS-MAX "blocks kept by key (content-addressed: a kept block is never stale)" 100000)
 
 (defn- keep-blocks!
-  "Blocks (key → bytes) kept for the next decode — emptied past BLOCKS-MAX."
+  "Blocks (seal → body) kept for the next decode — emptied past BLOCKS-MAX."
   [g blocks]
   (clojure.core/swap! (:blocks g) (fn [m] (merge (if (> (count m) BLOCKS-MAX) {} m) blocks))))
 
 (defn- store!
-  "The blocks the store does not hold yet (by this gateway's knowledge: it deletes nothing) put there."
-  [g blocks]
+  "The blobs ({address blob}) the store does not hold yet (by this gateway's knowledge: it deletes nothing) put there."
+  [g bs]
   (let [known @(:known g)
-        missing (into {} (remove (fn [[k _]] (contains? known k))) blocks)]
+        missing (into {} (remove (fn [[k _]] (contains? known k))) bs)]
     (when (seq missing)
-      (run g (blobs/upload-blocks (cfg g) missing))
-      (clojure.core/swap! (:known g) into (keys missing))
-      (keep-blocks! g missing))))
+      (run g (blobs/upload-blobs (cfg g) missing))
+      (clojure.core/swap! (:known g) into (keys missing)))))
 
 (defn- seen
   "The view of value v this gateway serves: {:value :key :blob :epoch} — the one it last saw when v is that one, else v's
@@ -152,8 +152,10 @@
   (let [c (get-in @(:st g) [:atoms aid :seen])]
     (if (and c (= v (:value c)))
       c
-      (let [{:keys [blob key blocks]} (na/snapshot (or v {}))
-            _ (store! g (assoc blocks key blob))
+      (let [{:keys [blob key blobs blocks routes]} (na/snapshot (or v {}))
+            _ (blobs/learn! (cfg g) routes)
+            _ (store! g (assoc blobs (route/ref-address key) blob))
+            _ (keep-blocks! g blocks)
             c {:value v :key key :blob blob :epoch (inc (or (:epoch c) 0))}]
         (clojure.core/swap! (:st g) assoc-in [:atoms aid :seen] c)
         c))))
@@ -200,8 +202,8 @@
         new-key (get req "new_key")]
     (cond
       (nil? a) (reply 404 {"status" "not-found"})
-      (not (and blob (= new-key (b/hex (prim/sha256 blob)))))
-      (reply 400 {"status" "error" "error" "the root blob does not hash to new_key"})
+      (not (and blob (string? new-key) (route/ref-ok? new-key blob)))
+      (reply 400 {"status" "error" "error" "the root blob does not answer to new_key (its address and seal)"})
       :else
       (let [{:keys [value cache]} (run g (na/value-step (cfg g) blob @(:blocks g)))
             ;; (the cache it answers holds the one it was given: kept whole, or emptied past BLOCKS-MAX)
@@ -225,7 +227,7 @@
             :ok (let [c (get-in @(:st g) [:atoms aid :seen])
                       e (inc (or (:epoch c) 0))]
                   (clojure.core/swap! (:st g) assoc-in [:atoms aid :seen] {:value value :key new-key :blob blob :epoch e})
-                  (clojure.core/swap! (:known g) conj new-key)
+                  (clojure.core/swap! (:known g) conj (route/ref-address new-key))
                   (clojure.core/swap! (:st g) update :commits (fnil inc 0))
                   (reply 200 {"status" "ok" "epoch" e}))
             :denied (reply 403 {"status" "denied" "reason" "gateway-denied" "detail" (str x) "by" "eve.net.gateway"})
@@ -267,7 +269,7 @@
    through it; it never deletes one (no retired key is reclaimed: content-addressed blocks a store may keep)."
   [domain opts]
   (let [g (merge opts {:domain domain :st (atom {:atoms {} :requests 0 :commits 0 :conflicts 0 :lease 0})
-                       :known (atom #{}) :blocks (atom {})})
+                       :known (atom #{}) :blocks (atom {}) :routes (atom {})})
         ;; (an atom, not a volatile: a gateway's handler runs on whatever thread serves a request — on the BEAM a
         ;; volatile is its process's own, an atom every process reads)
         hp (clojure.core/atom nil)

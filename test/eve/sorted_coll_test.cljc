@@ -192,11 +192,12 @@
     (is (= :thrown (caught #(s/nth-entry m -1))))))
 
 (def range-16-shape
-  "the canonical tree of (range 16): each key's priority the Murmur3 of its INT32 key bytes, the larger above, ties
-   to the smaller bytes — computed from that definition alone by an independent Python model (2026-10-18), equal to
-   the JVM's tree, and asserted on every host"
-  '[6 [1 [0 nil nil] [2 nil [3 nil [5 [4 nil nil] nil]]]]
-    [10 [7 nil [8 nil [9 nil nil]]] [11 nil [15 [12 nil [13 nil [14 nil nil]]] nil]]]])
+  "the canonical tree of (range 16): each key's priority the trie hash of its INT32 key bytes (eve.hamt-util/key-hash:
+   the int32 fold of XXH3-128), the larger above, ties to the smaller bytes — computed from that definition alone by an
+   independent Python model over the reference xxhash library (2026-12-08; the Murmur3 tree of 2026-10-18 was
+   [6 [1 …] [10 …]]), equal to the JVM's tree, and asserted on every host"
+  '[4 [0 nil [3 [2 [1 nil nil] nil] nil]]
+    [7 [5 nil [6 nil nil]] [9 [8 nil nil] [11 [10 nil nil] [13 [12 nil nil] [14 nil [15 nil nil]]]]]]])
 
 (defn- lcg-seq
   "n pseudo-random ints in [0, bound) from seed, the same on every host"

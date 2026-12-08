@@ -79,18 +79,16 @@
           (is (contains? s i) (str "should contain " i)))
         (is (not (contains? s 999)))))))
 
-(deftest portable-hash-cross-platform-consistency
-  (testing "portable-hash-bytes produces same hash on JVM as expected"
-    ;; Verify that the JVM portable-hash-bytes matches known values
-    ;; by hashing serialized integers and checking consistency
+(deftest key-hash-consistency
+  (testing "key-hash (the set's navigation hash: XXH3-128, folded) is deterministic over serialized values"
     (with-heap-slab
       (let [            serialize (partial codec/value+sio->eve-bytes sio)]
         (doseq [v [0 1 42 -1 100 999]]
           (let [vb (serialize v)
-                h  (hu/portable-hash-bytes vb)]
+                h  (hu/key-hash vb)]
             (is (integer? h) (str "hash of " v " should be integer"))
             ;; Hash should be deterministic
-            (is (= h (hu/portable-hash-bytes (serialize v)))
+            (is (= h (hu/key-hash (serialize v)))
                 (str "hash of " v " should be deterministic"))))))))
 
 (deftest set-with-mixed-types-roundtrip

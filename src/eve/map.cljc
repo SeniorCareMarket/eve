@@ -7,8 +7,8 @@
 
    Node data lives in slab-class-specific SharedArrayBuffers (CLJS) or
    mmap files (JVM). Node offsets are slab-qualified: [class:3 | block:29].
-   Both platforms use portable-hash-bytes (Murmur3 over serialized key bytes)
-   for identical trie navigation.
+   Every host navigates by eve.hamt-util/key-hash (the int32 fold of the
+   XXH3-128 of the serialized key bytes) for identical trie navigation.
 
    Uses eve/deftype macro: CLJ protocol names, auto-translated on CLJS."
   (:refer-clojure :exclude [hash-map
@@ -22,7 +22,7 @@
    [eve.deftype-proto.data :as d]
    [eve.deftype-proto.serialize :as ser]
    [eve.hamt-batch :as batch]
-   [eve.hamt-util :as hu :refer [portable-hash-bytes popcount32
+   [eve.hamt-util :as hu :refer [key-hash popcount32
                                  bitpos node-bit has-bit? get-index]]
    [eve.encoding :as enc]
    [eve.core :as ecore]
@@ -79,7 +79,7 @@
   (codec/encode-key k))
 
 ;; --- A5: the lookup's [kb kh] memo for interned keys ---
-;; A HAMT lookup pays key serialize + Murmur hash before its first
+;; A HAMT lookup pays key serialize + key hash (XXH3-128) before its first
 ;; node read. kb and kh are pure functions of the key, and a keyword
 ;; is one object per name on every host, so an identity-keyed memo
 ;; is exact: a hit returns the very bytes and hash the uncached path
@@ -123,17 +123,17 @@
     (if (keyword? k)
       (or (enc/cache-get key-memo k)
           (let [kb (serialize-key-bytes k)
-                pair [kb (portable-hash-bytes kb)]]
+                pair [kb (key-hash kb)]]
             (enc/cache-put! key-memo k pair KEY-MEMO-MAX)
             pair))
       (if #?(:clje false :default (and (integer? k) (number? k) (not (neg? k)) (< k INT-KEY-MEMO-N)))
         (or (aget #?(:clj ^{:tag "[Ljava.lang.Object;"} int-key-memo :default int-key-memo) (int k))
             (let [kb (serialize-key-bytes k)
-                  pair [kb (portable-hash-bytes kb)]]
+                  pair [kb (key-hash kb)]]
               (aset #?(:clj ^{:tag "[Ljava.lang.Object;"} int-key-memo :default int-key-memo) (int k) pair)
               pair))
         (let [kb (serialize-key-bytes k)]
-          [kb (portable-hash-bytes kb)])))))
+          [kb (key-hash kb)])))))
 
 (defn- serialize-val-bytes
   "Serialize a value to bytes (platform-specific).
@@ -1450,7 +1450,7 @@
     (let [sio sio__
           kb (serialize-key-bytes k)
           vb (serialize-val-bytes sio v)
-          kh (portable-hash-bytes kb)
+          kh (key-hash kb)
           [new-root added?] (hamt-assoc sio root-off kh kb vb 0)]
       (if (== new-root root-off)
         this
@@ -1460,7 +1460,7 @@
   (without [this k]
     (let [sio sio__
           kb (serialize-key-bytes k)
-          kh (portable-hash-bytes kb)
+          kh (key-hash kb)
           [new-root removed?] (hamt-dissoc sio root-off kh kb 0)]
       (if-not removed?
         this
@@ -1669,7 +1669,7 @@
    reads, where the full walk reads every child slot of each node on the path."
   [old-map new-map kb]
   (let [sio (d/-eve-sio old-map)
-        kh (portable-hash-bytes kb)
+        kh (key-hash kb)
         root-of (fn [m] (slab/read-i32 sio (d/-root-header-off m) SABMAPROOT_ROOT_OFF_OFFSET))
         ;; the child on kh's path, NIL where kh's slot holds none
         down (fn [off shift]
@@ -2184,7 +2184,7 @@
   [sio _serialize-elem m]
   (let [entries (map (fn [[k v]]
                        (let [kb (codec/encode-key k)
-                             kh (portable-hash-bytes kb)
+                             kh (key-hash kb)
                              vb (codec/encode-val sio v)]
                          [kh kb vb]))
                      m)]

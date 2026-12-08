@@ -84,8 +84,8 @@ set key). A reader accepts any order.
 
 ## 3. Keys: a collection used as a key is flat on every host
 
-A HAMT entry's key bytes are what the map hashes (`portable-hash-bytes`,
-Murmur3_x86_32 over the bytes) and compares. They must therefore be a pure
+A HAMT entry's key bytes are what the map hashes (`key-hash`, the int32 fold
+of XXH3-128 over the bytes; Murmur3_x86_32 until 2026-12-08) and compares. They must therefore be a pure
 function of the key's value. The JVM and bb codec encoded a collection key
 flat; the CLJS codec encoded it as a slab pointer, so a Node-written vector
 key could be found by nobody, Node included (round 2, K1). Keys are flat on

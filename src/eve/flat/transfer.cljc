@@ -538,7 +538,12 @@
    :unchecked-bytes (Check's gate, collation repair: transfer's own
    detach output crossed that door unvouched)."
   [a ^bytes bs]
-  (place/place a (check/open-checked bs))
+  ;; place/place's write, with no answer built (ea/swap-unanswered!): this answers a, and an unkept answer's view
+  ;; pin would hold the superseded root until the GC
+  (when (nil? a)
+    (refuse! :no-atom "place-image! wants an Eve atom, got nil" {}))
+  (let [image (check/open-checked bs)]
+    (ea/swap-unanswered! a (fn [_] (place/place-value d/*domain-sio* image {}))))
   a)
 
 ;; ---------------------------------------------------------------------------
@@ -577,11 +582,11 @@
                                                (detach-value v))))]
             (if bs
               (place-image! a bs)
-              (do (swap! a (fn [_] @x)) a)))
+              (do (ea/swap-unanswered! a (fn [_] @x)) a)))
           (satisfies? d/IEveRoot x)
           (place-image! a (detach-value x))
           :else
-          (do (swap! a (fn [_] x)) a))))
+          (do (ea/swap-unanswered! a (fn [_] x)) a))))
 
 (defn transfer-direct!
   "transfer! without the buffer between the domains (T1.6): the walk's
@@ -589,7 +594,7 @@
    inside one swap attempt — the same blocks, no image assembled."
   [a x]
   (let [place (fn [src root-off]
-                (swap! a (fn [_]
+                (ea/swap-unanswered! a (fn [_]
                            (let [sio d/*domain-sio*
                                  {:keys [chunks relocs]} (walk src root-off)
                                  offs (claim-blocks! sio (mapv (fn [c] {:size (:size c)}) chunks))]
@@ -607,11 +612,11 @@
     (cond (ea-atom? x)
           (ea/read-pinned x (fn [v] (if (satisfies? d/IEveRoot v)
                                       (place (d/-eve-sio v) (d/-root-header-off v))
-                                      (do (swap! a (fn [_] v)) a))))
+                                      (do (ea/swap-unanswered! a (fn [_] v)) a))))
           (satisfies? d/IEveRoot x)
           (place (d/-eve-sio x) (d/-root-header-off x))
           :else
-          (do (swap! a (fn [_] x)) a))))
+          (do (ea/swap-unanswered! a (fn [_] x)) a))))
 
 ;; ---------------------------------------------------------------------------
 ;; the :zip foreign policy (eve.atom's resolve-new-ptr branch calls in)

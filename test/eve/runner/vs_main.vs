@@ -15,6 +15,8 @@
             ;; eve.net's client over the in-process broker and store (eve.net.stand-in): no eve.atom, no bridge
             [eve.net.wire-test]
             [eve.net.remote-atom-test]
+            ;; the v2 wire's keys (WIRE.md §9): the golden addresses and seals every host must agree on, and the forgery
+            [eve.net.route-test]
             ;; the passive broker over its in-memory rows (eve.net.broker-disk's rows need eve.atom)
             [eve.net.broker-test]
             ;; the thread host's conformance suite, serial arm: this runner is one instance (no mesh), so it

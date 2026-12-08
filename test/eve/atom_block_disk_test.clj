@@ -1,9 +1,10 @@
 (ns eve.atom-block-disk-test
   "FORMAT-DECISIONS §13 on a disk domain (ATOM-BLOCKS-IMPL-PLAN item 6): a disk domain's new atoms are blocks too,
-   their commits logged by deltas keyed by block (eve.jlog) — and a domain written before §13, whose atoms are slots
-   of its root's table, opens and writes as it did, its new atoms blocks beside its slots. The fixture domain is
-   test/fixtures/main-slot-domain (written by eve 5fd292e, before §13). JVM and babashka: the fixture is copied with
-   java.nio. A block atom's commit surviving a kill -9 is scripts/jlog-crash.sh's suite (its atoms are blocks now)."
+   their commits logged by deltas keyed by block (eve.jlog). The fixture domain test/fixtures/main-slot-domain
+   (written by eve 5fd292e, before §13) is a V2 domain — its tries navigate by Murmur3 — so since the XXH3-128 trie
+   hash (2026-12-08, ROOT_MAGIC_V3) it is refused by name and left untouched: it pins that refusal. (It pinned, until
+   then, that a pre-§13 domain's slot atoms open and write; every such domain is V2, so none can be opened now.)
+   JVM and babashka: the fixture is copied with java.nio. A block atom's commit surviving a kill -9 is scripts/jlog-crash.sh's suite (its atoms are blocks now)."
   (:require [clojure.test :refer [deftest is testing use-fixtures]]
             [eve.atom :as a]
             [eve.process :as proc]
@@ -36,43 +37,30 @@
 
 (defn- open [base] (a/persistent-atom-domain base :coalesc-descriptors 256))
 
-(defn- refusal [f]
-  (try (f) nil (catch Throwable ex (or (ex-message ex) (str ex)))))
+(defn- fixture-bytes
+  "Every file of the fixture as copied to base: {suffix bytes}."
+  [base]
+  (let [dir (.getParentFile (java.io.File. ^String base))
+        stem (.getName (java.io.File. ^String base))]
+    (into {} (for [f (.listFiles dir)
+                   :let [n (.getName ^java.io.File f)]
+                   :when (.startsWith n (str stem "."))]
+               [(subs n (count stem)) (vec (Files/readAllBytes (.toPath ^java.io.File f)))]))))
 
-(deftest a-domain-written-before-the-blocks-opens-and-writes
+(deftest a-murmur-domain-is-refused-by-name-and-left-untouched
+  ;; The fixture is a V2 domain (main 5fd292e): its tries navigate by Murmur3. This build's navigate by XXH3-128
+  ;; (eve.hamt-util/key-hash, ROOT_MAGIC_V3), so reading it would misplace every key: it is refused, by name,
+  ;; before any slab is mapped, and not one byte of it is written.
   (let [base (fresh-base "atom-block-main")]
     (copy-fixture! base)
-    (let [dom (open base)
-          x (a/lookup-or-create-mmap-atom! dom "fixture/a" nil)
-          y (a/lookup-or-create-mmap-atom! dom "fixture/b" nil)]
-      (testing "its atoms are the slots main made, with main's values"
-        (is (= [1 2] [(a/-atom-slot-idx x) (a/-atom-slot-idx y)]))
-        (is (nil? (a/atom-block x)))
-        (is (= {:n 2 :tags [:x :y]} (a/eve->clj @x)))
-        (is (= [1 2 3] (a/eve->clj @y))))
-      (testing "they write"
-        (swap! x update :n inc)
-        (is (= 3 (:n (a/eve->clj @x)))))
-      (testing "a new atom is a block beside them, and a slot's value may hold it"
-        (let [z (a/lookup-or-create-mmap-atom! dom "fixture/c" {:made :here})]
-          (is (some? (a/atom-block z)))
-          (swap! y conj z)
-          (is (= 4 (count (a/eve->clj @y))))
-          (is (a/same-atom? z (nth (a/eve->clj @y) 3)))))
-      (testing "a slot atom is the domain's root, never a value"
-        (is (re-find #"not a value|cannot be stored" (str (refusal (fn [] (swap! y conj x)))))))
-      (a/close-atom-domain! dom))
-    (testing "reopened, every write is there"
-      (let [dom (open base)
-            x (a/lookup-or-create-mmap-atom! dom "fixture/a" nil)
-            y (a/lookup-or-create-mmap-atom! dom "fixture/b" nil)
-            z (a/lookup-or-create-mmap-atom! dom "fixture/c" nil)
-            v (a/eve->clj @y)]
-        (is (= {:n 3 :tags [:x :y]} (a/eve->clj @x)))
-        (is (= [1 2 3] (subvec v 0 3)))
-        (is (a/same-atom? z (nth v 3)))
-        (is (= {:made :here} (a/eve->clj @(nth v 3))))
-        (a/close-atom-domain! dom)))))
+    (let [before (fixture-bytes base)
+          ex (try (open base) nil (catch clojure.lang.ExceptionInfo e e))]
+      (is (some? ex) "the open is refused")
+      (is (= :eve.atom/murmur-domain (:type (ex-data ex))))
+      (is (= [d/ROOT_MAGIC_V2 d/ROOT_MAGIC_V3] [(:actual (ex-data ex)) (:expected (ex-data ex))]))
+      (is (re-find #"V2 domain .*Murmur3.*XXH3-128" (str (ex-message ex))))
+      (is (= before (fixture-bytes base)) "the refused domain's files are byte for byte as they were")
+      (is (< 20 (count before)) "every file of the fixture was compared"))))
 
 (deftest a-disk-domains-atoms-are-blocks-past-the-old-cap
   (let [base (fresh-base "atom-block-disk")
