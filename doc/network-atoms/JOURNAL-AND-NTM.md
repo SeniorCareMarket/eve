@@ -229,7 +229,10 @@ values); `conflict-retries-then-wins` therefore expects the retry to land on the
 XXH3-128 everywhere. At this pin a network block's key, the root key and the graft key are the SHA-256 hex of the
 bytes (`eve.net.atom` `(b/hex (prim/sha256 blob))`, `eve.net.blobs/address-ok?`; WIRE.md §5 specifies SHA-256), and
 XXH3-128 is used only for the snapshot's sort key (`sk`). Moving the address to XXH3-128 is a WIRE change shared with
-atom.broker's broker; it is not made here.
+atom.broker's broker; it is not made here. **Decided 2026-12-07 and made as WIRE.md's v2 (§5, §7, §9):** a blob is
+ADDRESSED by XXH3-128 (the store key, 32 hex) and SEALED by SHA-256 (its body's, the 32 bytes every slot image, graft
+and claim already carry); the address lives in the stored blob's route trailer, so no seal and no kernel layout
+moved, and an atom's root key is a reference (address ‖ seal, 96 hex).
 
 **D6 — a short key crashed a fetch error's message (FIXED in `eve.net.blobs`).** `(subs k 0 16)` threw
 StringIndexOutOfBounds for a key under 16 characters, hiding the real 404. Measured in `remote-atom-test` once D4's

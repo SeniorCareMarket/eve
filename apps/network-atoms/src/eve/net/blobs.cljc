@@ -1,42 +1,82 @@
 (ns eve.net.blobs
-  "Blocks to and from the object store as sans-IO steps (eve.net.run), the protocol of vs.net.blob-io in portable cljc:
+  "Blobs to and from the object store as sans-IO steps (eve.net.run), the protocol of vs.net.blob-io in portable cljc:
    every URL comes from the broker's /presign (B-creds, WIRE.md §8 — the client holds no store credential), every blob
-   goes DIRECT to the store (never a /blob/<sha> endpoint), and THE ADDRESS IS THE CHECK
-   (WIRE.md §7): a fetched blob's bytes hash to its key — or, for a set root (a map-root image, tag 0xED), to its key
-   XOR 0xEE…. Uploads HEAD first and skip a blob the store holds (the dedup of P2).
+   goes DIRECT to the store (never a /blob/<sha> endpoint).
 
-   Config: the wire's {:endpoint :domain-id :api-key}, and optional :gak, the domain's 32-byte group key: with it every blob is
-   stored ENCRYPTED (G4, eve.net.crypto) under the block key HKDF(gak, nonce = the first 16 bytes of the blob's key,
-   page 0, slot 0) — any reader holding the gak derives it from the key alone; equal plaintexts encrypt equally, as
-   their keys already show — and decrypted on fetch before the address check (the plaintext's SHA is the address)."
+   ADDRESSED BY XXH3-128, SEALED BY SHA-256 (WIRE.md §5, §7 — the v2 wire, eve.net.route). A caller names a block by its
+   SEAL (64 hex: the SHA-256 of its body, the 32 bytes its parent's slot carries; a set root's XOR 0xEE…) and gets its
+   BODY back; the store names it by its ADDRESS (32 hex: the XXH3-128 of the stored blob, body ‖ route trailer). The
+   ROUTE INDEX (cfg :routes, an atom of seal → address: with-routes) turns one into the other. It learns from the
+   trailer of a blob whose body was believed, a reference's pair, and a blob this client routed; the first route learned
+   for a seal is kept. The trailer is outside the seal, so a blob whose trailer lies can only misroute a child — and
+   the child it misroutes fails its own seal check: a misroute is refused, never believed. A fetched blob is believed iff its XXH3-128 is the address it was
+   GET from AND its body's SHA-256 is the seal that named it: THE SEAL IS THE CHECK, the address only routes (XXH3 has no
+   adversarial collision resistance). Uploads HEAD first and skip a blob the store holds (the dedup of P2).
+
+   Config: the wire's {:endpoint :domain-id :api-key}, :routes (with-routes adds it), and optional :gak, the domain's
+   32-byte group key: with it every blob is stored ENCRYPTED (G4, eve.net.crypto) under the block key HKDF(gak, nonce =
+   the blob's 16-byte address, page 0, slot 0) — any reader holding the gak derives it from the address alone — and
+   decrypted on fetch before the checks (the address and the seal are the plaintext's).
+
+   NAMED LIMIT: the route index is never trimmed while the handle lives (as vs.base.net.tree's registry): one entry per
+   block the handle read or wrote."
   (:require [eve.net.run :as r]
             [eve.net.wire :as wire]
             [eve.net.bytes :as b]
             [eve.net.crypto :as crypto]
-            [eve.crypto :as prim]))
+            [eve.net.codec :as codec]
+            [eve.net.route :as route]))
 
-;; the digest is the host's crypto feature (eve.crypto): a faster one is a native adapter, never a config key
-(defn- digest [_cfg bs] (prim/sha256 bs))
+;; ── the route index: seal → address ──────────────────────────────────────────────────────────────────────────────
 
-(defn- ctx-of [cfg k] {:gak (:gak cfg) :nonce (subvec (b/unhex k) 0 16) :page-id 0 :slot-idx 0})
+(defn with-routes "cfg with a route index (:routes, an atom {seal-hex address-hex}) when it has none" [cfg]
+  (if (:routes cfg) cfg (assoc cfg :routes (atom {}))))
 
-(defn- seal "the bytes stored for blob k: encrypted when cfg has a gak" [cfg k bs]
-  (if (:gak cfg) (crypto/encrypt-blob (ctx-of cfg k) bs) (vec bs)))
+(defn- index "cfg's route index, or nil (a config with none learns nothing and routes nothing)" [cfg] (:routes cfg))
 
-(defn- unseal "the plaintext of stored bytes" [cfg k bs]
-  (if (:gak cfg) (crypto/decrypt-blob (ctx-of cfg k) bs) bs))
+(defn learn! "the [seal address] pairs added to cfg's route index — a seal it routes already keeps its route" [cfg pairs]
+  (when-let [ix (index cfg)]
+    (when (seq pairs)
+      (swap! ix (fn [m] (reduce (fn [m [s a]] (if (contains? m s) m (assoc m s a))) m pairs)))))
+  nil)
+
+(defn address-of "the address cfg's route index holds for a seal, or nil" [cfg seal]
+  (when-let [ix (index cfg)] (get @ix seal)))
+
+(defn- route-of! [cfg seal]
+  (or (address-of cfg seal)
+      (throw (ex-info (str "eve.net.blobs: no route for seal " seal) {:type :no-route :seal seal}))))
+
+(defn- ctx-of [cfg addr] {:gak (:gak cfg) :nonce (b/unhex addr) :page-id 0 :slot-idx 0})
+
+(defn- stored-bytes "the bytes stored for the blob at addr: encrypted when cfg has a gak" [cfg addr bs]
+  (if (:gak cfg) (crypto/encrypt-blob (ctx-of cfg addr) bs) (vec bs)))
+
+(defn- plain-bytes "the plaintext of stored bytes" [cfg addr bs]
+  (if (:gak cfg) (crypto/decrypt-blob (ctx-of cfg addr) bs) bs))
 
 (defn key-of
-  "the key of a blob's bytes: the hex SHA-256 — XOR 0xEE… when `set-root?`"
-  [cfg bs set-root?]
-  (b/hex (if set-root? (mapv (fn [x] (bit-xor x 0xEE)) (digest cfg bs)) (digest cfg bs))))
+  "the SEAL of a body: its SHA-256 hex — XOR 0xEE… when `set-root?` (the key a parent's slot and the kernel's SHA table
+   name it by; its store key is its blob's address)"
+  [_cfg bs set-root?]
+  (b/hex (if set-root? (mapv (fn [x] (bit-xor x 0xEE)) (route/seal bs)) (route/seal bs))))
 
 (defn address-ok?
-  "do the bytes answer to the key"
-  [cfg k bs]
-  (let [d (digest cfg bs)]
-    (or (= k (b/hex d))
-        (and (pos? (count bs)) (= 0xED (nth bs 0)) (= k (b/hex (mapv (fn [x] (bit-xor x 0xEE)) d)))))))
+  "do the bytes answer to the key: an ADDRESS (32 hex) — a stored blob whose XXH3-128 it is; a SEAL (64 hex) — a body
+   whose SHA-256 it is (a set root's XOR 0xEE…); a REFERENCE (96 hex) — a stored blob answering to both"
+  [_cfg k bs]
+  (cond (route/address? k) (= k (route/address-hex bs))
+        (route/seal? k) (route/seal-ok? k (vec bs))
+        (route/ref? k) (try (route/ref-ok? k bs) (catch #?(:clj Exception :cljs :default) _ false))
+        :else false))
+
+(defn route-blocks!
+  "{seal {:address :blob}} of the tree blocks ({seal body}: collection and value blocks, their seals named by
+   eve.net.codec/child-keys) routed bottom-up — a child outside them by cfg's route index — and learned"
+  [cfg blocks]
+  (let [rs (route/route-all blocks codec/child-keys (fn [s] (address-of cfg s)))]
+    (learn! cfg (map (fn [[s {:keys [address]}]] [s address]) rs))
+    rs))
 
 (def PARALLEL "requests sent together — 32 at a time" 32)
 
@@ -54,29 +94,77 @@
   (let [k (str k)] (if (< 16 (count k)) (str (subs k 0 16) "…") k)))
 
 (defn- got
-  "the plaintext a GET of key k answered, checked against k; throws on a failed GET or a mismatch"
-  [cfg k resp]
+  "the plaintext blob a GET of address a answered, its XXH3-128 checked against a; throws on a failed GET or a
+   mismatch (a misfiled object: the address routes, it vouches for nothing)"
+  [cfg a resp]
   (let [s (:status resp)]
     (when (or (contains? resp :error) (nil? s) (< s 200) (>= s 300))
-      (throw (ex-info (str "Blob fetch failed: " (short-key k) " -> " (or s (:error resp))) {:status s :sha k})))
-    (let [bs (unseal cfg k (b/from-b64 (:body resp)))]
-      (if (address-ok? cfg k bs)
+      (throw (ex-info (str "Blob fetch failed: " (short-key a) " -> " (or s (:error resp))) {:status s :address a})))
+    (let [bs (vec (plain-bytes cfg a (b/from-b64 (:body resp))))]
+      (if (= a (route/address-hex bs))
         bs
-        (throw (ex-info (str "blob hash mismatch: asked for " k ", received " (b/hex (digest cfg bs))) {:sha k}))))))
+        (throw (ex-info (str "blob address mismatch: asked for " a ", received " (route/address-hex bs)) {:address a}))))))
+
+(defn- believe
+  "the body of blob bs for seal k — its SHA-256 checked against k (THE CHECK), its trailer's routes learned (kids names
+   the body's seals); throws ex-info {:sha k} when the body is not the one k names"
+  [cfg k bs kids]
+  (let [[body addrs] (route/split bs)]
+    (when-not (route/seal-ok? k body)
+      (throw (ex-info (str "blob hash mismatch: asked for " k ", received " (route/seal-hex body)) {:sha k :type :seal-mismatch})))
+    (learn! cfg (route/learned (kids body) addrs))
+    body))
+
+(defn- get-addresses
+  "{address blob} of every address: one presign call per 100, then the presigned GETs, PARALLEL at a time, each blob's
+   XXH3-128 checked against its address"
+  [cfg as]
+  (let [as (vec (distinct as))]
+    (r/then (wire/presign cfg :read as)
+            (fn [urls]
+              (doseq [a as]
+                (when (nil? (get urls a)) (throw (ex-info (str "no presigned URL for " (short-key a)) {:address a}))))
+              (in-batches as
+                          (fn [chunk] (mapv (fn [a] {:method "GET" :url (get urls a) :headers {} :body nil :as :b64}) chunk))
+                          (fn [acc chunk resps] (reduce (fn [acc [a resp]] (assoc acc a (got cfg a resp))) acc (map vector chunk resps)))
+                          {})))))
 
 (defn fetch-blocks
-  "{key bytes} of every key: one presign call per 100 keys, then the presigned GETs, PARALLEL at a time, each checked
-   against its key"
+  "{seal body} of every seal (tree blocks: collections and value blocks) — each routed by cfg's route index (a seal with
+   no route throws :no-route), GET from the store by its address, and believed only when its body's SHA-256 is the seal;
+   the routes its trailer names are learned"
   [cfg ks]
-  (let [ks (vec (distinct ks))]
-    (r/then (wire/presign cfg :read ks)
-            (fn [urls]
-              (doseq [k ks]
-                (when (nil? (get urls k)) (throw (ex-info (str "no presigned URL for " (short-key k)) {:sha k}))))
-              (in-batches ks
-                          (fn [chunk] (mapv (fn [k] {:method "GET" :url (get urls k) :headers {} :body nil :as :b64}) chunk))
-                          (fn [acc chunk resps] (reduce (fn [acc [k resp]] (assoc acc k (got cfg k resp))) acc (map vector chunk resps)))
-                          {})))))
+  (let [ks (vec (distinct ks))
+        addr (into {} (map (fn [k] [k (route-of! cfg k)])) ks)]
+    (r/fmap (get-addresses cfg (vals addr))
+            (fn [blobs] (into {} (map (fn [k] [k (believe cfg k (get blobs (get addr k)) codec/child-keys)])) ks)))))
+
+(defn fetch-refs
+  "{reference body} of every reference (a root key, a graft key: address ‖ seal) — GET by its address and believed only
+   when its body's SHA-256 is its seal; (kids body) the seals the body names (its trailer's routes, learned)"
+  [cfg refs kids]
+  (let [refs (vec (distinct refs))]
+    (doseq [x refs]
+      (when-not (route/ref? x)
+        (throw (ex-info (str "eve.net.blobs: not a reference (written before the 2026-12-07 break?): " (pr-str x))
+                        {:type :old-format :key x}))))
+    (r/fmap (get-addresses cfg (map route/ref-address refs))
+            (fn [blobs] (into {} (map (fn [x] [x (believe cfg (route/ref-seal x) (get blobs (route/ref-address x)) kids)])) refs)))))
+
+(defn believe-ref
+  "the body of the stored blob bs for the reference x — its XXH3-128 checked against x's address and its body's SHA-256
+   against x's seal, its routes learned (kids names the body's seals); throws ex-info {:type :root-mismatch}"
+  [cfg x bs kids]
+  (when-not (route/ref? x)
+    (throw (ex-info (str "eve.net.blobs: not a reference (written before the 2026-12-07 break?): " (pr-str x))
+                    {:type :old-format :key x})))
+  (when-not (= (route/ref-address x) (route/address-hex bs))
+    (throw (ex-info (str "the blob does not hash to the address of " x) {:type :root-mismatch :key x})))
+  (try (believe cfg (route/ref-seal x) bs kids)
+       (catch #?(:clj Exception :cljs :default) e
+         (if (= :seal-mismatch (:type (ex-data e)))
+           (throw (ex-info (str "the blob's body does not hash to the seal of " x) {:type :root-mismatch :key x}))
+           (throw e)))))
 
 (defn- head-missing
   "the keys whose presigned HEAD does not answer 200, PARALLEL HEADs at a time"
@@ -88,36 +176,47 @@
               []))
 
 (defn- put-all
-  "a presigned PUT of each missing key's bytes (sealed: encrypted under a gak), PARALLEL at a time; throws on a
-   non-2xx"
-  [cfg puts blocks missing]
+  "a presigned PUT of each missing address's blob (encrypted under a gak), PARALLEL at a time; throws on a non-2xx"
+  [cfg puts blobs missing]
   (r/fmap (in-batches missing
-                      (fn [chunk] (mapv (fn [k] {:method "PUT" :url (get puts k) :headers {"Content-Type" "application/octet-stream"}
-                                                 :body (b/to-b64 (seal cfg k (get blocks k))) :body-as :b64})
+                      (fn [chunk] (mapv (fn [a] {:method "PUT" :url (get puts a) :headers {"Content-Type" "application/octet-stream"}
+                                                 :body (b/to-b64 (stored-bytes cfg a (get blobs a))) :body-as :b64})
                                         chunk))
                       (fn [_ chunk resps]
-                        (doseq [[k resp] (map vector chunk resps)]
+                        (doseq [[a resp] (map vector chunk resps)]
                           (let [s (:status resp)]
                             (when (or (nil? s) (< s 200) (>= s 300))
-                              (throw (ex-info (str "Blob upload failed: " (subs k 0 16) "… -> " (or s (:error resp)))
-                                              {:status s :sha k})))))
+                              (throw (ex-info (str "Blob upload failed: " (short-key a) " -> " (or s (:error resp)))
+                                              {:status s :address a})))))
                         nil)
                       nil)
           (fn [_] missing)))
 
-(defn upload-blocks
-  "PUTs every {key bytes} of blocks the store does not hold yet (a presigned HEAD each first; 200 skips), and every one
-   of fresh — blobs no store holds yet (a swap's graft: its epoch and roots name the swap) — with no HEAD: the keys PUT"
-  ([cfg blocks] (upload-blocks cfg blocks {}))
-  ([cfg blocks fresh]
-   (let [ks (vec (keys blocks))
-         all (merge blocks fresh)
+(defn upload-blobs
+  "PUTs every {address blob} of blobs the store does not hold yet (a presigned HEAD each first; 200 skips), and every
+   one of fresh — blobs no store holds yet (a swap's graft: its epoch and roots name the swap) — with no HEAD: the
+   addresses PUT"
+  ([cfg blobs] (upload-blobs cfg blobs {}))
+  ([cfg blobs fresh]
+   (let [as (vec (keys blobs))
+         all (merge blobs fresh)
          put! (fn [missing]
                 (let [ps (into (vec missing) (remove (set missing) (keys fresh)))]
                   (if (empty? ps)
                     (r/done [])
                     (r/then (wire/presign cfg :write ps) (fn [puts] (put-all cfg puts all ps))))))]
-     (if (empty? ks)
+     (if (empty? as)
        (put! [])
-       (r/then (wire/presign cfg :head ks)
-               (fn [heads] (r/then (head-missing heads ks) put!)))))))
+       (r/then (wire/presign cfg :head as)
+               (fn [heads] (r/then (head-missing heads as) put!)))))))
+
+(defn upload-blocks
+  "the tree blocks ({seal body}) routed (route-blocks!: a child outside them by the route index) and uploaded as
+   upload-blobs does; fresh ({seal body}) blobs with no routes PUT with no HEAD — the addresses PUT"
+  ([cfg blocks] (upload-blocks cfg blocks {}))
+  ([cfg blocks fresh]
+   (let [rs (route-blocks! cfg blocks)
+         fr (into {} (map (fn [[s body]] (let [bl (route/blob body [])] [s {:address (route/address-hex bl) :blob bl}]))) fresh)]
+     (learn! cfg (map (fn [[s {:keys [address]}]] [s address]) fr))
+     (upload-blobs cfg (into {} (map (fn [[_ {:keys [address blob]}]] [address blob])) rs)
+                   (into {} (map (fn [[_ {:keys [address blob]}]] [address blob])) fr)))))

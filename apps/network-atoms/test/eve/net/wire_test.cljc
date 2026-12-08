@@ -15,6 +15,7 @@
             [eve.net.run :as r]
             [eve.net.wire :as wire]
             [eve.net.blobs :as blobs]
+            [eve.net.route :as route]
             [eve.net.stand-in :refer [stand-in STORE]]))
 
 (def ^:private cfg {:endpoint "https://broker.example" :domain-id "d1" :atom-id "a1" :api-key "k"})
@@ -73,29 +74,33 @@
 
 (deftest a-value-through-the-store
   (let [s (stand-in {})
+        cfg (blobs/with-routes cfg)
         v {:user "ada" :scores [1 2 3 4294967296] :tags #{"x" :y} :nested {:deep [2.5 nil true]} :log '(1 2)}
         img (snap/trunk-bytes v)
         root (sha/sha256-hex img)
-        blocks {root img}]
-    (testing "upload: a presigned HEAD each, then a presigned PUT of each missing block — direct to the store"
-      (is (= (set (keys blocks)) (set (run s (blobs/upload-blocks cfg blocks)))))
-      (is (= blocks @(:store s)))
-      (is (every? (fn [e] (or (not (#{"PUT" "HEAD" "GET"} (first e))) (= 64 (count (second e))))) @(:log s))
-          "every store request is keyed by a bare 64-hex SHA (never /blob/<sha>)"))
+        blocks {root img}
+        stored (route/blob img [])
+        addr (route/address-hex stored)]
+    (testing "upload: a presigned HEAD each, then a presigned PUT of each missing block — direct to the store, under its
+              blob's XXH3-128 address (WIRE.md §5: the body ‖ its route trailer)"
+      (is (= [addr] (run s (blobs/upload-blocks cfg blocks))))
+      (is (= {addr stored} @(:store s)))
+      (is (= addr (blobs/address-of cfg root)) "the route index learned the seal's address")
+      (is (every? (fn [e] (or (not (#{"PUT" "HEAD" "GET"} (first e))) (= 32 (count (second e))))) @(:log s))
+          "every store request is keyed by a bare 32-hex address (never /blob/<sha>)"))
     (testing "a second upload of the same value PUTs nothing (the HEAD dedup)"
       (is (= [] (run s (blobs/upload-blocks cfg blocks)))))
-    (testing "fetch by key, each checked against its key, decodes equal"
+    (testing "fetch by seal, routed to its address, each checked against its seal, decodes equal"
       (let [got (run s (blobs/fetch-blocks cfg (keys blocks)))]
         (is (= blocks got))
         (is (= v (snap/trunk-value (get got root))))))
-    (testing "a blob served with one byte flipped throws naming its key"
-      (let [k (first (keys blocks))
-            bad (update (get blocks k) 0 (fn [x] (bit-xor x 1)))
-            t (stand-in {:tamper {k bad}})]
-        (reset! (:store t) blocks)
-        (is (str/includes? (try (run t (blobs/fetch-blocks cfg [k])) "no throw"
+    (testing "a blob served with one byte flipped throws naming its address"
+      (let [bad (update stored 0 (fn [x] (bit-xor x 1)))
+            t (stand-in {:tamper {addr bad}})]
+        (reset! (:store t) {addr stored})
+        (is (str/includes? (try (run t (blobs/fetch-blocks cfg [root])) "no throw"
                                 (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) e (ex-message e)))
-                           (str "asked for " k)))))))
+                           (str "asked for " addr)))))))
 
 (defn- flapping
   "a platform over stand-in s whose /create is intercepted: fail-resp answers the first n create
@@ -150,9 +155,12 @@
              :request-all (fn [reqs] (swap! batches conj (mapv :method reqs)) (mapv (:request s) reqs))
              :sleep (fn [_] nil) :now-ms (fn [] 0) :seed 7}
           v (vec (for [i (range 70)] {:i i :s (str "v" i)}))
+          cfg (blobs/with-routes cfg)
           {:keys [root set-root? blocks]} (codec/encode v)]
       (is (< 64 (count blocks)) "enough blocks for three batches")
-      (is (= (set (keys blocks)) (set (r/run p (blobs/upload-blocks cfg blocks)))))
+      (let [put (r/run p (blobs/upload-blocks cfg blocks))]
+        (is (= (set (map (fn [k] (blobs/address-of cfg k)) (keys blocks))) (set put)))
+        (is (= (count blocks) (count put)) "one stored blob for each block"))
       (let [heads (filter (fn [b] (= "HEAD" (first b))) @batches)
             puts (filter (fn [b] (= "PUT" (first b))) @batches)]
         (is (= (count blocks) (reduce + (map count heads))) "a HEAD for every block")

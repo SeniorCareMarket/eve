@@ -7,8 +7,8 @@
             [eve.net.snapshot :as snap]))
 
 (defn- round-trip [m]
-  (let [{:keys [blob blocks]} (snap/snapshot m)]
-    (snap/value-of blob (fn [k] (or (get blocks k) (throw (ex-info "no block" {:key k})))))))
+  (let [{:keys [body blocks]} (snap/snapshot m)]
+    (snap/value-of body (fn [k] (or (get blocks k) (throw (ex-info "no block" {:key k})))))))
 
 (deftest longs-outside-int32
   (testing "the fourth shape"
@@ -27,4 +27,6 @@
 
 (deftest one-blob-for-one-value
   (is (= (:key (snap/snapshot {:a 1 :b [2] :c 3})) (:key (snap/snapshot (into {} [[:c 3] [:b [2]] [:a 1]])))))
-  (is (= (b/hex (:blob (snap/snapshot {}))) "504e535600000000") "the empty map: the magic and a zero count"))
+  (is (= (b/hex (:body (snap/snapshot {}))) "504e535600000000") "the empty map: the magic and a zero count")
+  (is (= (b/hex (:blob (snap/snapshot {}))) "504e5356000000000000000002")
+      "its stored blob: the body, no routes, a zero count and the version byte 2 (WIRE.md §7)"))
