@@ -10,10 +10,9 @@
    the jolt journal adapter carried (moved here so it is not lost when the
    per-host journals go). Every arm answers the same value for the same bytes:
    eve.jlog-test holds them to java.util.zip.CRC32's goldens."
-  (:refer-clojure :exclude [aget unsigned-bit-shift-right])
+  (:refer-clojure :exclude [aget unsigned-bit-shift-right long double bytes shorts ints longs floats doubles objects booleans])
   (:require
-   #?(:clje [eve.host :refer [long double bytes shorts ints longs floats doubles objects booleans]])
-   [eve.host :refer [aget unsigned-bit-shift-right]]
+   [eve.host :refer [aget unsigned-bit-shift-right long double bytes shorts ints longs floats doubles objects booleans]]
    [eve.int32 :as i32]
    #?(:jolt [jolt.scheme :as scheme])))
 

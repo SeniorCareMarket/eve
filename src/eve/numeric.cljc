@@ -36,6 +36,7 @@
   (:refer-clojure :exclude [bigint biginteger bigdec ratio? decimal?
                             numerator denominator imul divide])
   (:require [clojure.string :as str]
+            [eve.host]
             ;; squint: the registry is required statically, as in
             ;; eve.type-readers — squint has no find-ns/resolve, and
             ;; the load cycle that keeps cljs from requiring it does
@@ -87,14 +88,14 @@
   "Low 32 bits as a signed int."
   [x]
   #?(:cljs (bit-or x 0)
-     :default (let [u (bit-and #?(:clje x :default (long x)) 0xFFFFFFFF)]
+     :default (let [u (bit-and (eve.host/long x) 0xFFFFFFFF)]
                 (if (>= u 0x80000000) (- u 0x100000000) u))))
 
 (defn- imul
   "Java Math.imul / unchecked-multiply-int: low 32 bits of a*b."
   [a b]
   #?(:cljs (js/Math.imul a b)
-     :default (i32 (* #?(:clje a :default (long a)) #?(:clje b :default (long b))))))
+     :default (i32 (* (eve.host/long a) (eve.host/long b)))))
 
 (defn- long-low32
   "Low 32 bits of a signed 64-bit integer. JS bit shifts mask the count
@@ -122,7 +123,7 @@
    64-bit; masking first matches ClojureScript and Murmur3."
   [x n]
   (let [n (bit-and n 31)
-        u (bit-and #?(:clje (i32 x) :default (long (i32 x))) 0xFFFFFFFF)]
+        u (bit-and (eve.host/long (i32 x)) 0xFFFFFFFF)]
     (i32 #?(:clje (bit-shift-right u n) :default (unsigned-bit-shift-right u n)))))
 
 (defn- shl32 [x n]
@@ -283,7 +284,7 @@
          :else #?(:jank (cond
                           (= "ratio" (type x))
                           (throw (ex-info "ratio has no integer value" {:value x}))
-                          (number? x) (bi-from #?(:clje x :default (long x)))
+                          (number? x) (bi-from (eve.host/long x))
                           :else (bi-from (str x)))
                   :clj (cond
                          (instance? clojure.lang.BigInt x)
@@ -293,7 +294,7 @@
                          (.toBigIntegerExact ^java.math.BigDecimal x)
                          (instance? clojure.lang.Ratio x)
                          (throw (ex-info "ratio has no integer value" {:value x}))
-                         (number? x) (BigInteger/valueOf #?(:clje x :default (long x)))
+                         (number? x) (BigInteger/valueOf (eve.host/long x))
                          :else (BigInteger. (str x)))
                   :glj (cond
                          (instance? clojure.lang.BigInt x)
@@ -367,7 +368,7 @@
          (if (bi-zero? b) a (recur b (bi-rem a b)))))
      (defn- bi-in-long? [a]
        (in-long-range-str? (str a)))
-     (defn- bi-long [a] #?(:clje a :default (long a)))
+     (defn- bi-long [a] (eve.host/long a))
      (defn- bi-pow10 [k]
        #?(:jank (loop [i 0 p (bi-from 1)] (if (< i k) (recur (inc i) (bi* p (bi-from 10))) p))
           :clj (.pow (BigInteger/TEN) (int k))
@@ -381,7 +382,7 @@
             (if (bi-zero? v)
               (vec acc)
               (let [q (bi-quot v 4294967296) r (bi-rem v 4294967296)]
-                (recur q (cons #?(:clje r :default (long r)) acc)))))
+                (recur q (cons (eve.host/long r) acc)))))
           :clj
           (let [v (.abs ^java.math.BigInteger (bi-from n))
                 ba (.toByteArray v)]
@@ -406,7 +407,7 @@
             (if (bi-zero? v)
               (vec acc)
               (let [q (bi-quot v 4294967296) r (bi-rem v 4294967296)]
-                (recur q (cons #?(:clje r :default (long r)) acc)))))))
+                (recur q (cons (eve.host/long r) acc)))))))
      ))
 
 (defn- bigint-jhash-from-limbs
@@ -415,8 +416,8 @@
   (if (or (nil? mag) (zero? (count mag)) (and (= 1 (count mag)) (zero? (nth mag 0))))
     0
     (let [h (reduce (fn [h limb]
-                      (i32 (clojure.core/+ #?(:clje (imul 31 h) :default (long (imul 31 h)))
-                                           #?(:clje (bit-and limb 0xFFFFFFFF) :default (long (bit-and limb 0xFFFFFFFF))))))
+                      (i32 (clojure.core/+ (eve.host/long (imul 31 h))
+                                           (eve.host/long (bit-and limb 0xFFFFFFFF)))))
                     0
                     mag)]
       (imul h sign))))
@@ -430,20 +431,20 @@
   "Java BigDecimal.hashCode of unscaled (fits in long) at scale."
   [unscaled scale]
   (let [is-neg? #?(:cljs (< (js/BigInt (str unscaled)) (js/BigInt 0))
-                   :default (neg? #?(:clje unscaled :default (long unscaled))))
+                   :default (neg? (eve.host/long unscaled)))
         abs-n #?(:cljs (let [b (js/BigInt (str unscaled))] (if is-neg? (- b) b))
-                 :default (let [c #?(:clje unscaled :default (long unscaled))] (if (neg? c) (- c) c)))
-        temp (i32 (clojure.core/+ #?(:clje (imul (long-high32 abs-n) 31) :default (long (imul (long-high32 abs-n) 31)))
+                 :default (let [c (eve.host/long unscaled)] (if (neg? c) (- c) c)))
+        temp (i32 (clojure.core/+ (eve.host/long (imul (long-high32 abs-n) 31))
                                   (long-low32 abs-n)))
         signed (if is-neg? (- temp) temp)]
-    (i32 (clojure.core/+ #?(:clje (imul 31 signed) :default (long (imul 31 signed))) #?(:clje scale :default (long scale))))))
+    (i32 (clojure.core/+ (eve.host/long (imul 31 signed)) (eve.host/long scale)))))
 
 (defn- bigdec-jhash [unscaled scale]
   (if (bi-zero? unscaled)
     0
     (if (bi-in-long? unscaled)
       (compact-bd-hash (bi-long unscaled) scale)
-      (i32 (clojure.core/+ #?(:clje (imul 31 (bigint-jhash unscaled)) :default (long (imul 31 (bigint-jhash unscaled)))) #?(:clje scale :default (long scale)))))))
+      (i32 (clojure.core/+ (eve.host/long (imul 31 (bigint-jhash unscaled))) (eve.host/long scale))))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -877,10 +878,7 @@
                                 (if (bi-zero? r) q
                                   (throw (ex-info "Nonintegral decimal has no bigint value" {:value x}))))))
                     :default (bi-from (str x))))
-    (ratio? x) (throw (#?(:cljs js/Error. :default ex-info)
-                       #?(:cljs "Ratio has no integer value"
-                          :default "Ratio has no integer value")
-                       #?(:default {:value x} :cljs nil)))
+    (ratio? x) (throw (ex-info "Ratio has no integer value" {:value x}))
     (number? x) (wrap-bigint (bi-from x))
     :else (wrap-bigint (bi-from (str x)))))
 
@@ -891,8 +889,7 @@
 
 (defn- reduce-ratio [n d]
   (when (bi-zero? d)
-    (throw #?(:cljs (js/Error. "Divide by zero")
-              :default (ex-info "Divide by zero" {:eve.numeric/div-by-zero true}))))
+    (throw (ex-info "Divide by zero" {:eve.numeric/div-by-zero true})))
   (let [g (bi-gcd n d)
         n (bi-quot n g)
         d (bi-quot d g)
@@ -953,7 +950,7 @@
        (instance? java.math.BigInteger x) x
        (instance? clojure.lang.BigInt x) (.toBigInteger ^clojure.lang.BigInt x)
        (instance? java.math.BigDecimal x) (.toBigIntegerExact ^java.math.BigDecimal x)
-       (number? x) (java.math.BigInteger/valueOf #?(:clje x :default (long x)))
+       (number? x) (java.math.BigInteger/valueOf (eve.host/long x))
        :else (java.math.BigInteger. (str x))))
    :glj
    (defn- bi->biginteger
@@ -994,10 +991,7 @@
     (eve-ratio-type? x) #?(:cljs (wrap-bigint (.-num x))
                            :default (.-num x))
     (or (integer? x) (bigint? x) (js-bigint? x)) (bigint x)
-    :else (throw (#?(:cljs js/Error. :default ex-info)
-                  #?(:cljs "numerator requires a ratio or integer"
-                     :default "numerator requires a ratio or integer")
-                  #?(:default {:value x} :cljs nil)))))
+    :else (throw (ex-info "numerator requires a ratio or integer" {:value x}))))
 
 (defn denominator
   [x]
@@ -1011,10 +1005,7 @@
     (eve-ratio-type? x) #?(:cljs (wrap-bigint (.-den x))
                            :default (.-den x))
     (or (integer? x) (bigint? x) (js-bigint? x)) (wrap-bigint 1)
-    :else (throw (#?(:cljs js/Error. :default ex-info)
-                  #?(:cljs "denominator requires a ratio or integer"
-                     :default "denominator requires a ratio or integer")
-                  #?(:default {:value x} :cljs nil)))))
+    :else (throw (ex-info "denominator requires a ratio or integer" {:value x}))))
 
 #?(:glj (declare glj-decimal-unscaled-scale))
 
@@ -1030,10 +1021,7 @@
                          :lpy (- (.-exponent (.as-tuple x)))
                          :default 0)
     (eve-bigdec-type? x) (.-scale x)
-    :else (throw (#?(:cljs js/Error. :default ex-info)
-                  #?(:cljs "scale requires a decimal"
-                     :default "scale requires a decimal")
-                  #?(:default {:value x} :cljs nil)))))
+    :else (throw (ex-info "scale requires a decimal" {:value x}))))
 
 (defn unscaled-value
   "The unscaled integer of a decimal (150 of 1.50M)."
@@ -1049,10 +1037,7 @@
               (if (= 1 (.-sign t)) (- mag) mag))
        :default x)
     (eve-bigdec-type? x) (wrap-bigint (.-unscaled x))
-    :else (throw (#?(:cljs js/Error. :default ex-info)
-                  #?(:cljs "unscaled-value requires a decimal"
-                     :default "unscaled-value requires a decimal")
-                  #?(:default {:value x} :cljs nil)))))
+    :else (throw (ex-info "unscaled-value requires a decimal" {:value x}))))
 
 
 ;; ---------------------------------------------------------------------------
@@ -1073,7 +1058,7 @@
 
 (defn- as-double [x]
   (cond
-    (number? x) #?(:clje (float x) :default (double x))
+    (number? x) (eve.host/double x)
     (bigint? x) #?(:cljs (js/Number (unwrap-bi x))
                    ;; basilisp: (double an EveBigInt) is float() of the
                    ;; wrapper, which is not a number; unwrap first.
@@ -1090,7 +1075,7 @@
                               (/ (js/Number u) (js/Number (bi-pow10 s)))))
                     :lpy (double (str x))
                     :default (double (str x)))
-    :else #?(:clje (float x) :default (double x))))
+    :else (eve.host/double x)))
 
 (defn- as-bigdec [x]
   (cond
@@ -1137,9 +1122,8 @@
         d (bi-quot ub g)
         rem-d (factor-2-5 d)]
     (when-not (bi= rem-d (bi-from 1))
-      (throw #?(:cljs (js/Error. "Non-terminating decimal expansion; no exact representable decimal result.")
-                :default (ex-info "Non-terminating decimal expansion; no exact representable decimal result."
-                                  {:eve.numeric/non-terminating true}))))
+      (throw (ex-info "Non-terminating decimal expansion; no exact representable decimal result."
+                       {:eve.numeric/non-terminating true})))
     ;; multiply n by 2s and 5s so d becomes 10^k, then apply scale sb-sa
     (let [two (bi-from 2) five (bi-from 5)]
       (loop [n n d d k 0]
@@ -1152,8 +1136,7 @@
 
 (defn- dec-div [a b]
   (when (bi-zero? (unwrap-bi (unscaled-value b)))
-    (throw #?(:cljs (js/Error. "Divide by zero")
-              :default (ex-info "Divide by zero" {:eve.numeric/div-by-zero true}))))
+    (throw (ex-info "Divide by zero" {:eve.numeric/div-by-zero true})))
   #?(:jank (dec-div-portable a b)
      :clj (.divide ^java.math.BigDecimal a ^java.math.BigDecimal b)
      :default (dec-div-portable a b)))
@@ -1181,8 +1164,7 @@
 
 (defn- int-div [a b]
   (when (bi-zero? (unwrap-bi b))
-    (throw #?(:cljs (js/Error. "Divide by zero")
-              :default (ex-info "Divide by zero" {:eve.numeric/div-by-zero true}))))
+    (throw (ex-info "Divide by zero" {:eve.numeric/div-by-zero true})))
   (let [na (unwrap-bi a) nb (unwrap-bi b)
         q (bi-quot na nb) r (bi-rem na nb)]
     (if (bi-zero? r)
@@ -1262,8 +1244,7 @@
             (and (decimal? b) (bi-zero? (unwrap-bi (unscaled-value b))))
             (and (ratio? b) (bi-zero? (unwrap-bi (numerator b))))
             (and (number? b) (zero? b)))
-    (throw #?(:cljs (js/Error. "Divide by zero")
-              :default (ex-info "Divide by zero" {:eve.numeric/div-by-zero true}))))
+    (throw (ex-info "Divide by zero" {:eve.numeric/div-by-zero true})))
   (case (promote a b)
     :floating (quot (as-double a) (as-double b))
     (let [q (divide a b)]
@@ -1339,7 +1320,7 @@
     (decimal? x)
     (let [[u s] (canonical-unscaled-scale (unwrap-bi (unscaled-value x)) (scale x))]
       (bigdec-jhash u s))
-    (integer-like? x) (murmur3-hash-long #?(:clje x :default (long x)))
+    (integer-like? x) (murmur3-hash-long (eve.host/long x))
     :else (hash x)))
 
 (defn equiv
@@ -1603,9 +1584,9 @@
               (finish-int neg? (parse-int-body int-body 10) as-n?))))))))
 
 ;; clojerl has no transients; its scan accumulator is a plain vector.
-(defn- tvec [v] #?(:clje v :default (transient v)))
-(defn- tconj [t x] #?(:clje (conj t x) :default (conj! t x)))
-(defn- tpersist [t] #?(:clje t :default (persistent! t)))
+(defn- tvec [v] (eve.host/transient v))
+(defn- tconj [t x] (eve.host/conj! t x))
+(defn- tpersist [t] (eve.host/persistent! t))
 
 (defn- scan-edn-numbers
   "Replace number tokens outside strings with #eve/n \"TOKEN\", so a
@@ -1663,9 +1644,7 @@
 
 (def ^:private number-reader
   (fn [tok] (or (read-number tok)
-                (throw (#?(:cljs js/Error. :default ex-info)
-                        (str "Not a number token: " tok)
-                        #?(:default {:token tok} :cljs nil))))))
+                (throw (ex-info (str "Not a number token: " tok) {:token tok})))))
 
 (defn- read-tagged-N [form]
   (bigint (if (string? form) form (str form))))
@@ -1673,13 +1652,9 @@
 (defn- read-tagged-ratio [form]
   (cond
     (string? form) (or (read-number form)
-                       (throw (#?(:cljs js/Error. :default ex-info)
-                               (str "Not a ratio: " form)
-                               #?(:default {:form form} :cljs nil))))
+                       (throw (ex-info (str "Not a ratio: " form) {:form form})))
     (and (sequential? form) (= 2 (count form))) (ratio (first form) (second form))
-    :else (throw (#?(:cljs js/Error. :default ex-info)
-                  (str "eve/ratio expects \"n/d\" or [n d], got " form)
-                  #?(:default {:form form} :cljs nil)))))
+    :else (throw (ex-info (str "eve/ratio expects \"n/d\" or [n d], got " form) {:form form}))))
 
 (defn- read-tagged-M [form]
   (bigdec (if (string? form) form (str form))))

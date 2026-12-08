@@ -113,6 +113,12 @@
 
 (defn host-char? "A character of the host's own char type: Dart has none (a one-character string)." [_v] false)
 
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  false)
+
 (defn host-array?
   "A host array the codec writes as an eve array: a typed list (a cljd collection is not one)."
   [v]
@@ -134,6 +140,12 @@
          (cond (>= i (.-length a)) true
                (not (== (aget a i) (aget b i))) false
                :else (recur (inc i))))))
+
+(defn illegal-state
+  "The host's illegal-state exception (an operation the value's state refuses: pop on an empty vector), with
+   message msg."
+  [msg]
+  (StateError (str msg)))
 
 (defn illegal-argument [msg] (ArgumentError (str msg)))
 (defn index-out-of-bounds [msg] (RangeError (str msg)))

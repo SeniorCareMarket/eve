@@ -183,6 +183,12 @@
   [v]
   false)
 
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  false)
+
 (defn host-array?
   "A host array (a Java or CLR array; on clojerl one of eve.host's)."
   [v]
@@ -210,6 +216,12 @@
          (if (>= i (eve.host/alength ^bytes a))
            true
            (if (not= (aget ^bytes a i) (aget ^bytes b i)) false (recur (inc i)))))))
+
+(defn illegal-state
+  "The host's illegal-state exception (an operation the value's state refuses: pop on an empty vector), with
+   message msg."
+  [msg]
+  (IllegalStateException. msg))
 
 (defn illegal-argument
   "The host's illegal-argument exception, with message msg."

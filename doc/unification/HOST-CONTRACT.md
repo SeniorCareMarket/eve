@@ -323,6 +323,7 @@ a host supplies them there:
 | values a top-level `def` holds | `const-bytes` `const-objects` `defdelay` | an array written once, from a collection, and never after; `(defdelay name body)`, a process-global value computed on its first `@name` |
 | atoms | `swap!` `reset!` `compare-and-set!` | on the host's atoms and on eve's (an mmap atom): the host's own reach only its own atoms on clojerl |
 | misc | `class` `token` | the value's host type (ClojureScript's `type`); `(token)`, a fresh value `identical?` only to itself (core.rrb-vector's edit token) |
+| catching | `try-any` | `(try-any body... (catch e handler...) (finally ...))`: a `try` whose catch names no class — `(catch e ...)` catches everything thrown (the host's root: `Throwable`, `:default`, `python/BaseException`, the CLR's `Exception`, Go's `any`, jank's `object_ref`, clojerl's `_`, Dart's `dynamic`); `(catch :exception e ...)` the host's `Exception`; `(catch :unsupported e ...)` its unsupported-operation error (`UnsupportedOperationException`; the root elsewhere) |
 | protocols | `extend-default` | `(extend-default proto impls...)`: `proto` extended to nil and to the host's root type (`Object`; `default` in a ClojureScript compile) — a protocol for every value |
 
 Its implementations, one adapter per capability, shared by every host that has it:

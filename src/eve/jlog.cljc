@@ -32,11 +32,9 @@
    commit is acknowledged once `durable` passes it. Recovery reads the newest
    ANCHOR and the consecutive valid records after it (the prefix); nothing in
    the prefix is ever erased."
-  (:refer-clojure :exclude [aget aset alength byte-array unchecked-byte unsigned-bit-shift-right])
+  (:refer-clojure :exclude [aget aset alength byte-array unchecked-byte unsigned-bit-shift-right volatile! long double bytes shorts ints longs floats doubles objects booleans])
   (:require
-   #?(:clje [eve.host :refer [volatile!]])
-   #?(:clje [eve.host :refer [long double bytes shorts ints longs floats doubles objects booleans]])
-   [eve.host :refer [aget aset alength byte-array unchecked-byte unsigned-bit-shift-right]]
+   [eve.host :refer [aget aset alength byte-array unchecked-byte unsigned-bit-shift-right volatile! long double bytes shorts ints longs floats doubles objects booleans]]
    [eve.encoding :as enc]
    [eve.int32 :as i32]
    [eve.crc32 :as crc]

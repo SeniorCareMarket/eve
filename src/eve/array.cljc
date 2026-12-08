@@ -517,8 +517,8 @@
                 {:eve/array-subtype (type-kw->subtype type-kw)})
         pack #?(:cljs flat-chunk/pack
                 :clje flat-chunk/pack
-                :default (try (requiring-resolve 'eve.flat.chunk/pack)
-                              (catch #?(:cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil)))]
+                :default (eve.host/try-any (requiring-resolve 'eve.flat.chunk/pack)
+                              (catch _ nil)))]
     (when-not pack
       (throw (ex-info "eve-array: the flat path is unavailable on this host"
                       {:eve.alloc/error :no-flat-path})))

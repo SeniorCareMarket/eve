@@ -12,6 +12,18 @@ repository's box: `bb test:bb` — 247 tests, 4,748 assertions, 0 failures, 0 er
 
 All commands run from `eve/`.
 
+**Known gap: `eve.aegis.rsabssa-test` on babashka does not finish within an hour** (measured 2026-12-08 ET, on trees
+with and without the host-leak commits). `bb test:bb eve.aegis.rsabssa-test`: base c122cbcf `exit=124` (3700 s limit,
+2:17:02 → 3:18:42 AM ET), host-leak tree `exit=124` (3600 s limit). It is slow, not hung. One deftest at a time
+(nice 19, box at load ~18): `rfc9474-vectors-adapter` 0.7 s, `pbrsa-vectors-adapter` 0.9 s, `hkdf-and-hmac` 0.0 s,
+`rfc9474-vector-portable-client` 500.8 s, `pbrsa-vector-portable-client` past 3700 s (killed while on CPU).
+The `-portable-` rows run eve.net.bignum's cljc limb loops in babashka's interpreter. On RFC 9474's 4096-bit vector
+(256 limbs): `mul` 2,725 ms, `mont-mul` 3,350 ms, `mont-ctx` 51,392 ms, `modpow` with e = 65537 73,748 ms,
+`modinv-odd` 69,934 ms — about 42 µs per limb step. The partially-blind rows raise to e′, half the modulus's
+length, so one modpow is about 1.5 × bits(e′) Montgomery products. babashka's own crypto row (`adapters/crypto/java`,
+java.math.BigInteger) answers the same vectors in under a second; the portable rows are the fallback for hosts
+without native big integers, and on babashka they cost interpreter time, not a defect in their answers.
+
 ---
 
 ## The shared suites, per host

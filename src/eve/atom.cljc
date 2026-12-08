@@ -1671,8 +1671,8 @@
                ;; workloads HUNG at the reference-field read until its 40-minute limit (five isolated runs of that
                ;; workload did not). Not enabled until that hang is understood; the constructor's view is unaffected.
                :lpy (do (reset! view-read-hook ::none) nil)
-               :default (do (try (requiring-resolve 'eve.view/wrap)
-                                 (catch #?(:cljd dynamic :cljr Exception :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))
+               :default (do (eve.host/try-any (requiring-resolve 'eve.view/wrap)
+                                 (catch _ nil))
                             (let [h @view-read-hook]
                               (if (fn? h) h (do (reset! view-read-hook ::none) nil))))))))
 
@@ -1699,10 +1699,9 @@
   ;; would answer an uncounted handle, so that answer is not taken either
   (let [decoded (volatile! 0)
         refused (volatile! false)
-        r (try
+        r (eve.host/try-any
             (binding [*packing* decoded] (deliver raw))
-            (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/Exception :clje _ :glj go/any
-                      :jank jank.runtime.object_ref :default Throwable) ex
+            (catch ex
               (if (= :eve.flat.chunk/atom-ref (:type (ex-data ex)))
                 (do (vreset! refused true) nil)
                 (throw ex))))]
@@ -2017,8 +2016,8 @@
       (= ::none h) nil
       :else #?(:cljs nil
                :clje nil
-               :default (let [v (try (requiring-resolve 'eve.flat.freeze/deliver-flat)
-                                      (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))]
+               :default (let [v (eve.host/try-any (requiring-resolve 'eve.flat.freeze/deliver-flat)
+                                      (catch _ nil))]
                           (if v
                             (do (reset! deref-deliver-hook @v) @v)
                             (do (reset! deref-deliver-hook ::none) nil)))))))
@@ -2543,12 +2542,9 @@
 
 (defn- env-setting
   "A setting from the environment (NAME) or a JVM system property (prop),
-   else nil."
+   else nil (the process feature's)."
   [name prop]
-  #?(:clj (or (System/getenv name) (System/getProperty prop))
-     :cljs (when (and (exists? js/process) (.-env js/process))
-             (aget (.-env js/process) name))
-     :default nil))
+  (proc/env-setting name prop))
 
 (defonce ^:private region-off
   ;; EVE_REGION=off / eve.region=off: `$` runs its body as a plain call —
@@ -3125,10 +3121,9 @@
         (jlog-note-block! ds loc)
         (alloc/sync-touched! sio [blk])))
     (when (some? initial-val)
-      (try
+      (eve.host/try-any
         (mmap-swap! ds loc (constantly initial-val) [] false false)
-        (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/Exception :clje _ :glj go/any
-                  :jank jank.runtime.object_ref :default Throwable) ex
+        (catch ex
           ;; never published: the caller's count goes, and the block with it
           (tally/drop! sio blk :atom (park-fn ds))
           (throw ex))))

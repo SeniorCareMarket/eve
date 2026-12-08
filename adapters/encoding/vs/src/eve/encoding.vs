@@ -144,6 +144,12 @@
                            [cp])))
                s)))
 (defn host-char? [v] (char? v))
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  (instance? (Class/forName "[B") x))
+
 (defn host-array? [v] false)
 
 (defn new-cache [] (atom {}))
@@ -156,6 +162,12 @@
   (and (== (alength a) (alength b))
        (loop [i 0]
          (if (>= i (alength a)) true (if (not= (aget a i) (aget b i)) false (recur (inc i)))))))
+
+(defn illegal-state
+  "The host's illegal-state exception (an operation the value's state refuses: pop on an empty vector), with
+   message msg."
+  [msg]
+  (ex-info msg {:eve/illegal-state true}))
 
 (defn illegal-argument [msg] (ex-info msg {:eve/illegal-argument true}))
 (defn index-out-of-bounds [msg] (ex-info msg {:eve/index-out-of-bounds true}))

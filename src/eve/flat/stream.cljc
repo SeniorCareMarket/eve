@@ -12,7 +12,8 @@
    enumerates exactly the block graph eve.flat.transfer/block-scan
    defines (the shipped detach/transfer walk), driven over direct
    per-class slab access instead of the generic per-block read path."
-  (:require [eve.atom :as ea]
+  (:require [eve.host]
+            [eve.atom :as ea]
             [eve.deftype-proto.alloc :as alloc]
             [eve.deftype-proto.data :as d]
             [eve.deftype-proto.serialize :as ser]
@@ -637,17 +638,17 @@
                (let [k (- hi lo)]
                  (cond
                    (zero? k) nil
-                   (== k 1) (let [r (try (aset counters 0 (inc (aget counters 0)))
+                   (== k 1) (let [r (eve.host/try-any (aset counters 0 (inc (aget counters 0)))
                                          (alloc/alloc-run! sio ci 1)
-                                         (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))]
+                                         (catch _ nil))]
                               (aset offs (aget idxs (int lo))
                                     (long (if (and r (seq r))
                                             (nth r 0)
                                             (do (aset counters 0 (inc (aget counters 0)))
                                                 (alloc/-sio-alloc! sio (class-size sio ci)))))))
-                   :else (let [r (try (aset counters 0 (inc (aget counters 0)))
+                   :else (let [r (eve.host/try-any (aset counters 0 (inc (aget counters 0)))
                                       (alloc/alloc-run! sio ci k)
-                                      (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))]
+                                      (catch _ nil))]
                            (if (and r (== (count r) k))
                              (dotimes [j k]
                                (aset offs (aget idxs (int (+ lo j))) (long (nth r j))))
@@ -699,7 +700,7 @@
               dtrailer (object-array 1)
               pos (int-array [20])]
           (dotimes [i n] (aset offs i -1))
-          (try
+          (eve.host/try-any
             (dotimes [sidx nseg]
               (let [ci (w-i32 wire (aget pos 0))
                     declared (w-i32 wire (+ (aget pos 0) 4))
@@ -832,10 +833,10 @@
               {:root-off (aget offs (int root-idx)) :blocks n :segments nseg
                :claims (aget counters 0) :wire-bytes len
                :digests-stamped (aget stamped 0)})
-            (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) t
+            (catch t
               (dotimes [i n]
                 (when (not= (aget offs i) -1)
-                  (try (alloc/-sio-free! sio (aget offs i)) (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))))
+                  (eve.host/try-any (alloc/-sio-free! sio (aget offs i)) (catch _ nil))))
               (throw t))))))))
 
 #?(:clj
@@ -867,7 +868,7 @@
   {})
 
 (defn- ea-atom? [x]
-  (some? (try (ea/-domain-state x) (catch #?(:cljs :default :cljd dynamic :cljr Exception :lpy python/BaseException :clje _ :glj go/any :jank jank.runtime.object_ref :default Throwable) _ nil))))
+  (some? (eve.host/try-any (ea/-domain-state x) (catch _ nil))))
 
 #?(:clj
    (defn stream-transfer!

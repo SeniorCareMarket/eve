@@ -70,6 +70,12 @@
            true
            (if (not= (aget a i) (aget b i)) false (recur (inc i)))))))
 
+(defn illegal-state
+  "The host's illegal-state exception (an operation the value's state refuses: pop on an empty vector), with
+   message msg."
+  [msg]
+  (js/Error. msg))
+
 (defn illegal-argument
   "The host's illegal-argument exception, with message msg."
   [msg]
@@ -159,6 +165,12 @@
   "The little-endian bytes of the ints in ia (the host's int array), 4 each."
   [ia]
   (js/Uint8Array. (.-buffer (js/Int32Array.from ia))))
+
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  (instance? js/Uint8Array x))
 
 (defn host-array?
   "A host array the codec writes as an eve array: none here (a JS typed array

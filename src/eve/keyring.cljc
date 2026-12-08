@@ -23,9 +23,8 @@
    accessors among them), the slab takes the keystream instead (alloc/keystream-domain-sio), the same bytes on disk.
    Direct region access to an encrypted domain (alloc/-sio-mem-region: eve.array's element views, a typed array's
    block) would read ciphertext, and is refused."
-  (:refer-clojure :exclude [aget aset alength unchecked-byte load bytes])
-  (:require #?(:clje [eve.host :refer [long double bytes shorts ints longs floats doubles objects booleans]])
-            [eve.host :refer [aget aset alength unchecked-byte bytes]]
+  (:refer-clojure :exclude [aget aset alength unchecked-byte load long double bytes shorts ints longs floats doubles objects booleans])
+  (:require [eve.host :refer [aget aset alength unchecked-byte long double bytes shorts ints longs floats doubles objects booleans]]
             [eve.encoding :as enc]
             [eve.mem :as mem]
             [eve.region :as region]

@@ -55,7 +55,8 @@
    pointer pass resolves every relocation from the completed plan — a
    pointer that leaves its unit is worth exactly the same pass as one that
    stays."
-  (:require [eve.deftype-proto.alloc :as alloc]
+  (:require [eve.host]
+            [eve.deftype-proto.alloc :as alloc]
             [eve.deftype-proto.data :as d]
             [eve.deftype-proto.serialize :as ser]
             [eve.flat.check :as check]
@@ -405,7 +406,7 @@
         (aset rpos j (long (:position r)))
         (aset rown j (long (:owner r)))
         (aset rtgt j (long (:target r)))))
-    (try
+    (eve.host/try-any
       ;; class membership: counting sort of the buffer order by class —
       ;; members[ci] holds class ci's block indices in buffer order.
       (let [counts (int-array 7)
@@ -486,10 +487,10 @@
                                          (- pos (aget boff o))
                                          (aget offs t))))))))
       (aget offs @root-idx)
-      (catch #?(:clj Throwable :cljs :default) t
+      (catch t
         (dotimes [i n]
           (when (aget claimed i)
-            (try (alloc/-sio-free! sio (aget offs i)) (catch #?(:clj Throwable :cljs :default) _ nil))))
+            (eve.host/try-any (alloc/-sio-free! sio (aget offs i)) (catch _ nil))))
         (throw t)))))
 
 (defn place!

@@ -5,12 +5,13 @@
    Uses ISlabIO protocol for all memory access, sio threaded everywhere.
 
    Uses eve/deftype macro: CLJ protocol names, auto-translated on CLJS."
-  ;; :clje — callees' ^long return tags (alloc/node-i32) resolve in the CALLER's ns on clojerl; take eve.host's `long`.
+  ;; callees' ^long return tags (alloc/node-i32) resolve in the CALLER's ns on clojerl: `long` is eve.host's
+  ;; (HOST-CONTRACT §10).
   (:refer-clojure :exclude [alength unsigned-bit-shift-right volatile! vswap! transient
-                            persistent! conj! bytes #?@(:clje [long])])
+                            persistent! conj! bytes long])
   (:require
    [eve.host :refer [field alength unsigned-bit-shift-right volatile! vswap! transient persistent!
-                     conj! bytes #?@(:clje [long])]]
+                     conj! bytes long]]
    [eve.slab-io :as slab]
    [eve.deftype-proto.alloc :as alloc
     :refer [NIL_OFFSET]]
@@ -45,8 +46,8 @@
 ;; rewrite-lookup) — (= ev ev2) threw "count not supported on this type:
 ;; SciType". eve.core's count/nth reach the type's ICounted/IIndexed and
 ;; delegate to the host fns for host values.
-(defn- other-count [x] #?(:bb (ecore/count x) :default (count x)))
-(defn- other-nth [x i] #?(:bb (ecore/nth x i) :default (nth x i)))
+(defn- other-count [x] (ecore/count x))
+(defn- other-nth [x i] (ecore/nth x i))
 
 (def EveVector-type-id 0x12)
 (def SabVecRoot-type-id EveVector-type-id) ;; backward compat

@@ -7,6 +7,13 @@
 (defn now-ms []
   (js/Date.now))
 
+(defn env-setting
+  "A setting from the environment (NAME) or the host's system property (prop), else nil (a host with neither
+   answers nil)."
+  [name prop]
+  (when (and (exists? js/process) (.-env js/process))
+    (aget (.-env js/process) name)))
+
 (defn thread-id
   "The identity a pinned epoch is kept under (threads share a worker slot)."
   []

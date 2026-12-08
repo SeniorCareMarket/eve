@@ -42,7 +42,7 @@
   (throw (ex-info (str "eve.flat: a flat view is read-only; " op " refused")
                   {:type ::frozen-view :op op})))
 
-(defn- put-i32-at! [#?(:clj ^bytes a :cljs a) ^long i ^long v]
+(defn- put-i32-at! [^bytes a ^long i ^long v]
   (let [i (int i)]
     (aset a i (unchecked-byte v))
     (aset a (inc i) (unchecked-byte (bit-shift-right v 8)))
@@ -50,12 +50,12 @@
     (aset a (+ i 3) (unchecked-byte (bit-shift-right v 24)))
     nil))
 
-(deftype FlatSio [^{:unsynchronized-mutable true #?@(:clj [:tag bytes])} b   ;; the byte array (a builder's grows by replacement)
+(deftype FlatSio [^{:unsynchronized-mutable true :tag bytes} b   ;; the byte array (a builder's grows by replacement)
                     ^{:unsynchronized-mutable true} c   ;; the chunk over b (fio/chunk b): what the reads take
                     ^{:unsynchronized-mutable true} t   ;; the tail: one past the last written byte
                     ^{:unsynchronized-mutable true} na  ;; blocks allocated (builder) / recorded (view)
-                    ^{:unsynchronized-mutable true #?@(:clj [:tag ints])} offs ;; ^ints ascending block offsets, or nil
-                    ^{:unsynchronized-mutable true #?@(:clj [:tag ints])} szs  ;; ^ints the size of the block at offs[i]
+                    ^{:unsynchronized-mutable true :tag ints} offs ;; ^ints ascending block offsets, or nil
+                    ^{:unsynchronized-mutable true :tag ints} szs  ;; ^ints the size of the block at offs[i]
                     frozen?]
   IFlatSioState
   (-sio-bytes [_] b)
@@ -157,7 +157,7 @@
    image's — so the view can answer block sizes."
   ([bs len] (view-sio bs len nil nil))
   ([bs len boff bsz]
-   (FlatSio. bs (fio/chunk bs) len (if (nil? boff) 0 #?(:clj (alength ^ints boff) :default (alength boff))) boff bsz true)))
+   (FlatSio. bs (fio/chunk bs) len (if (nil? boff) 0 (alength ^ints boff)) boff bsz true)))
 
 (defn builder-bytes
   "A builder's current byte array (it grows by replacement; call again
