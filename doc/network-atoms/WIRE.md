@@ -79,8 +79,13 @@ A writer sends one with every cas-root (`skeleton_blob`, base64, and `skeleton_s
 stores it with the root, answers it on deref and 409, and pushes it on watch (§6). Its branch SHAs are the value's
 BRANCH blocks, breadth first from the entries' roots: a map or set root and its HAMT nodes, walked into (the
 collections they hold included); a vector's or a list's root, named and not walked into (their nodes are read as they
-are used); never a value block; at most 128 keys (4 KB), the top levels first. A reader takes them in ahead of use —
-one presigned GET each, the batch at once (VSv1's phase 4: every branch resident, each leaf one batch away).
+are used); never a value block; at most 128 keys (4 KB). The swap's CHANGED PATH comes first — the blocks of the
+graft's branch list (§7) this walk reaches through blocks of that list — then the rest, the top levels first, to the
+cap; a reset's changed path is its whole tree, so its skeleton is the plain breadth-first one. A reader takes them in
+ahead of use — one presigned GET each, the batch at once (VSv1's phase 4: every branch resident, each leaf one batch
+away) — so a peer that takes a push in reads the entry the swap changed with no GET. (MEASURED before, 2026-12-07,
+valuescript net_tree_test over pair a3acd7b36129c1e8: breadth first alone, a 1,000-entry map's push named 128 keys and
+the changed entry's two lowest blocks were past them — `(get users "u1")` cost 2 GETs after the push.)
 
 ## 5. Keys
 
