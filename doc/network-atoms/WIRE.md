@@ -164,6 +164,20 @@ serves a block: every peer fetches the blocks it reads from the store itself.
   band of each record it cut: ValueScript's tree reads the kernel block's own header); read back by `eve.net.blobs`
   (`fetch-block-parts` answers the band beside the image; `fetch-blocks` the image carrying the attestation the band
   names, `eve.net.codec/band-attestation`). A claim's region opening gives a record the bytes its seal covers.
+* **A packed block** (PROPOSED 2026-12-09, for review before code; GAPS "the gap to mirror9's counts is the wire
+  format": a message `{:ts :author :text}` is its map block plus a text blob plus an author blob, two GETs or more a
+  message, where mirror9 stored one) is a block whose small value children ride in its own blob:
+  `body ‖ entries ‖ count ‖ 5`. ENTRIES replaces ROUTES one for one — one entry per DISTINCT seal the body names, in
+  the same first-appearance order — and each entry is either `00 ‖ address(16)` (a route, as at kind 2) or
+  `01 ‖ len u32 LE ‖ the value child's canonical bytes` (INLINE). COUNT is the number of entries. The rule is fixed,
+  never the writer's choice: a VALUE CHILD (the bullet below) whose canonical bytes are at most 256 is always inline,
+  and is never stored as an object of its own; a block child, and a value child past 256 bytes, is always routed. So
+  one body has one blob, and no route ever names an inline child. Nothing sealed changes: the body is kind 2's body,
+  the seal is SHA-256(body), the child's seal is SHA-256(its canonical bytes) — the trailer stays outside every seal
+  and inside the address. A reader takes entry i as the i-th distinct seal and believes an inline child iff
+  SHA-256(its bytes) is that seal (the same check (3) below makes of a fetched child), then adopts it as if fetched:
+  no GET. A kind-5 blob that names no inline child is written as kind 2. The kernel does not change (its slot keeps
+  the child's seal). A 32-message click becomes 32 GETs for its messages plus the path to them, mirror9's count.
 * **Routing a child.** A reader holding a child's seal takes its address from the trailer of the parent whose body
   named it (or from the reference that named it: the root key, the graft key, a skeleton entry), GETs that address and
   believes the blob iff (1) XXH3-128(blob) is the address, (2) it ends in version 2 with a count that fits, and (3)
