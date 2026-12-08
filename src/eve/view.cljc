@@ -20,6 +20,7 @@
    fields its methods read come back as views of the same read."
   (:refer-clojure :exclude [volatile! long double bytes shorts ints longs floats doubles objects booleans])
   (:require [eve.host :refer [volatile! long double bytes shorts ints longs floats doubles objects booleans]]
+            [eve.process :as proc]
             [eve.deftype-proto.data :as d]
             [eve.atom :as ea]
             [eve.flat.chunk :as chunk]
@@ -68,12 +69,9 @@
 
 (defn- env-setting
   "A setting from the environment (NAME) or a JVM system property (prop),
-   else nil."
+   else nil (the process feature's)."
   [name prop]
-  #?(:clj (or (System/getenv name) (System/getProperty prop))
-     :cljs (when (and (exists? js/process) (.-env js/process))
-             (aget (.-env js/process) name))
-     :default nil))
+  (proc/env-setting name prop))
 
 (defonce ^:private read-end
   ;; where a read outside `$` ends (EVE_READ_END / eve.read-end):

@@ -7,6 +7,12 @@
 (defn now-ms []
   (System/currentTimeMillis))
 
+(defn env-setting
+  "A setting from the environment (NAME) or the host's system property (prop), else nil (a host with neither
+   answers nil)."
+  [name prop]
+  (or (System/getenv name) (System/getProperty prop)))
+
 (defn thread-id
   "The identity a pinned epoch is kept under (threads share a worker slot)."
   []

@@ -13,6 +13,12 @@
             [vs.base.thread :as th]))
 
 (defn now-ms [] (System/currentTimeMillis))
+
+(defn env-setting
+  "A setting from the environment (NAME) or the host's system property (prop), else nil (a host with neither
+   answers nil)."
+  [name prop]
+  (or (System/getenv name) (System/getProperty prop)))
 (defn thread-id [] (inc (th/worker-id)))
 (defn sleep-ms! [ms] (Thread/sleep ms))
 (defn start-timer! [period-ms f] nil)

@@ -2525,12 +2525,9 @@
 
 (defn- env-setting
   "A setting from the environment (NAME) or a JVM system property (prop),
-   else nil."
+   else nil (the process feature's)."
   [name prop]
-  #?(:clj (or (System/getenv name) (System/getProperty prop))
-     :cljs (when (and (exists? js/process) (.-env js/process))
-             (aget (.-env js/process) name))
-     :default nil))
+  (proc/env-setting name prop))
 
 (defonce ^:private region-off
   ;; EVE_REGION=off / eve.region=off: `$` runs its body as a plain call —
