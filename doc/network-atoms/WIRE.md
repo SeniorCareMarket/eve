@@ -248,11 +248,15 @@ the JDK has none), and the JDK's `MessageDigest` on a `byte[]` for scale:
 | JVM: SHA-256 (MessageDigest, byte[]) | 1.83 | 0.34 | 0.33 | 0.95 | 3.05 |
 | babashka: SHA-256 (eve.crypto) | 15.8 | 25.8 | 83.8 | 180.7 | 224.8 |
 | babashka: XXH3-128 (eve.crypto, portable) | 426 | 662 | 1,354 | 4,255 | 14,153 |
+| ValueScript (wasmtime leg): XXH3-128 (eve.crypto's VS adapter → the portable eve.net.xxh3) | — | — | 6,400–7,000 | — | — |
 
 So on the JVM and babashka the ADDRESS, not the seal, is the added cost: eve's portable XXH3 runs 2–9× (JVM) and
 20–60× (babashka) the host SHA-256 call, because the host has a native SHA-256 and no native XXH3. The decision's
-"costs one SHA-256 per block written" holds where both are native (the kernel's WAT rows; VS's figure is recorded in
-valuescript's commit of the switch). A host adapter with a native XXH3 (a JVM byte[] implementation) would close the
+"costs one SHA-256 per block written" holds where both are native. On ValueScript the SHA-256 was already the kernel's
+row (VS's adapter, `vs.core/rt-crypto-sha256`) but the XXH3 was eve's portable one: 611 ms for 100 calls, 6,365 ms for
+1,000 and 69,932 ms for 10,000 on a 300-byte vector (the slab census flat across them, 277 → 278 pages: a cost, not a
+leak). The kernel holds XXH3-128 (`xxhash.vs`); its binary row `vs.core/rt-crypto-xxh3-128` (valuescript 79c3c5bb9a5)
+rides the next kernel landing, and the VS adapter's `xxh3-128` moves onto it in the eve landing after it. A host adapter with a native XXH3 (a JVM byte[] implementation) would close the
 JVM gap; eve's portable one is the reference every adapter is held to (the KATs in `eve.net.xxh3-test`).
 
 **Who switches, in one break.** The break lands where the format is: eve.net (`eve.net.route` — the trailer, the
