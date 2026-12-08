@@ -2,8 +2,19 @@
   "Shared utilities for EVE HAMT data structures (map and set).
 
    Contains:
-   - portable-hash-bytes: Murmur3_x86_32 hash producing identical output on
-     every host, used for HAMT trie navigation.
+   - key-hash: THE trie navigation hash (map, set, the sorted treap's
+     priority, a record's and a binary's hash): the int32 fold
+     (fold-hash-int) of the key bytes' XXH3-128 (key-hash-bytes). One
+     definition; the node format's 32-bit hash column holds it. Operator
+     ruling 2026-12-07: \"A block's hash is XXH3-128 everywhere (eve, VSv1
+     and VSv2); a 32-bit hash is only a truncated view of it, kept for
+     cohost.\" Domains written before it navigated by Murmur3 and are
+     refused by name (eve.deftype-proto.data/ROOT_MAGIC_V3).
+   - portable-hash-bytes: Murmur3_x86_32 over bytes. NOT eve's hash and no
+     trie navigates by it (2026-12-08); no eve source calls it. It stays a
+     named definition for eve.int32's conformance workload
+     (test/eve/hamt_util_test.cljc) and because ValueScript's
+     toolchain/eve-kernel names it in the set it leaves out of the kernel.
    - xxh3-128-bytes: eve's hash — XXH3-128 over canonical serialized bytes.
      One portable implementation (32-bit limb arithmetic) producing
      identical output on every host; no host hash function is involved.
@@ -32,7 +43,7 @@
 ;;=============================================================================
 ;; Portable Murmur3_x86_32 hash — identical output on every host
 ;;=============================================================================
-;; Used for HAMT trie navigation so every host produces the same tree shape.
+;; Retired from trie navigation 2026-12-08 (key-hash below is the trie's hash).
 ;; Input: serialized key bytes (Uint8Array on CLJS, byte[] on JVM, the host's
 ;; byte array elsewhere — signed or unsigned elements both read correctly).
 
@@ -42,8 +53,9 @@
   (bit-and (aget buf i) 0xFF))
 
 (defn portable-hash-bytes
-  "Murmur3_x86_32 hash (seed=0) of byte array.
-   Returns int32, identical on every host. Primitive-hinted (2026-11-05, jvm-heap-grade
+  "Murmur3_x86_32 hash (seed=0) of byte array — not eve's hash: no trie
+   navigates by it since 2026-12-08 (key-hash does). Returns int32, identical
+   on every host. Primitive-hinted (2026-11-05, jvm-heap-grade
    step 3): boxed, this was ~175-215 ns over 6 key bytes on the JVM."
    [^bytes buf]
   (let [len     (alength buf)
@@ -677,6 +689,16 @@
   [hb]
   (i32/i32 (xor32 (xor32 (read-u32be hb 0) (read-u32be hb 4))
                   (xor32 (read-u32be hb 8) (read-u32be hb 12)))))
+
+(defn key-hash
+  "THE trie navigation hash of serialized key bytes: the int32 fold
+   (fold-hash-int) of their XXH3-128 (key-hash-bytes). The map's and set's
+   nodes hold it in their 32-bit hash column, the sorted treap orders by it,
+   and it is a record's and a binary's hash — one definition, the same int32
+   on every host, and the same number ValueScript's `hash` answers for a
+   scalar (program_runtime.vs fold_wide over the same digest)."
+  [buf]
+  (fold-hash-int (key-hash-bytes buf)))
 
 ;;=============================================================================
 ;; Bitwise HAMT helpers — shared across map and set

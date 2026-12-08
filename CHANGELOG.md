@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Changed (disk format): eve's tries navigate by XXH3-128 — domain format V3.** A map's and a set's trie, the
+  sorted treap's priorities, a record's hash and a binary's hash are `eve.hamt-util/key-hash`: the int32 fold
+  (`fold-hash-int`) of XXH3-128 over the key's EVE bytes, one definition on every host — the number ValueScript's
+  `hash` answers for the same scalar. They were Murmur3_x86_32 (`portable-hash-bytes`). Operator ruling 2026-12-07:
+  "Murmur doesn't wait for me. Murmur is a facade for clojure only. We use xxh3-128 everywhere except shim like
+  compat." Murmur3 remains only behind Clojure's own `hash` of a collection (`hash-ordered-coll` /
+  `hash-unordered-coll`, `Murmur3/hashLong` in eve.numeric's hasheq). A disk domain now carries root magic V3
+  (`0x524F4F56`); a V2 domain (`0x524F4F55`, written before this) is **refused by name** at open
+  (`:eve.atom/murmur-domain`), before any slab is mapped and without writing a byte — never misread. There is no
+  migration. ValueScript's `vs.base.atom` (its eve disk participant) still writes V2 with Murmur3, so eve and VS
+  refuse each other's domains until it moves too.
 - **Changed: an atom is a block (FORMAT-DECISIONS §13).** Every atom made from now on — in-process or on disk, named
   or anonymous — is one class-0 (32-byte) slab block of its domain (`+0` kind `0x21`, `+4` the root pointer, `+8`
   its name's FNV-1a hash), so nothing bounds a domain's atoms but its slab: the 255-atom cap of the root's slot

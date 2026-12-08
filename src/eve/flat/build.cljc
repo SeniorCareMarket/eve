@@ -440,7 +440,7 @@
         hit (.get cache k)]
     (if (nil? hit)
       (let [kb (codec/encode-key k)
-            info [kb (int (hu/portable-hash-bytes kb))]]
+            info [kb (int (hu/key-hash kb))]]
         (.put cache k info)
         info)
       hit)))

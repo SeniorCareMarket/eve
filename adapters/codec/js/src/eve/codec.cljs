@@ -352,7 +352,7 @@
 
   IHash
   (-hash [this]
-    (hu/portable-hash-bytes
+    (hu/key-hash
      (js/Uint8Array. #js [d/DIRECT_MAGIC_0 d/DIRECT_MAGIC_1 FAST_TAG_CHAR
                           (bit-and code 0xFF)
                           (bit-and (bit-shift-right code 8) 0xFF)])))

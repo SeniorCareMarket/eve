@@ -380,7 +380,7 @@
      (mem/-store-i32! root-r (d/atom-slot-offset s d/ATOM_SLOT_PTR_OFFSET) alloc/NIL_OFFSET)
      (mem/-store-i32! root-r (d/atom-slot-offset s d/ATOM_SLOT_HASH_OFFSET) 0))
   ;; the region's store is fenced: everything above is visible before it
-   (mem/-store-i32! root-r d/ROOT_MAGIC_OFFSET d/ROOT_MAGIC_V2)
+   (mem/-store-i32! root-r d/ROOT_MAGIC_OFFSET d/ROOT_MAGIC_V3)
    root-r))
 
 ;; ---------------------------------------------------------------------------
@@ -861,10 +861,16 @@
     (loop [i 0]
       (let [magic (mem/-load-i32 root-r d/ROOT_MAGIC_OFFSET)]
         (cond
-          (== magic d/ROOT_MAGIC_V2) nil
+          (== magic d/ROOT_MAGIC_V3) nil
+          ;; a V2 domain's tries navigate by Murmur3: refused by name, before any slab is mapped (data.cljc V3)
+          (== magic d/ROOT_MAGIC_V2)
+          (throw (ex-info (str "mmap-atom: " base-path " is a V2 domain (tries navigated by Murmur3); this build's"
+                               " tries navigate by XXH3-128 (V3) — refused, not read: its keys would be misplaced")
+                          {:type :eve.atom/murmur-domain :base-path base-path
+                           :expected d/ROOT_MAGIC_V3 :actual magic}))
           (not (zero? magic))
           (throw (ex-info "mmap-atom: root file has wrong magic (old format?)"
-                          {:expected d/ROOT_MAGIC_V2 :actual magic}))
+                          {:expected d/ROOT_MAGIC_V3 :actual magic}))
           (> (- (proc/now-ms) t0) d/HEARTBEAT_TIMEOUT_MS)
           (throw (ex-info "mmap-atom: the domain's creator never finished writing its root"
                           {:base-path base-path}))

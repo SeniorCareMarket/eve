@@ -22,7 +22,8 @@ The store is the slab; the broker is the journal and the root table. The broker 
 and distributes each new root and its skeleton to the peers over the watch socket (WIRE §6); it never serves a block.
 Every peer fetches the blocks it reads from the store itself, by SHA (operator, 2026-12-05: "The atom broker is mostly
 just for arbitrating the root pointer and distributing root pointer and skeleton updates via websocket"). A block's
-hash is XXH3-128 everywhere (eve, VSv1 and VSv2); a 32-bit hash is only a truncated view of it, kept for cohost. Sources: `doc/jlog-redo-spec.md` (§ numbers
+hash is XXH3-128 everywhere (eve, VSv1 and VSv2); a 32-bit hash is only a truncated view of it, kept for cohost (eve's
+disk tries navigated by Murmur3 until 2026-12-08 — §5 D11). Sources: `doc/jlog-redo-spec.md` (§ numbers
 below), `doc/atom-domains.md`, `doc/network-atoms/WIRE.md`.
 
 | disk (eve domain + jlog v2) | network (store + atom broker) |
@@ -302,3 +303,31 @@ installed whole or not at all. The clock record's `:tx` is keyed by the attempt 
 refused by the network codec (`codec: a key that is not a string, keyword, symbol or number`, N2's first run).
 Pinned by `test/eve/stm_stale_lock_test.cljc` (never-claimed holder refused; claimed holder rolled forward whole;
 refused-before-claim retries once) and by N6 on both seats.
+
+**D11 — eve's disk tries navigated by Murmur3, not XXH3-128 (FIXED in eve, 2026-12-08 ET; a correction to §1).** §1
+says a block's hash is XXH3-128 everywhere. Re-derived at `c122cbcf`: eve's map and set computed each key's trie hash
+as `portable-hash-bytes` — Murmur3_x86_32, the only definition (`src/eve/hamt_util.cljc:44-99`) — at every lookup and
+write (`map.cljc` `key-bytes+hash`, `:1453`, `:1463`, `:1672`, `:2187`; 15 call sites in `set.cljc`) and wrote it into
+the node's 32-bit hash column; the sorted treap's priority, a record's hash and a binary's hash were the same Murmur3.
+`xxh3-128-bytes`, `key-hash-bytes` and `fold-hash-int` existed and navigated nothing. Operator, 2026-12-07: "Murmur
+doesn't wait for me. Murmur is a facade for clojure only. We use xxh3-128 everywhere except shim like compat." Fix: one
+definition, `eve.hamt-util/key-hash` = `(fold-hash-int (key-hash-bytes kb))`, the int32 fold of XXH3-128 over the key's
+EVE bytes, at every one of those sites (and the flat builder's and the ClojureScript/squint char's). The node format is
+unchanged byte for byte; what its hash column holds changed, so a disk domain now carries root magic V3 (`0x524F4F56`)
+and a V2 domain is refused by name at open (`:eve.atom/murmur-domain`), before any slab is mapped, without writing a
+byte — never misread, no migration. Murmur3 remains only as Clojure's own collection hash (`hash-ordered-coll` /
+`hash-unordered-coll`, `Murmur3/hashLong` in `eve.numeric`'s hasheq) and in `portable-hash-bytes`, which no eve source
+calls. ValueScript's `vs.base.atom` (VS's eve disk participant) still hashes with Murmur3 and writes V2, so the two
+refuse each other's domains until it moves; VS's kernel tries (`hamt.vs`) already navigate by XXH3-128 (a 16-byte hash
+column, a different node format). Pinned by `test/eve/atom_block_disk_test.clj`
+(`a-murmur-domain-is-refused-by-name-and-left-untouched`, over the V2 fixture `test/fixtures/main-slot-domain`),
+`test/eve/eve_bytes_fixture_test.cljc` (`key-hash-fixtures`, every host) and `apps/network-atoms/test/eve/net/
+crypto_test.cljc` (`the-trie-hash-is-this-adapters-xxh3-128`); the fixture hashes, the two collision-key sets and the
+sorted treap's `(range 16)` tree were recomputed from the definition by an independent model over the reference
+`xxhash` library (Python), 14/14 rows equal. **Cost (measured, NOT fixed):** eve's XXH3-128 is the portable one
+(16-bit limb arithmetic, no host hash), and no host registers a native one (`register-xxh3-128-impl!`). JVM, the
+10,000 keywords `:k0`..`:k9999` (5-9 key bytes), lightly loaded box: Murmur3 33 ns/key, XXH3-128 + fold 8,094 ns/key; 10,000 string keys on a loaded box: 0.17 µs
+vs 19.8 µs/key, so 10,000 `get`s went from 48 ms to 220 ms (median of 5). babashka: 14 µs vs 431 µs/key. Keyword
+keys and ints 0..4095 keep the per-key memo (`map.cljc` A5), so a key pays it once; every other key pays it per lookup.
+A host-native XXH3-128 (JVM `long` arithmetic, KAT-gated by `test/eve/xxh3_kat_test.cljc`) through the existing slot
+is the fix; it needs a registration point that shared code can reach without a host branch.

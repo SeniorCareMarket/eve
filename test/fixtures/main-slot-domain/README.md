@@ -12,3 +12,8 @@ Two named atoms, each a slot of the root's table (slots 1 and 2): `fixture/a` = 
 (`:jlog-slots 16`) and was closed cleanly. `test/eve/atom_block_disk_test.clj` copies it to a scratch path, opens it
 with this build (recovery from the log: no process holds it), reads and writes the slot atoms, and makes block atoms
 beside them.
+
+Since 2026-12-08 this domain is the **old format**: its root magic is V2 (`0x524F4F55`) and its maps and sets navigate
+by Murmur3_x86_32, where this build's tries navigate by `eve.hamt-util/key-hash` (the int32 fold of XXH3-128) and its
+domains carry V3 (`0x524F4F56`). The test now pins that the open is refused by name (`:eve.atom/murmur-domain`) and
+that not one byte of the copy is written. Do not regenerate it: it is the refusal's input.
