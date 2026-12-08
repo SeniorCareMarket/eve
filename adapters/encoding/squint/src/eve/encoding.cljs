@@ -166,6 +166,12 @@
   [ia]
   (js/Uint8Array. (.-buffer (js/Int32Array.from ia))))
 
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  (instance? js/Uint8Array x))
+
 (defn host-array?
   "A host array the codec writes as an eve array: none here (a JS typed array
    travels as itself, eve.codec's typed-array encoding)."

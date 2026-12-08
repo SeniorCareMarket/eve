@@ -133,6 +133,12 @@
 
 (defn host-char? "A character of the host's own char type (let-go's char is a rune)." [v] (char? v))
 
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  false)
+
 (defn host-array? "A host array (let-go's Array)." [v] (= (type (byte-array 0)) (type v)))
 
 (defn new-cache "A concurrent map for small caches (cache-get / cache-put!): an atom of a map." [] (atom {}))

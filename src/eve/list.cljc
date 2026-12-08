@@ -189,7 +189,7 @@
   (equiv [this other]
     (cond
       (not (sequential? other)) false
-      (not= cnt #?(:bb (ecore/count other) :default (count other))) false
+      (not= cnt (ecore/count other)) false
       :else
       (let [verdict (root-digest-verdict this other)]
         (cond

@@ -195,6 +195,16 @@
   [v]
   (char? v))
 
+(def ^:private byte-array-class
+  "The JVM's [B, looked up once."
+  (Class/forName "[B"))
+
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  (instance? byte-array-class x))
+
 (defn host-array?
   "A host typed array with an Eve element subtype. Object arrays (including
    String[] and Number[]) have no typed-array image: the codec keeps them

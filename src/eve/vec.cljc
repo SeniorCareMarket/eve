@@ -46,8 +46,8 @@
 ;; rewrite-lookup) — (= ev ev2) threw "count not supported on this type:
 ;; SciType". eve.core's count/nth reach the type's ICounted/IIndexed and
 ;; delegate to the host fns for host values.
-(defn- other-count [x] #?(:bb (ecore/count x) :default (count x)))
-(defn- other-nth [x i] #?(:bb (ecore/nth x i) :default (nth x i)))
+(defn- other-count [x] (ecore/count x))
+(defn- other-nth [x i] (ecore/nth x i))
 
 (def EveVector-type-id 0x12)
 (def SabVecRoot-type-id EveVector-type-id) ;; backward compat

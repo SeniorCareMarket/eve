@@ -70,46 +70,17 @@
 
 #?(:clj (set! *warn-on-reflection* true))
 
-#?(;; jank and glojure read the :clj arm but have no Class/forName (jank: the
-   ;; symbol does not resolve; glojure: EvalASTMaybeHostForm), so the def lives
-   ;; on the JVM-class hosts only; host-bytes? answers through their own arms.
-   :jank nil
-   :glj nil
-   :clj (def ^:private byte-array-class
-          ;; the JVM's [B, looked up once (Class/forName per call was a name lookup per value written or read)
-          (Class/forName "[B")))
-
 ;; clojerl resolves a ^bytes tag as a form in this namespace, and this
 ;; namespace defines its own bytes (the eve.flat API's, below), so on clje
 ;; the tag names that var rather than eve.host's.
 #?(:clje (declare bytes))
 
 (defn- host-bytes?
-  "x is a host byte array (the JVM's [B): the test the flat writer and
-   reader use wherever a value itself might be chunk bytes. Jank has
-   no Class/forName: its byte arrays are the completion's arrays whose
-   eve.encoding subtype is 2 (the byte kinds), discriminated through
-   the portable encoding surface."
+  "x is a host byte array: the test the flat writer and reader use wherever a value itself might be chunk bytes
+   (eve.encoding/byte-array?, the host's answer: the JVM's [B, a Uint8Array, a CLR byte array, a byte array of
+   eve.host on clojerl, the subtype-2 arrays of jank and glojure)."
   [x]
-  #?(:jank (boolean (and (enc/host-array? x)
-                         (let [sb (enc/array-subtype+bytes x)]
-                           (and sb (= 2 (nth sb 0))))))
-     ;; glojure's byte arrays are Go []int8, which its [B class does
-     ;; not name (measured: unpack of chunk bytes answered the bytes
-     ;; themselves) — the encoding subtype discriminates them, as
-     ;; on jank above.
-     :glj (boolean (and (enc/host-array? x)
-                        (let [sb (enc/array-subtype+bytes x)]
-                          (and sb (= 2 (nth sb 0))))))
-     :clj (instance? byte-array-class x)
-     :cljs (instance? js/Uint8Array x)
-     ;; ClojureCLR's byte-array is System.Byte[] (subtype 1); SByte is 2.
-     :cljr (boolean (and (some? x) (.IsArray (class x))
-                         (let [et (str (.GetElementType (class x)))]
-                           (or (= et "System.Byte") (= et "System.SByte")))))
-     :clje (or (instance? eve.host.ByteArray x)
-               (instance? eve.host.ConstByteArray x))
-     :default false))
+  (enc/byte-array? x))
 
 (defn- flat-bytes-of-plain
   "A plain value's flat (eve.codec) bytes — the digest's input for a
@@ -411,7 +382,7 @@
 #?(:jank nil
    :glj nil
    :clj (def ^:private object-array-class
-          ;; the JVM's Object[], looked up once (as byte-array-class; not on jank or glojure, as there)
+          ;; the JVM's Object[], looked up once (not on jank or glojure)
           (Class/forName "[Ljava.lang.Object;")))
 
 (defn- host-object-array?

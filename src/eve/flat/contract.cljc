@@ -7,7 +7,9 @@
    read-header refuses by name.
 
    All multi-byte fields are little-endian. u32 fields are carried as
-   non-negative numbers (longs on the JVM).")
+   non-negative numbers (longs on the JVM)."
+  (:refer-clojure :exclude [long bytes])
+  (:require [eve.host :refer [long bytes]]))
 
 ;; ---------------------------------------------------------------------------
 ;; Constants (FORMAT-V1.md §2, §9)
@@ -51,11 +53,9 @@
 
 ;; JVM: typed (no reflective RT.aget/aset per byte; the reflective form
 ;; priced the whole zip/place path, 1 ms a block — Nov 15 2026)
-(defn- u8 [ba i] #?(:clj (bit-and (aget ^bytes ba (int i)) 0xFF)
-                    :default (bit-and (aget ba i) 0xFF)))
+(defn- u8 [ba i] (bit-and (aget ^bytes ba (int i)) 0xFF))
 
-(defn- put-u8! [ba i v] #?(:clj (aset ^bytes ba (int i) (unchecked-byte (bit-and (long v) 0xFF)))
-                          :default (aset ba i (unchecked-byte (bit-and v 0xFF)))))
+(defn- put-u8! [ba i v] (aset ^bytes ba (int i) (unchecked-byte (bit-and (long v) 0xFF))))
 
 (defn- get-u16 [ba i]
   (+ (u8 ba i) (* 256 (u8 ba (+ i 1)))))

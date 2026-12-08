@@ -22,8 +22,8 @@
 
    eve.codec and eve.flat.chunk load below this namespace (eve.deftype's macros load them), so they reach it through
    eve.deftype-proto.serialize's binary slot, which this namespace fills at load (register-bin!)."
-  (:refer-clojure :exclude [aget aset alength unchecked-byte compare])
-  (:require [eve.host :refer [aget aset alength unchecked-byte field]]
+  (:refer-clojure :exclude [aget aset alength unchecked-byte compare long bytes])
+  (:require [eve.host :refer [aget aset alength unchecked-byte field long bytes]]
             [eve.encoding :as enc]
             [eve.flat-io :as fio]
             [eve.hamt-util :as hu]
@@ -131,14 +131,14 @@
       (let [hb (fio/chunk-bytes c)]
         (if (host-bytes? hb)
           (copy-run hb off n)
-          (let [#?(:clj ^bytes out :default out) (enc/make-bytes n)]
+          (let [^bytes out (enc/make-bytes n)]
             (loop [i 0] (when (< i n) (aset out i (unchecked-byte (fio/u8 c (+ off i)))) (recur (inc i))))
             out)))
       (alloc/node-bytes (field b sio) (field b blk) off n))))
 
 (defn of-bytes
   "The binary of host byte array bs's bytes (the edge in: one copy, so a later write to bs is not seen)."
-  [#?(:clj ^bytes bs :default bs)]
+  [^bytes bs]
   (let [n (alength bs)]
     (view-bytes (copy-run bs 0 n) 0 n)))
 
@@ -167,7 +167,7 @@
 (defn scalar-bytes
   "Binary b's eve bytes: [EE DB 28][len varint][run] — its value bytes, key bytes and hash input (FORMAT-V1 §3)."
   [^Bin b]
-  (let [n (field b n) k (varint-len n) #?(:clj ^bytes out :default out) (enc/make-bytes (+ 3 k n))
+  (let [n (field b n) k (varint-len n) ^bytes out (enc/make-bytes (+ 3 k n))
         r (run b)]
     (aset out 0 (unchecked-byte 0xEE)) (aset out 1 (unchecked-byte 0xDB)) (aset out 2 (unchecked-byte 0x28))
     (loop [v n i 3]
@@ -227,13 +227,12 @@
 
 (defn- u8-at
   "The unsigned byte at index i of host byte array hb."
-  [#?(:clj ^bytes hb :default hb) #?(:clj ^long i :default i)]
+  [^bytes hb ^long i]
   (bit-and (aget hb i) 0xFF))
 
 (defn- line-end
   "The run index of the first terminator byte (\\n or \\r) at or after k (k, lim: run indexes), or lim."
-  #?(:clj ^long [^bytes hb ^long k ^long lim]
-     :default [hb k lim])
+  ^long [^bytes hb ^long k ^long lim]
   (loop [k k]
     (if (< k lim)
       (let [u (u8-at hb k)] (if (or (== u 10) (== u 13)) k (recur (inc k))))
@@ -241,8 +240,7 @@
 
 (defn- line-next
   "The run index just past the terminator at t (< lim): \\r\\n is one terminator."
-  #?(:clj ^long [^bytes hb ^long t ^long lim]
-     :default [hb t lim])
+  ^long [^bytes hb ^long t ^long lim]
   (if (and (== (u8-at hb t) 13) (< (inc t) lim) (== (u8-at hb (inc t)) 10)) (+ t 2) (inc t)))
 
 (defn- reduce-lines

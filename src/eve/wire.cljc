@@ -19,6 +19,7 @@
    processes) share that domain's own block format instead: that is the
    domain, not the wire."
   (:require [eve.host]
+            [eve.encoding :as enc]
             [eve.flat.chunk :as chunk]
             [eve.deftype-proto.data :as d]
             [eve.flat.source :as source]
@@ -70,9 +71,7 @@
     :else (or (satisfies? d/IEveRoot v)
               (satisfies? d/ISabpType v)
               (satisfies? source/ISister v)
-              #?(:clj (instance? (Class/forName "[B") v)
-                 :cljs (instance? js/Uint8Array v)
-                 :default false))))
+              (enc/byte-array? v))))
 
 (defn encodable?
   "Can v cross a wire (it holds no host object)?"

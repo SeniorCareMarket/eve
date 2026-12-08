@@ -144,6 +144,12 @@
                            [cp])))
                s)))
 (defn host-char? [v] (char? v))
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  (instance? (Class/forName "[B") x))
+
 (defn host-array? [v] false)
 
 (defn new-cache [] (atom {}))

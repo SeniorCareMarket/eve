@@ -524,3 +524,12 @@ namespace eve_enc {
 (def b64->bytes nil)
 (def bytes->hex nil)
 (def hex->bytes nil)
+
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  ;; jank has no Class/forName: its byte arrays are the completion's arrays of subtype 2
+  (boolean (and (host-array? x)
+                (let [sb (array-subtype+bytes x)]
+                  (and sb (= 2 (nth sb 0)))))))

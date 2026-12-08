@@ -164,6 +164,13 @@
   [v]
   false)
 
+(defn byte-array?
+  "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be
+   them."
+  [x]
+  (or (instance? eve.host.ByteArray x)
+      (instance? eve.host.ConstByteArray x)))
+
 (defn host-array?
   "A host array (a Java or CLR array; on clojerl one of eve.host's)."
   [v]

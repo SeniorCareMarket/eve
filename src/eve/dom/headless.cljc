@@ -22,6 +22,7 @@
    each with eve.dom.core/run-callback! after the frame that filed it has returned — as a page's posted callbacks
    arrive after its reply."
   (:require [eve.host]
+            [eve.process :as proc]
             [clojure.string :as str]
             [eve.dom.codec :as c]))
 
@@ -30,8 +31,7 @@
 
 (defonce ^:private st (atom {:objs {} :next 16 :calls [] :t0 nil :raf [] :stubs {}}))
 
-(defn- now-ms []
-  #?(:cljs (js/Date.now) :default (System/currentTimeMillis)))
+(defn- now-ms [] (proc/now-ms))
 
 (defn- register! [o]
   (or (:h @o)
