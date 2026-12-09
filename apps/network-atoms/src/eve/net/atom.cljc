@@ -122,16 +122,16 @@
   [k]
   (reduce (fn [acc c] (+ (* acc 16) (b/hex-value c))) 0 (subs k 0 13)))
 
-(defn- seen-cap [seen] (eve.host/alength ^longs (:slots seen)))
+(defn- seen-cap [seen] (eve.host/alength (:slots seen)))
 
 (defn- seen-at
   "slot i's fold, 0 when empty — a fresh long-array holds nil, not 0, on ClojureScript (its long-array fills with its
    init value, nil when none is given): read as 0, or a probe of an empty set never ends (measured: a page's first
    read of a network atom with blocks hung in seen-slot)"
-  [^longs slots i]
+  [slots i]
   (or (eve.host/aget slots i) 0))
 
-(defn- seen-put! [^longs slots i v] (eve.host/aset slots i (eve.host/long v)))
+(defn- seen-put! [slots i v] (eve.host/aset slots i (eve.host/long v)))
 
 (defn- seen-slot
   "the slot of fold f in slots — the fold's own, or the empty slot it would take"
