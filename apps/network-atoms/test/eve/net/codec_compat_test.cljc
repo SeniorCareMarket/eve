@@ -10,9 +10,9 @@
 
 (deftest the-runtime-number-bands
   ;; the kernel's FLOAT64 band (CID f6x8 f4x8, the double @16) and LONG band (CID f5x8 f3x8, the i64 @16), and the zero band
-  (let [z8 (vec (repeat 8 0))
-        f64 (fn [d] (c/value-of-band (vec (concat (b/unhex "f6f6f6f6f6f6f6f6f4f4f4f4f4f4f4f4") (c/f64-le d) z8)) {}))
-        i64 (fn [bs] (c/value-of-band (vec (concat (b/unhex "f5f5f5f5f5f5f5f5f3f3f3f3f3f3f3f3") bs z8)) {}))]
+  (let [z8 (b/unhex "0000000000000000")
+        f64 (fn [d] (c/value-of-band (b/join [(b/unhex "f6f6f6f6f6f6f6f6f4f4f4f4f4f4f4f4") (c/f64-le d) z8]) {}))
+        i64 (fn [bs] (c/value-of-band (b/join [(b/unhex "f5f5f5f5f5f5f5f5f3f3f3f3f3f3f3f3") (b/of-ints bs) z8]) {}))]
     (is (= 1760000000000 (f64 1.76E12)) "an integral float64: the integer")
     (is (= 0.5 (f64 0.5)) "a fraction: the double")
     (is (= -3 (f64 -3.0)))

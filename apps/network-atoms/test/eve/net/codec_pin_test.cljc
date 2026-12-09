@@ -76,14 +76,17 @@
 (deftest the-images-are-the-byte-vector-codecs
   (doseq [[n v] values]
     (testing n
-      (let [{:keys [root blocks]} (c/encode v)
+      (let [{:keys [root blocks attested]} (c/encode v)
             want (get pinned n)]
         (is (= (:root want) root) "the root key")
         (is (= (set (keys (:blocks want))) (set (keys blocks))) "the keys")
         (doseq [[k img] blocks]
+          (is (b/bin? img) (str k " an eve.bin binary"))
           (is (= (get-in want [:blocks k]) (b/hex img)) k)
-          (is (= (get-in want [:bands k]) (when-let [a (c/attestation img)] (b/hex (c/attest-band a)))) (str k " its band")))
-        (is (= v (c/decode root false blocks)) "and back")))))
+          (is (= (get-in want [:bands k]) (when-let [a (get attested k)] (b/hex (c/attest-band a)))) (str k " its band")))
+        (is (= v (c/decode root false blocks)) "and back")
+        (is (= (map c/attestation v) (map c/attestation (c/decode root false blocks attested)))
+            "a record's attestation, given beside its image")))))
 
 (deftest a-value-block-and-its-band
   (let [[bd acc] (c/band-of "hello ünïcødé 𝄞")]
