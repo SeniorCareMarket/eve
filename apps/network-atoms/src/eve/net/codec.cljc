@@ -13,10 +13,16 @@
    from a key to its image) → the value. encode-rec (MD-4): a value's RECORD beside its blocks, and an encode against
    the record of the value it replaces that images only the changed paths, every identical part kept at its known key;
    decode-rec: a fetched tree checked canonical (MD-2's rule, the kernel's reason codes) and decoded into the same
-   record. THE SEALER (the end of this file): a block image behind its v3 own header, its slots the children's 64-byte
-   cores, its digest §2.6's — attested records with their band, roots stamped outside it. Images are byte vectors
-   (eve.net.bytes). Not encodable (a thrown ex-info of :type :unencodable): a ratio or big number, a string whose first
-   byte the kernel reads as a type (':' or 0x01), a key that is not a string, keyword, symbol or number.
+   record. Not encodable (a thrown ex-info of :type :unencodable): a ratio or big number, a string whose first byte the
+   kernel reads as a type (':' or 0x01), a key that is not a string, keyword, symbol or number.
+
+   THE BYTES (U2, 2026-12-09): every image, band, key's bytes, hash and digest here is an eve.bin binary
+   (doc/flat/BIN.md) — a view where the bytes lie, sliced without a copy; keys are hex strings (identifiers). An image
+   is written in ONE pass into one host byte array of its exact size (`image`), its constant parts (the type CIDs, the
+   scalars' bands) binaries made once at load. A record's attestation rides BESIDE its image, never on it (a binary
+   takes no metadata): encode answers {key attestation} as :attested (encode-rec and band-of a third element), and a
+   reader hands decode / decode-rec / value-of-band an attest-of function of a key — what the page reader reads from a
+   block's header, what a blob's band names (band-attestation).
 
    THE NETWORK ATOM'S BLOCKS (2026-12-05: the network tier is eve's disk tier with the store as the disk): every
    collection a network atom holds is cut into these blocks, each its own blob under its key — eve.net.atom writes them
@@ -25,10 +31,40 @@
    entries, which took this namespace off the atom's storage, are deleted. Also here: the page tier's images
    (eve.net.pages), the sealer + attest family, CANON-REASONS + check-*, the block-inspection readers (child-keys,
    block-kind), the legacy kernel band readers, and the scalar helpers."
-  (:refer-clojure :exclude [long double volatile! vswap!])
-  (:require [eve.host :refer [long double volatile! vswap!]]
+  (:refer-clojure :exclude [long double volatile! vswap! aget aset unchecked-byte])
+  (:require [eve.host :refer [long double volatile! vswap! aget aset unchecked-byte]]
+            [eve.bin :as bin]
+            [eve.encoding :as enc]
             [eve.net.bytes :as b]
             [eve.crypto :as prim]))
+
+;; ── the image writer: one host byte array of the image's exact size, written once ─────────────────────────────────
+;; eve.encoding's make-bytes answers n zeroed bytes on every host; a field the writer does not touch is zero. The
+;; finished array is handed to eve.bin as a view (no copy).
+
+(defn- out "n zeroed bytes an image is written into" [n] (enc/make-bytes n))
+(defn- done "the binary of the n bytes written into a" [a n] (bin/view-bytes a 0 n))
+(defn- w8! "byte v at i of a; the next index" [^bytes a i v] (aset a i (unchecked-byte v)) (inc i))
+(defn- r8 "the unsigned byte at i of a (a byte the writer put there)" [^bytes a i] (bit-and (aget a i) 255))
+(defn- w16! "the 2 little-endian bytes of x (below 2^16, cut there) at i; the next index" [a i x]
+  (w8! a i (mod x 256)) (w8! a (+ i 1) (mod (quot x 256) 256)))
+(defn- w32! "the 4 little-endian bytes of the u32 x at i; the next index (eve.net.bytes/u32le's arithmetic)" [a i x]
+  (w8! a i (mod x 256)) (w8! a (+ i 1) (mod (quot x 256) 256)) (w8! a (+ i 2) (mod (quot x 65536) 256))
+  (w8! a (+ i 3) (quot (mod x 4294967296) 16777216)))
+(defn- wb! "the bytes of binary x at i; the next index" [a i x]
+  (let [n (b/bcount x)]
+    (when (pos? n) (let [r (bin/run x)] (enc/arraycopy (nth r 0) (nth r 1) a i n)))
+    (+ i n)))
+
+;; ── reading a binary ──────────────────────────────────────────────────────────────────────────────────────────────
+
+(defn- u8 [x i] (b/ubyte x i))
+(defn- tag-of "an image's first byte (its kind's tag), or nil for no bytes" [img] (when (pos? (b/bcount img)) (u8 img 0)))
+(defn- zero-range? "the bytes [from, to) of x are all zero" [x from to]
+  (loop [i from] (cond (>= i to) true (zero? (u8 x i)) (recur (inc i)) :else false)))
+(defn- zero-run? "every byte of x is zero" [x] (zero-range? x 0 (b/bcount x)))
+(defn- prefix? "x begins with the bytes of p" [x p]
+  (let [k (b/bcount p)] (and (>= (b/bcount x) k) (= p (b/slice x 0 k)))))
 
 ;; ── constants: the kernel's type CIDs (16 bytes, little-endian words) and typekeys ───────────────────────────────
 
@@ -51,10 +87,11 @@
 (def ^:private T-NODE 0x01)
 (def ^:private T-VEC 0x12)
 (def ^:private T-LIST 0x13)
-(def ^:private EE (vec (repeat 32 0xEE)))
+(def ^:private EMPTY (b/unhex ""))                                         ;; no bytes: a block get-block does not hold
+(def ^:private Z32 (b/unhex (apply str (repeat 32 "00"))))
 ;; 2^0..2^30 — every one an int32, so every host's integer arithmetic makes and uses them alike: jank's integer
 ;; arithmetic wraps across 2^31 (only its bit operations are i64-clean there — the defect-21 family), so no integer at or
-;; past 2^31 is ever built here by + - * quot mod. A 64-bit integer's bytes are cut by `i64-bytes` (the realm's way); a
+;; past 2^31 is ever built here by + - * quot mod. A 64-bit integer's bytes are cut by `w-i64!` (the realm's way); a
 ;; double's by arithmetic on doubles; a 32-bit bitmap is kept as its 4 bytes.
 (def ^:private POW2 (vec (take 31 (iterate (fn [p] (* 2 p)) 1))))
 ;; 2^0..2^48 as doubles (exact): a double's 52 fraction bits are assembled and cut on doubles, never on an integer
@@ -67,68 +104,68 @@
 (def ^:private BITS64?
   (= 1 (-> 1 (bit-shift-left 20) (bit-shift-left 20) (bit-shift-right 20) (bit-shift-right 20))))
 
-(defn- zeros [n] (vec (repeat n 0)))
-(defn- xor-bytes [x y] (mapv (fn [p q] (bit-xor p q)) x y))
-(defn- prefix? [bs p] (and (>= (count bs) (count p)) (= (vec p) (subvec (vec bs) 0 (count p)))))
-(defn- u16le [x] [(mod x 256) (mod (quot x 256) 256)])
-(defn- read-u16le [bs i] (+ (nth bs i) (* 256 (nth bs (inc i)))))
 (defn- popcount [x] (loop [x x c 0] (if (zero? x) c (recur (quot x 2) (+ c (mod x 2))))))   ;; x below 2^31
 (defn- bit? [x i] (= 1 (mod (quot x (nth POW2 i)) 2)))                                      ;; x below 2^31
 
+(defn- xor-ee "the 32 bytes of x XOR 0xEE… (a SET root's key: WIRE.md §7)" [x]
+  (let [a (out 32)] (dotimes [i 32] (w8! a i (bit-xor (u8 x i) 0xEE))) (done a 32)))
+
 ;; a hamt bitmap (32 bits, little-endian u32 in the image) as its 4 bytes: bit f is bit (f mod 8) of byte (f quot 8).
 ;; Its u32 reaches 2^31 when slice 31 is set, past what jank's arithmetic holds, so it is never formed as an integer
-(defn- bitmap-bytes "the 4 little-endian bytes of the bitmap whose set bits are fs (each 0..31)" [fs]
-  (reduce (fn [bm f] (update bm (quot f 8) + (nth POW2 (mod f 8)))) [0 0 0 0] fs))
-(defn- bitmap-at "the 4 bitmap bytes at off" [img off] (subvec (vec img) off (+ off 4)))
-(defn- bm-bit? [bm f] (bit? (nth bm (quot f 8)) (mod f 8)))
-(defn- bm-count [bm] (reduce + 0 (map popcount bm)))
+(defn- w-bitmap! "the 4 bitmap bytes whose set bits are fs (each 0..31, none twice) at i of a (zero there)" [a i fs]
+  (doseq [f fs] (let [j (+ i (quot f 8))] (w8! a j (+ (r8 a j) (nth POW2 (mod f 8))))))
+  (+ i 4))
+(defn- bm-bit? "bit f of the 4 bitmap bytes at off of img" [img off f] (bit? (u8 img (+ off (quot f 8))) (mod f 8)))
+(defn- bm-count "the set bits of the 4 bitmap bytes at off of img" [img off]
+  (+ (popcount (u8 img off)) (popcount (u8 img (+ off 1))) (popcount (u8 img (+ off 2))) (popcount (u8 img (+ off 3)))))
 
 ;; ── IEEE 754 doubles and 64-bit integers, by arithmetic (no host's bit casts) ──────────────────────────────────
 
-(defn- f64-bytes
-  "the 8 little-endian bytes of the double x"
-  [x]
+(defn- w-f64!
+  "the 8 little-endian bytes of the double x at i of a; the next index"
+  [a i x]
   (let [x (double x)]
+    (dotimes [k 8] (w8! a (+ i k) 0))
     (cond
-      (not (== x x)) [0 0 0 0 0 0 0xF8 0x7F]                                    ;; NaN (the canonical quiet NaN)
+      (not (== x x)) (do (w8! a (+ i 6) 0xF8) (w8! a (+ i 7) 0x7F))                       ;; NaN (the canonical quiet NaN)
       ;; -0.0, told by its text (a division by zero throws in Clojure, whatever the type): a host whose str of -0.0 is
       ;; "0" (ClojureScript) writes it as 0.0, which = treats as equal
-      (and (zero? x) (= "-0.0" (str x))) [0 0 0 0 0 0 0 0x80]
-      (zero? x) (zeros 8)
+      (and (zero? x) (= "-0.0" (str x))) (w8! a (+ i 7) 0x80)
+      (zero? x) nil
       :else
       (let [sign (if (neg? x) 1 0)
-            a (if (neg? x) (- x) x)
+            a* (if (neg? x) (- x) x)
             ;; frac: the 52 fraction bits as the double mant / 2^52 in [0, 1), exactly — never the integer mant, which
             ;; passes 2^31
-            [field frac] (if (> a 1.7976931348623157e308)
+            [field frac] (if (> a* 1.7976931348623157e308)
                            [2047 0.0]                                             ;; ±Infinity
-                           (let [[e m] (loop [e 0 m a]                            ;; 1 <= a / 2^e < 2, exactly
+                           (let [[e m] (loop [e 0 m a*]                           ;; 1 <= a / 2^e < 2, exactly
                                          (cond (>= m 2.0) (recur (inc e) (/ m 2.0))
                                                (< m 1.0) (recur (dec e) (* m 2.0))
                                                :else [e m]))]
                              (if (< e -1022)
-                               [0 (loop [k 0 v a] (if (< k 1022) (recur (inc k) (* v 2.0)) v))]   ;; subnormal: a·2^1022
+                               [0 (loop [k 0 v a*] (if (< k 1022) (recur (inc k) (* v 2.0)) v))]   ;; subnormal: a·2^1022
                                [(+ e 1023) (- m 1.0)])))
             ;; the fraction's digits, most significant first — a nibble (bits 48..51), then bytes 5 down to 0 — each
             ;; scaled up, its integer part taken (below 256: a cast, no wide arithmetic) and the rest kept, all exact
             t (* frac 16.0)
-            nib (long t)
-            hi->lo (loop [k 0 f (- t (double nib)) out []]
-                     (if (= k 6)
-                       out
-                       (let [t (* f 256.0) d (long t)] (recur (inc k) (- t (double d)) (conj out d)))))]
-        (conj (vec (reverse hi->lo))
-              (+ nib (* 16 (mod field 16)))
-              (+ (quot field 16) (* 128 sign)))))))
+            nib (long t)]
+        (loop [k 0 f (- t (double nib))]
+          (when (< k 6)
+            (let [t (* f 256.0) d (long t)] (w8! a (+ i (- 5 k)) d) (recur (inc k) (- t (double d))))))
+        (w8! a (+ i 6) (+ nib (* 16 (mod field 16))))
+        (w8! a (+ i 7) (+ (quot field 16) (* 128 sign)))))
+    (+ i 8)))
 
 (defn- bytes-f64
-  "the double of 8 little-endian bytes"
-  [bs]
-  (let [sign (quot (nth bs 7) 128)
-        field (+ (* 16 (mod (nth bs 7) 128)) (quot (nth bs 6) 16))
+  "the double of the 8 little-endian bytes at off of x"
+  [x off]
+  (let [at (fn [k] (u8 x (+ off k)))
+        sign (quot (at 7) 128)
+        field (+ (* 16 (mod (at 7) 128)) (quot (at 6) 16))
         ;; the 52-bit mantissa assembled as a double (exact below 2^53), never as an integer past 2^31
-        mant (+ (reduce + 0.0 (map (fn [i] (* (double (nth bs i)) (nth DPOW2 (* 8 i)))) (range 6)))
-                (* (double (mod (nth bs 6) 16)) (nth DPOW2 48)))
+        mant (+ (loop [k 0 s 0.0] (if (< k 6) (recur (inc k) (+ s (* (double (at k)) (nth DPOW2 (* 8 k))))) s))
+                (* (double (mod (at 6) 16)) (nth DPOW2 48)))
         scale (fn [v e] (if (neg? e)
                           (loop [k 0 v v] (if (< k (- e)) (recur (inc k) (/ v 2.0)) v))
                           (loop [k 0 v v] (if (< k e) (recur (inc k) (* v 2.0)) v))))
@@ -140,29 +177,46 @@
                   :else (scale (+ 1.0 (scale (double mant) -52)) (- field 1023)))]
     (if (= 1 sign) (- mag) mag)))
 
-(defn- i64-bytes "the 8 little-endian bytes of the integer x (two's complement)" [x]
+(defn- w-i64!
+  "the low n (4 or 8) little-endian bytes of the integer x (two's complement) at i of a; the next index"
+  [a i x n]
   (if BITS64?
-    (mapv (fn [i] (bit-and (bit-shift-right x (* 8 i)) 255)) (range 8))      ;; an arithmetic shift: the sign fills in
-    (loop [i 0 v x out []]
-      (if (= i 8) out (let [r (mod v 256)] (recur (inc i) (quot (- v r) 256) (conj out r)))))))
+    (dotimes [k n] (w8! a (+ i k) (bit-and (bit-shift-right x (* 8 k)) 255)))        ;; an arithmetic shift: the sign fills in
+    (loop [k 0 v x]
+      (when (< k n) (let [r (mod v 256)] (w8! a (+ i k) r) (recur (inc k) (quot (- v r) 256))))))
+  (+ i n))
 
-(defn- bytes-i64 "the integer of 8 little-endian two's-complement bytes" [bs]
-  (let [top (nth bs 7)
+(defn- bytes-i64 "the integer of the 8 little-endian two's-complement bytes at off of x" [x off]
+  (let [top (u8 x (+ off 7))
         top (if (< top 128) top (- top 256))]                                  ;; the signed top byte
     (if BITS64?
       ;; the top byte shifted signed (a host whose integers are unbounded — basilisp, clojerl — gets the negative
       ;; number, not its unsigned 64-bit pattern), the low seven or'd in beneath it
-      (reduce (fn [acc i] (bit-or acc (bit-shift-left (nth bs i) (* 8 i)))) (bit-shift-left top 56) (range 7))
+      (loop [k 0 acc (bit-shift-left top 56)] (if (< k 7) (recur (inc k) (bit-or acc (bit-shift-left (u8 x (+ off k)) (* 8 k)))) acc))
       ;; a JS host: doubles, exact below 2^53, built by arithmetic (its bit operations hold 32 bits) — from the signed top
       ;; byte down, so every partial sum is the result's own high bytes and exact whenever the result is (the low seven
       ;; summed first reach 2^56 - 1, which a double rounds: -1 read as 0)
-      (reduce (fn [acc i] (+ (* acc 256) (nth bs i))) top [6 5 4 3 2 1 0]))))
+      (loop [k 6 acc top] (if (>= k 0) (recur (dec k) (+ (* acc 256) (u8 x (+ off k)))) acc)))))
 
 ;; ── UTF-8 text ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-(defn- utf8-text "the string of UTF-8 bytes (eve.net.bytes: the host builds it from code points)" [bs] (b/utf8->str bs))
+(defn- utf8-text "the string of UTF-8 bytes (a binary: eve.net.bytes decodes it)" [bs] (b/utf8->str bs))
+
+(defn- cp-at "the code point of the UTF-8 sequence at i of x" [x i]
+  (let [c (u8 x i) nx (fn [k] (mod (u8 x (+ i k)) 64))]
+    (cond (< c 0x80) c
+          (< c 0xE0) (+ (* 64 (mod c 32)) (nx 1))
+          (< c 0xF0) (+ (* 4096 (mod c 16)) (* 64 (nx 1)) (nx 2))
+          :else (+ (* 262144 (mod c 8)) (* 4096 (nx 1)) (* 64 (nx 2)) (nx 3)))))
 
 (defn- kw-text [k] (str ":" (if (namespace k) (str (namespace k) "/" (name k)) (name k))))
+
+(defn- text-of "the value a string-shaped payload u names by its lead byte: ':' a keyword, 0x01 a symbol, else the string"
+  [u]
+  (let [lead (tag-of u)]
+    (cond (= 0x3A lead) (keyword (utf8-text (b/slice u 1 (b/bcount u))))
+          (= 1 lead) (symbol (utf8-text (b/slice u 1 (b/bcount u))))
+          :else (utf8-text u))))
 
 ;; ── the scalars a slot carries inline, and the value blocks ─────────────────────────────────────────────────────
 
@@ -173,16 +227,23 @@
 
 (defn- unencodable [msg data] (throw (ex-info (str "codec: " msg) (assoc data :type :unencodable))))
 
+(defn- cid-band "a 32-byte band: the 16-byte CID, the rest zero" [cid] (let [a (out 32)] (wb! a 0 cid) (done a 32)))
+(def ^:private NIL-BAND (cid-band NIL-CID))
+(def ^:private TRUE-BAND (cid-band TRUE-CID))
+(def ^:private FALSE-BAND (cid-band FALSE-CID))
+
 (defn- scalar-band
   "the 32-byte inline image of a scalar (tier 2), or nil for a value that is not one"
   [v]
-  (cond (nil? v) (b/join [NIL-CID (zeros 16)])
-        (true? v) (b/join [TRUE-CID (zeros 16)])
-        (false? v) (b/join [FALSE-CID (zeros 16)])
-        (integer? v) (cond (<= I32-MIN v I32-MAX) (b/join [INT32-CID (subvec (i64-bytes v) 0 4) (zeros 12)])
-                           (<= I64-MIN v I64-MAX) (b/join [LONG-CID (f64-bytes v) (i64-bytes v)])
-                           :else (unencodable "an integer past 64 bits" {:value v}))
-        (float? v) (b/join [DOUBLE-CID (f64-bytes v) (zeros 8)])
+  (cond (nil? v) NIL-BAND
+        (true? v) TRUE-BAND
+        (false? v) FALSE-BAND
+        (integer? v) (let [a (out 32)]
+                       (cond (<= I32-MIN v I32-MAX) (w-i64! a (wb! a 0 INT32-CID) v 4)
+                             (<= I64-MIN v I64-MAX) (w-i64! a (w-f64! a (wb! a 0 LONG-CID) v) v 8)
+                             :else (unencodable "an integer past 64 bits" {:value v}))
+                       (done a 32))
+        (float? v) (let [a (out 32)] (w-f64! a (wb! a 0 DOUBLE-CID) v) (done a 32))
         (number? v) (unencodable "a number that is neither an integer nor a float" {:value v})
         :else nil))
 
@@ -196,76 +257,90 @@
 
 (defn- scalar-of-band
   "the scalar a tier-2 band images (eve.vs _tier2_span: the kernel's FLOAT64 and LONG boxes read too), or ::none. An
-   all-zero band names no child and no value"
+   all-zero band names no child and no value. The first byte picks the one CID a band can hold (each CID's is its own);
+   the whole CID confirms it"
   [bd]
-  (let [cid (subvec bd 0 16)]
-    (cond (= cid NIL-CID) nil
-          (= cid K-FLOAT64-CID) (runtime-number (bytes-f64 (subvec bd 16 24)))
-          (= cid K-LONG-CID) (bytes-i64 (subvec bd 16 24))
-          (= cid TRUE-CID) true
-          (= cid FALSE-CID) false
-          (= cid INT32-CID) (let [lo (+ (nth bd 16) (* 256 (nth bd 17)) (* 65536 (nth bd 18)))   ;; signed, read in int32
-                                     top (nth bd 19)]
-                                 (+ lo (* 16777216 (if (< top 128) top (- top 256)))))
-          (= cid DOUBLE-CID) (bytes-f64 (subvec bd 16 24))
-          (= cid LONG-CID) (bytes-i64 (subvec bd 24 32))
-          :else ::none)))
+  (case (tag-of bd)
+    0xEA (if (prefix? bd NIL-CID) nil ::none)
+    0xAB (if (prefix? bd TRUE-CID) true ::none)
+    0x88 (if (prefix? bd FALSE-CID) false ::none)
+    0xD1 (if (prefix? bd INT32-CID)
+           (let [lo (+ (u8 bd 16) (* 256 (u8 bd 17)) (* 65536 (u8 bd 18)))   ;; signed, read in int32
+                 top (u8 bd 19)]
+             (+ lo (* 16777216 (if (< top 128) top (- top 256)))))
+           ::none)
+    0xF6 (cond (prefix? bd K-FLOAT64-CID) (runtime-number (bytes-f64 bd 16))
+               (prefix? bd DOUBLE-CID) (bytes-f64 bd 16)
+               (prefix? bd LONG-CID) (bytes-i64 bd 24)
+               :else ::none)
+    0xF5 (if (prefix? bd K-LONG-CID) (bytes-i64 bd 16) ::none)
+    ::none))
+
+(defn- text-image
+  "[head][count u32][word u32][lead bytes][u]: a value block's image — head the CID or typekey, then zeros to 16"
+  [head word lead u]
+  (let [n (+ (count lead) (b/bcount u)) a (out (+ 24 n))]
+    (wb! a 0 head)
+    (w32! a 16 n)
+    (w32! a 20 word)
+    (wb! a (reduce (fn [i x] (w8! a i x)) 24 lead) u)
+    (done a (+ 24 n))))
 
 (defn- value-image
   "the canonical image of a string / keyword / symbol / char value, or nil"
   [v]
-  (cond (string? v) (let [u (b/utf8 v)]
-                      (when (and (seq u) (or (= 0x3A (first u)) (= 0x01 (first u))))
+  (cond (string? v) (let [u (b/utf8 v) lead (tag-of u)]
+                      (when (or (= 0x3A lead) (= 0x01 lead))
                         (unencodable "a string whose first byte the kernel reads as a type (':' or 0x01)" {:value v}))
-                      (b/join [STR-CID (b/u32le (count u)) (zeros 4) u]))
-        (keyword? v) (let [u (b/utf8 (kw-text v))] (b/join [KWLF (zeros 12) (b/u32le (count u)) (zeros 4) u]))
-        (symbol? v) (let [u (into [1] (b/utf8 (str v)))] (b/join [STR-CID (b/u32le (count u)) (zeros 4) u]))
-        (char? v) (let [u (b/utf8 (str v))] (b/join [CHLF (zeros 12) (b/u32le (count u)) (b/u32le (first (b/decode-cp u 0))) u]))
+                      (text-image STR-CID 0 [] u))
+        (keyword? v) (text-image KWLF 0 [] (b/utf8 (kw-text v)))
+        (symbol? v) (text-image STR-CID 0 [1] (b/utf8 (str v)))
+        (char? v) (let [u (b/utf8 (str v))] (text-image CHLF (cp-at u 0) [] u))
         :else nil))
 
 (defn- value-of-image
   "the string / keyword / symbol / char a value image holds, or ::none"
   [img]
-  (let [n (b/read-u32le img 16)
-        body (fn [] (subvec (vec img) 24 (+ 24 n)))]
-    (cond (prefix? img STR-CID) (let [u (body)]
-                                  (cond (and (seq u) (= 1 (first u))) (symbol (utf8-text (subvec u 1)))
-                                        (and (seq u) (= 0x3A (first u))) (keyword (utf8-text (subvec u 1)))
-                                        :else (utf8-text u)))
-          (prefix? img KWLF) (keyword (utf8-text (subvec (body) 1)))
+  (let [body (fn [] (let [n (b/read-u32le img 16)] (b/slice img 24 (+ 24 n))))]
+    (cond (prefix? img STR-CID) (text-of (body))
+          (prefix? img KWLF) (let [u (body)] (keyword (utf8-text (b/slice u 1 (b/bcount u)))))
           (prefix? img CHLF) (first (utf8-text (body)))
           :else ::none)))
 
 ;; ── hamt keys: [0x01][text] for strings, keywords and symbols; [0x00][f64] for numbers ─────────────────────────
 
+(defn- lead-bytes "the bytes lead, then u" [lead u]
+  (let [n (+ (count lead) (b/bcount u)) a (out n)]
+    (wb! a (reduce (fn [i x] (w8! a i x)) 0 lead) u)
+    (done a n)))
+
 (defn- key-bytes [k]
-  (cond (string? k) (into [1] (b/utf8 k))
-        (keyword? k) (into [1] (b/utf8 (kw-text k)))
-        (symbol? k) (into [1 1] (b/utf8 (str k)))
-        (number? k) (into [0] (f64-bytes (double k)))
+  (cond (string? k) (lead-bytes [1] (b/utf8 k))
+        (keyword? k) (lead-bytes [1] (b/utf8 (kw-text k)))
+        (symbol? k) (lead-bytes [1 1] (b/utf8 (str k)))
+        (number? k) (let [a (out 9)] (w-f64! a 1 k) (done a 9))
         :else (unencodable "a key that is not a string, keyword, symbol or number" {:key k})))
 
+(defn- f64-bin "the 8 little-endian bytes of the double x" [x] (let [a (out 8)] (w-f64! a 0 x) (done a 8)))
+
 (defn- key-of-bytes [kb]
-  (if (zero? (first kb))
-    (let [d (bytes-f64 (subvec kb 1 9))
+  (if (zero? (u8 kb 0))
+    (let [d (bytes-f64 kb 1)
           a (if (neg? d) (- d) d)
           l (long d)]
       ;; collapse to a long only when the long's double re-encodes to the key's
       ;; own bytes: -0.0 is the one integral double whose bytes the long 0 does
       ;; not reproduce (the sign bit), and it decodes as the double it is
-      (if (and (< a 9.007199254740992E15) (== d (double l)) (= (f64-bytes (double l)) (subvec kb 1 9)))
+      (if (and (< a 9.007199254740992E15) (== d (double l)) (= (f64-bin (double l)) (b/slice kb 1 9)))
         l
         d))
-    (let [u (subvec kb 1)]
-      (cond (and (seq u) (= 0x3A (first u))) (keyword (utf8-text (subvec u 1)))
-            (and (seq u) (= 1 (first u))) (symbol (utf8-text (subvec u 1)))
-            :else (utf8-text u)))))
+    (text-of (b/slice kb 1 (b/bcount kb)))))
 
 (defn- frag
   "the 5-bit slice of the 16-byte key hash h at bit shift (hamt.vs mask_hash: two bytes, the last one alone)"
   [h shift]
   (let [bi (quot shift 8)
-        combined (if (>= bi 15) (nth h 15) (+ (nth h bi) (* 256 (nth h (inc bi)))))]
+        combined (if (>= bi 15) (u8 h 15) (+ (u8 h bi) (* 256 (u8 h (inc bi)))))]
     (mod (quot combined (nth POW2 (mod shift 8))) 32)))
 
 ;; ── encode ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -278,27 +353,42 @@
 ;; shape is the one the entries give whatever the order they arrived in, so the keys are the full encode's.
 ;;
 ;;   map / set record  {:t :map | :set, :band, :n, :root node | nil, :by {key entry}, :v the value, :delta}
-;;   node              {:k key, :n entries under it, :sl {frag {:e {:kb :h :vb}} | {:c node}}}
+;;   node              {:k key, :b its band, :n entries under it, :sl {frag {:e {:kb :h :vb}} | {:c node}}}
 ;;   entry (in :by)    {:kb :h :vb, :vr the value's record (a collection's) | nil, :v the value}
 ;;   vector record     {:t :vec, :band, :n, :tailoff, :tail key | nil, :trie key | nil, :levels [[leaf key …] [key …] …],
 ;;                      :es [{:vb :vr :v} …], :v}
 ;;   list record       {:t :list, :band, :v}   (a list holds scalars: re-encoded whole when it is not identical)
+;; :kb, :h, :vb and :band are binaries (:kb a key's bytes, :h its 16-byte XXH3-128, :vb and :band 32-byte bands).
 ;; :delta names, against the record given, the keys whose band changed (:set) and the keys gone (:gone) — nil for a
 ;; full build; eve.net.atom rebuilds only those snapshot entries.
+;;
+;; acc, the blocks built — {key-hex image} — carries a record's attestation under ::attested ({key at}) while it is
+;; built; what leaves this namespace is the blocks without it and the attestations beside them (`blocks-of`, `attested-of`).
 
 (def ^:private SLOT 32)    ;; a slot's image: the child's 32-byte image (eve.vs _ser_slot; FORMAT.md §2.4 E)
 (def ^:private CORE 64)    ;; a slot in the block: the child's 64-byte core (§2.1, §2.4 D) — a kv value's and a list value's vlen
-(defn- slot "a child slot's image: the child's 32-byte band alone" [band] (vec band))
-(def ^:private NO-SLOT (zeros SLOT))   ;; an empty slot's image (no child: the slot's SHA field zero)
+(def ^:private NO-SLOT Z32)   ;; an empty slot's image (no child: the slot's SHA field zero)
+(defn- key-slot "the slot image naming the block under key hex k, or the empty slot" [k] (if k (b/unhex k) NO-SLOT))
+(defn- node-slot
+  "the slot image naming the hamt node record c (its band, as put-block made it; a node a reader's record holds is named
+   by its key), or the empty slot"
+  [c]
+  (cond (nil? c) NO-SLOT (:b c) (:b c) :else (b/unhex (:k c))))
 
-(defn- sha-hex [bs] (b/hex (prim/sha256 bs)))
+
+(defn- blocks-of "the blocks acc holds, its attestations dropped" [acc] (dissoc acc ::attested))
+(defn- attested-of "{key-hex attestation} of the records acc holds" [acc] (or (::attested acc) {}))
 
 (defn- put-block
-  "[key-hex acc]: the image under its key in acc — sha256(image), or a SET root's sha256(image) XOR 0xEE… (WIRE.md §7:
-   the key its parent's band carries). Every block image the codec builds becomes its key here, and only here"
-  ([acc image] (let [k (sha-hex image)] [k (assoc acc k image)]))
+  "[key-hex acc band]: the image under its key in acc — sha256(image), or a SET root's sha256(image) XOR 0xEE… (WIRE.md
+   §7: the key its parent's band carries) — and that key's 32 bytes, the band a parent's slot carries. Every block image
+   the codec builds becomes its key here, and only here"
+  ([acc image] (put-block acc image false))
   ([acc image set-root?]
-   (let [k (if set-root? (b/hex (xor-bytes (b/unhex (sha-hex image)) EE)) (sha-hex image))] [k (assoc acc k image)])))
+   (let [d (if set-root? (xor-ee (prim/sha256 image)) (prim/sha256 image)) k (b/hex d)] [k (assoc acc k image) d])))
+
+(defn- root-image "a map / set / list root's image: [tag][count u32][its slot]" [tag n slot]
+  (let [a (out 37)] (w8! a 0 tag) (w32! a 1 n) (wb! a 5 slot) (done a 37)))
 
 (declare band-rec coll-rec)
 
@@ -306,22 +396,29 @@
 
 (defn- node-image
   "the image of the bitmap node whose slices are sl ({frag {:e entry} | {:c node}}): a slice one entry has is a data
-   entry, a slice two or more share a child node one level down"
+   entry, a slice two or more share a child node one level down —
+   [0x01][0 u16][kv bytes u16][data bitmap][child bitmap][child slots][data hashes][kv: klen key 64 the value's slot]"
   [sl]
   (let [fs (sort (keys sl))
-        singles (filter (fn [f] (contains? (get sl f) :e)) fs)
-        multis (filter (fn [f] (contains? (get sl f) :c)) fs)
-        data (map (fn [f] (:e (get sl f))) singles)
-        kvs (map (fn [e] (b/join [(b/u32le (count (:kb e))) (:kb e) (b/u32le CORE) (slot (:vb e))])) data)
+        singles (filterv (fn [f] (contains? (get sl f) :e)) fs)
+        multis (filterv (fn [f] (contains? (get sl f) :c)) fs)
+        data (mapv (fn [f] (:e (get sl f))) singles)
         ;; the node's kv byte count is the BLOCK's (each value a 64-B slot there, its 32-B image here)
-        kv-bytes (reduce + 0 (map (fn [e] (+ 8 (count (:kb e)) CORE)) data))]
-    (b/join (concat [[T-NODE] (u16le 0) (u16le kv-bytes) (bitmap-bytes singles) (bitmap-bytes multis)]
-                    (map (fn [f] (slot (b/unhex (:k (:c (get sl f)))))) multis)
-                    (map :h data)
-                    kvs))))
+        kv-bytes (reduce + 0 (map (fn [e] (+ 8 (b/bcount (:kb e)) CORE)) data))
+        n (+ 13 (* SLOT (count multis)) (reduce + 0 (map (fn [e] (+ 16 8 (b/bcount (:kb e)) SLOT)) data)))
+        a (out n)]
+    (w8! a 0 T-NODE)
+    (w16! a 3 kv-bytes)
+    (w-bitmap! a 5 singles)
+    (w-bitmap! a 9 multis)
+    (let [i (reduce (fn [i f] (wb! a i (node-slot (:c (get sl f))))) 13 multis)
+          i (reduce (fn [i e] (wb! a i (:h e))) i data)]
+      (reduce (fn [i e] (let [i (w32! a i (b/bcount (:kb e))) i (wb! a i (:kb e)) i (w32! a i CORE)] (wb! a i (:vb e))))
+              i data))
+    (done a n)))
 
 (defn- seal-node "[the node of slices sl holding n entries, acc with its image]" [sl n acc]
-  (let [[k acc] (put-block acc (node-image sl))] [{:k k :n n :sl sl} acc]))
+  (let [[k acc d] (put-block acc (node-image sl))] [{:k k :b d :n n :sl sl} acc]))
 
 (defn- hamt-build
   "[the node holding entries es ({:kb :h :vb}) at shift, acc]: the canonical shape whatever the order es come in"
@@ -389,16 +486,16 @@
   v)
 
 (defn- key-hash
-  "XXH3-128 of a key's bytes (a byte vector), kept in the *checked* memo when one is bound: an atom's keys recur — each
-   write images its changed maps' nodes again and each read checks them again, every key's hash with them (eve's
-   portable XXH3 on most hosts: ~4 ms a key on basilisp, measured 2026-10-26 under cProfile)"
+  "XXH3-128 of a key's bytes (a binary), kept in the *checked* memo when one is bound — by the bytes' hex, a string whose
+   hash its host caches, never by the binary (whose own hash is an XXH3 of its bytes: the cost the memo saves): an
+   atom's keys recur — each write images its changed maps' nodes again and each read checks them again, every key's hash
+   with them (eve's portable XXH3 on most hosts: ~4 ms a key on basilisp, measured 2026-10-26 under cProfile)"
   [kb]
-  (let [kb (vec kb)
-        m *checked*]
+  (let [m *checked*]
     (if m
-      (let [mk [::key-hash kb]]
-        (or (get @m mk) (checked! m mk (vec (prim/xxh3-128 kb)))))
-      (vec (prim/xxh3-128 kb)))))
+      (let [mk [::key-hash (b/hex kb)]]
+        (or (get @m mk) (checked! m mk (prim/xxh3-128 kb))))
+      (prim/xxh3-128 kb))))
 
 (defn- entry-for
   "[the entry of key k holding v, acc]: e0 the entry k had (its key bytes and hash kept; nil computes them)"
@@ -436,10 +533,10 @@
                                   (let [k (key-of e) [en acc] (entry-for k (val-of e) nil known acc)]
                                     [(assoc by k en) (conj es (node-entry en)) acc]))
                                 [{} [] acc] m)
-            [root acc] (if (seq es) (hamt-build (mapv (fn [e] {:kb (:kb e) :h (:h e) :vb (or (:vband e) (:vb e))}) es) 0 acc) [nil acc])
+            [root acc] (if (seq es) (hamt-build es 0 acc) [nil acc])
             n (count es)
-            [k acc] (put-block acc (b/join [[T-MAP] (b/u32le n) (if root (slot (b/unhex (:k root))) NO-SLOT)]) set?)]
-        [{:t (if set? :set :map) :band (b/unhex k) :n n :root root :by by :v m :delta nil} acc])
+            [_ acc d] (put-block acc (root-image T-MAP n (node-slot root)) set?)]
+        [{:t (if set? :set :map) :band d :n n :root root :by by :v m :delta nil} acc])
       (let [by0 (:by r0)
             [by cs set-ks acc] (reduce (fn [[by cs set-ks acc] [k add?]]
                                          (let [e0 (when-not add? (get by0 k))
@@ -459,25 +556,25 @@
           (let [[r acc] (hamt-upd (:root r0) cs 0 acc)
                 n (:n r)
                 [root acc] (if (pos? n) (seal-node (:sl r) n acc) [nil acc])
-                [k acc] (put-block acc (b/join [[T-MAP] (b/u32le n) (if root (slot (b/unhex (:k root))) NO-SLOT)]) set?)]
-            [{:t (if set? :set :map) :band (b/unhex k) :n n :root root :by by :v m :delta delta} acc]))))))
+                [_ acc d] (put-block acc (root-image T-MAP n (node-slot root)) set?)]
+            [{:t (if set? :set :map) :band d :n n :root root :by by :v m :delta delta} acc]))))))
 
 ;; ── vectors and lists ──
 
 (defn- hamt-root-of
   "[key-hex acc] of a map root over entries [{:kb :h :vband}] — or a set root, its key XOR 0xEE…"
   [es set? acc]
-  (let [[child acc] (if (seq es) (hamt-build (mapv (fn [e] {:kb (:kb e) :h (:h e) :vb (or (:vband e) (:vb e))}) es) 0 acc) [nil acc])
-        img (b/join [[T-MAP] (b/u32le (count es)) (if child (slot (b/unhex (:k child))) NO-SLOT)])]
-    (if set?
-      ;; a set root is stored under its SHA XOR 0xEE… (WIRE.md §7): the key its parent's band carries
-      (let [k (b/hex (xor-bytes (b/unhex (sha-hex img)) EE))] [k (assoc acc k img)])
-      (put-block acc img))))
+  (let [[child acc] (if (seq es) (hamt-build (mapv (fn [e] {:kb (:kb e) :h (:h e) :vb (or (:vband e) (:vb e))}) es) 0 acc) [nil acc])]
+    ;; a set root is stored under its SHA XOR 0xEE… (WIRE.md §7): the key its parent's band carries
+    (put-block acc (root-image T-MAP (count es) (node-slot child)) set?)))
 
 (defn- entry [kb vband] {:kb kb :h (key-hash kb) :vband vband})
 
-
-(defn- vec-node [bands acc] (put-block acc (b/join (concat [[T-VEC] (zeros 8)] (map slot bands)))))
+(defn- vec-node "[key-hex acc] of a vector node over bands: [0x12][0 ×8][the slots]" [bands acc]
+  (let [n (+ 9 (* SLOT (count bands))) a (out n)]
+    (w8! a 0 T-VEC)
+    (reduce (fn [i bd] (wb! a i bd)) 9 bands)
+    (put-block acc (done a n))))
 
 (defn- vec-rec
   "[the record of the vector xs, acc]: its last 1..32 elements in the tail node, the rest in full 32-element leaves under
@@ -528,21 +625,26 @@
         rec {:t :vec :n n :tailoff tailoff :tail tail-key :trie trie :levels levels :es es :v xs}]
     (if (and r0 (= n (:n r0)) (= tail-key (:tail r0)) (= trie (:trie r0)))
       [(assoc rec :band (:band r0)) acc]
-      (let [[k acc] (put-block acc (b/join [[T-VEC] (b/u32le n) (b/u32le shift) (b/u32le (- n tailoff)) (zeros 4)
-                                            (if tail-key (slot (b/unhex tail-key)) NO-SLOT)
-                                            (if trie (slot (b/unhex trie)) NO-SLOT)]))]
-        [(assoc rec :band (b/unhex k)) acc]))))
+      ;; [0x12][count][shift][tail length][0 ×4][tail slot][trie slot]
+      (let [a (out 81)]
+        (w8! a 0 T-VEC) (w32! a 1 n) (w32! a 5 shift) (w32! a 9 (- n tailoff))
+        (wb! a 17 (key-slot tail-key)) (wb! a 49 (key-slot trie))
+        (let [[_ acc d] (put-block acc (done a 81))]
+          [(assoc rec :band d) acc])))))
 
 (defn- list-rec
   "[the record of a list, acc]: a node per element ([tag][vlen 64][next slot][the element's slot] — list.vs: the value
    always by reference, at LNODE_HEADER_SIZE), then the root ([tag][count][head slot])"
   [xs known acc]
   (let [[bands acc] (reduce (fn [[bs acc] x] (let [[vb _ acc] (band-rec x nil known acc)] [(conj bs vb) acc])) [[] acc] xs)
+        ;; each node names the next by its band, as put-block made it
         [head acc] (reduce (fn [[next acc] bd]
-                             (put-block acc (b/join [[T-LIST] (b/u32le CORE) (if next (slot (b/unhex next)) NO-SLOT) (slot bd)])))
+                             (let [a (out 69)]
+                               (w8! a 0 T-LIST) (w32! a 1 CORE) (wb! a 5 (or next NO-SLOT)) (wb! a 37 bd)
+                               (let [[_ acc d] (put-block acc (done a 69))] [d acc])))
                            [nil acc] (reverse bands))
-        [k acc] (put-block acc (b/join [[T-LIST] (b/u32le (count xs)) (if head (slot (b/unhex head)) NO-SLOT)]))]
-    [{:t :list :band (b/unhex k) :v xs} acc]))
+        [_ acc d] (put-block acc (root-image T-LIST (count xs) (or head NO-SLOT)))]
+    [{:t :list :band d :v xs} acc]))
 
 (def ^:dynamic *memo*
   "When bound (a host atom), what encoding a collection gave, by the collection — so a value that shares most of its
@@ -555,9 +657,6 @@
   "When bound (a host atom), the value each collection block decoded to, by its key — the next decode of an atom's value
    shares every unchanged subtree (and its cached hash) with the last."
   nil)
-
-
-
 
 (defn- remember! [a k v]
   (swap! a (fn [m] (assoc (if (> (count m) MEMO-MAX) {} m) k v)))
@@ -578,20 +677,24 @@
 (defn- attest-of "the attestation a record carries (::attest in its metadata), or nil" [x] (::attest (meta x)))
 
 (defn- fixed! [bs n what]
-  (when-not (and bs (= n (count bs))) (unencodable (str "an attestation's " what " is " n " bytes") {:got (count bs)}))
-  (vec bs))
+  (when-not (and (b/bin? bs) (= n (b/bcount bs)))
+    (unencodable (str "an attestation's " what " is a binary of " n " bytes") {:got (if (b/bin? bs) (b/bcount bs) bs)}))
+  bs)
 
 (defn attest-band
   "THE ATTESTED BAND (FORMAT.md §2.2, §2.6): own header bytes 64..191 of a record, the 128 bytes its digest takes after
    its image — EPOCH (little-endian u128; the low 8 bytes written) ‖ SPEC_ID (32) ‖ GROUP_ROOT (32, zero when nil: its
    HAS bit clear) ‖ PRINCIPAL_COMMIT (32, zero when nil) ‖ EVALUATOR (16), in header order. at:
-   {:epoch n :spec-id bytes :group-root bytes|nil :principal-commit bytes|nil :evaluator bytes}"
+   {:epoch n :spec-id bytes :group-root bytes|nil :principal-commit bytes|nil :evaluator bytes} (the bytes binaries)"
   [{:keys [epoch spec-id group-root principal-commit evaluator]}]
   (when-not (and (integer? epoch) (<= 0 epoch I64-MAX)) (unencodable "an attestation's epoch is a non-negative integer" {:epoch epoch}))
-  (b/join [(i64-bytes epoch) (zeros 8) (fixed! spec-id 32 "spec id")
-           (if group-root (fixed! group-root 32 "group root") (zeros 32))
-           (if principal-commit (fixed! principal-commit 32 "principal commitment") (zeros 32))
-           (fixed! evaluator 16 "evaluator")]))
+  (let [a (out 128)]
+    (w-i64! a 0 epoch 8)
+    (wb! a 16 (fixed! spec-id 32 "spec id"))
+    (when group-root (wb! a 48 (fixed! group-root 32 "group root")))
+    (when principal-commit (wb! a 80 (fixed! principal-commit 32 "principal commitment")))
+    (wb! a 112 (fixed! evaluator 16 "evaluator"))
+    (done a 128)))
 
 (defn attest
   "x (a map or a vector) as a RECORD (FORMAT.md §2.4 G, H): its block ATTESTED, its digest SHA-256(image ‖ attest-band
@@ -604,37 +707,33 @@
   (attest-band at)
   (vary-meta x assoc ::attest at))
 
-(defn attestation "the attestation x carries (attest's at), or nil" [x] (attest-of x))
+(defn attestation "the attestation the record x carries (attest's at), or nil" [x] (attest-of x))
 
 (defn band-attestation
   "the attestation (attest's at) an attested band names — attest-band's inverse: a zero GROUP_ROOT or PRINCIPAL_COMMIT
    is nil (attest-band writes zeros for nil)"
   [band]
-  (let [v (vec band)
-        some-bytes (fn [a z] (let [x (subvec v a z)] (when (some pos? x) x)))]
-    (when-not (= 128 (count v)) (unencodable (str "an attested band is 128 bytes, not " (count v)) {:got (count v)}))
-    {:epoch (bytes-i64 (subvec v 0 8))
-     :spec-id (subvec v 16 48)
+  (when-not (and (b/bin? band) (= 128 (b/bcount band)))
+    (unencodable (str "an attested band is 128 bytes, not " (if (b/bin? band) (b/bcount band) band)) {:got band}))
+  (let [some-bytes (fn [s e] (when-not (zero-range? band s e) (b/slice band s e)))]
+    {:epoch (bytes-i64 band 0)
+     :spec-id (b/slice band 16 48)
      :group-root (some-bytes 48 80)
      :principal-commit (some-bytes 80 112)
-     :evaluator (subvec v 112 128)}))
-
-(defn with-band
-  "img, a record's image read from its blob, carrying the attestation its band names (the metadata encode reads and
-   decode gives the record back: with-attest)"
-  [img band]
-  (vary-meta (vec img) assoc ::attest (band-attestation band)))
+     :evaluator (b/slice band 112 128)}))
 
 (defn- attested-rec
   "[the band of the record x, its record, acc with its image]: §2.6 with ATTESTED set — the image built whole (a
    record's band is its content and its attestation, never a cut of a value it replaces), its digest
-   SHA-256(image ‖ hdr[64..191]), the image held under that digest carrying the attestation (the page writer's header)"
+   SHA-256(image ‖ hdr[64..191]), the image held under that digest and its attestation beside it (the page writer's
+   header, a blob's band)"
   [x at known acc]
   (when (set? x) (unencodable "a set is not a record" {:value x}))
   (let [[r acc] (coll-rec (with-meta x nil) nil known acc)
-        img (vec (get acc (b/hex (:band r))))
-        d (vec (prim/sha256 (b/join [img (attest-band at)])))]
-    [d (assoc r :band d :attest at) (assoc acc (b/hex d) (with-meta img {::attest at}))]))
+        img (get acc (b/hex (:band r)))
+        d (prim/sha256 (b/join [img (attest-band at)]))
+        k (b/hex d)]
+    [d (assoc r :band d :attest at) (-> acc (assoc k img) (assoc-in [::attested k] at))]))
 
 (defn- band-rec
   "[the 32-byte band a slot carries for x, x's record (a collection's; nil else), acc with x's blocks]: e0 the entry
@@ -651,7 +750,7 @@
         (if (and e0 (nil? (:vr e0)) (= x (:v e0)))
           [(:vb e0) nil acc]
           (if-let [img (value-image x)]
-            (let [[k acc] (put-block acc img)] [(b/unhex k) nil acc])
+            (let [[_ acc d] (put-block acc img)] [d nil acc])
             (unencodable (str "no image for " (pr-str x)) {:value x})))
         (if-let [at (attest-of x)]
           (attested-rec x at known acc)
@@ -660,38 +759,47 @@
             (let [[r acc] (coll-rec x (:vr e0) known acc)] [(:band r) r acc])))))))
 
 (defn encode-rec
-  "[the record of the collection v, {key-hex image} of every block image built]: r0 (or nil) the record of the value v
-   replaces at its reference (the previous value of an atom: eve.net.atom) — every part of v identical to r0's is kept,
-   its key known, and only the changed paths are imaged; known (or nil) a function of a value to its record. The keys
-   are a full encode's (encode)"
+  "[the record of the collection v, {key-hex image} of every block image built, {key-hex attestation} of the records
+   among them]: r0 (or nil) the record of the value v replaces at its reference (the previous value of an atom:
+   eve.net.atom) — every part of v identical to r0's is kept, its key known, and only the changed paths are imaged;
+   known (or nil) a function of a value to its record. The keys are a full encode's (encode)"
   ([v r0] (encode-rec v r0 nil))
-  ([v r0 known] (coll-rec v r0 known {})))
+  ([v r0 known] (let [[r acc] (coll-rec v r0 known {})] [r (blocks-of acc) (attested-of acc)])))
 
 (defn rec-key "the key hex of a record's root block" [r] (b/hex (:band r)))
 (defn rec-band-of "the band of the value under key k of a map record's entry" [r k] (get-in r [:by k :vb]))
 
 (defn encode
-  "{:root key-hex :set-root? bool :blocks {key-hex image}} of a map, set, vector or list value"
+  "{:root key-hex :set-root? bool :blocks {key-hex image} :attested {key-hex attestation}} of a map, set, vector or list
+   value — :attested names the records among the blocks (attest), each image's attestation beside it"
   [v]
   (let [[r acc] (coll-rec v nil nil {})]
-    {:root (b/hex (:band r)) :set-root? (= :set (:t r)) :blocks acc}))
+    {:root (b/hex (:band r)) :set-root? (= :set (:t r)) :blocks (blocks-of acc) :attested (attested-of acc)}))
 
 (defn map-of-bands
   "{:root key-hex :blocks {key-hex image}} of the map whose entries are `kbands` ([k band] pairs, each value's 32-byte
    band given — band-of's, or the reference a snapshot holds): the map's own blocks, its root and bitmap nodes, no value
    encoded again. The same blocks encode makes for the map of those values"
   [kbands]
-  (let [[k acc] (hamt-root-of (map (fn [[k bd]] (entry (key-bytes k) (vec bd))) kbands) false {})]
+  (let [[k acc] (hamt-root-of (map (fn [[k bd]] (entry (key-bytes k) bd)) kbands) false {})]
     {:root k :blocks acc}))
 
 ;; ── decode ────────────────────────────────────────────────────────────────────────────────────────────────────────
 ;; One image: every slot its child's 32 bytes (FORMAT.md §2.6). A v2 image (a slot's 64 or 256 bytes) is refused (§2.3).
+;; A child band, a key's bytes and a hash are views of the image (eve.bin slices), never copies.
 
 (declare decode-band)
 
-(defn- band-at "the child band of the slot image at off" [img off] (subvec (vec img) off (+ off SLOT)))
+(def ^:dynamic ^:private *attest-of*
+  "the reader's attest-of — a function of a key hex to the attestation of the record under it, or nil — while one decode
+   runs (bound by decode, decode-rec and value-of-band: a binding is its thread's own)"
+  nil)
+
+(defn- block "the image get-block holds under key k (no bytes when it holds none)" [get-block k] (or (get-block k) EMPTY))
+
+(defn- band-at "the child band of the slot image at off" [img off] (b/slice img off (+ off SLOT)))
 (def ^:private slot-band band-at)
-(defn- empty-band? [bd] (every? zero? bd))
+(defn- empty-band? [bd] (zero-run? bd))
 
 (def ^:private ROOT-N (+ 5 SLOT))          ;; a map / set / list root image: [tag][count][the slot]
 (def ^:private VROOT-N (+ 17 SLOT SLOT))   ;; a vector root image: [tag][count][shift][tail length][0 ×4][tail][trie]
@@ -700,7 +808,7 @@
 (defn- root-image!
   "img when it is a collection root image of its tag's size, else a thrown :bad-image"
   [img]
-  (let [n (count img) tag (first img)]
+  (let [n (b/bcount img) tag (tag-of img)]
     (when-not (or (and (or (= tag T-MAP) (= tag T-LIST)) (= n ROOT-N)) (and (= tag T-VEC) (= n VROOT-N)))
       (throw (ex-info "codec: not a v3 collection root image" {:type :bad-image :tag tag :size n})))
     img))
@@ -708,31 +816,29 @@
 (defn- hamt-entries
   "every [key-bytes value-band] of the node image under key, depth first"
   [get-block key]
-  (let [img (vec (get-block key))
-        dbm (bitmap-at img 5)
-        nbm (bitmap-at img 9)
-        cc (bm-count nbm)
-        dc (bm-count dbm)
+  (let [img (block get-block key)
+        _ (when (not= T-NODE (tag-of img))
+            (throw (ex-info "codec: not a hamt bitmap node" {:type :bad-image :key key :tag (tag-of img)})))
+        cc (bm-count img 9)
+        dc (bm-count img 5)
         children (map (fn [i] (b/hex (band-at img (+ 13 (* SLOT i))))) (range cc))
         kv0 (+ 13 (* SLOT cc) (* 16 dc))
         data (loop [i 0 p kv0 out []]
                (if (= i dc)
                  out
                  (let [kl (b/read-u32le img p)
-                       kb (subvec img (+ p 4) (+ p 4 kl))
+                       kb (b/slice img (+ p 4) (+ p 4 kl))
                        vl (b/read-u32le img (+ p 4 kl))
                        v (+ p 8 kl)]
                    (when-not (= vl CORE) (throw (ex-info "codec: a kv value that is not a slot" {:type :bad-image :key key})))
                    (recur (inc i) (+ v SLOT) (conj out [kb (band-at img v)])))))]
-    (when (not= T-NODE (first img))
-      (throw (ex-info "codec: not a hamt bitmap node" {:type :bad-image :key key :tag (first img)})))
     (concat data (mapcat (fn [c] (hamt-entries get-block c)) children))))
 
 (defn- vec-leaves
   "the bands of the trie under key, in order: a node at shift 0 holds elements, above it child nodes"
   [get-block key shift]
-  (let [img (vec (get-block key))
-        n (quot (- (count img) 9) SLOT)
+  (let [img (block get-block key)
+        n (quot (- (b/bcount img) 9) SLOT)
         bands (map (fn [i] (band-at img (+ 9 (* SLOT i)))) (range n))]
     (if (zero? shift)
       bands
@@ -741,28 +847,29 @@
 (declare decode-coll*)
 
 (defn- with-attest
-  "v with the attestation the image under key carries (a record the page reader read: its header's band), else v"
-  [v get-block key]
-  (if-let [at (::attest (meta (get-block key)))] (vary-meta v assoc ::attest at) v))
+  "v with the attestation of the record under key (the reader's attest-of: a record the page reader read, its header's
+   band; a record blob's band), else v"
+  [v key]
+  (if-let [at (when *attest-of* (*attest-of* key))] (vary-meta v assoc ::attest at) v))
 
 (defn- decode-coll
   "the collection whose block is under key (set? when the key named it XOR 0xEE…; through *decoded* when bound)"
   [get-block key set?]
   (if-let [m *decoded*]
     (let [mk [key set?]]
-      (if-let [v (get @m mk)] (first v) (first (remember! m mk [(with-attest (decode-coll* get-block key set?) get-block key)]))))
-    (with-attest (decode-coll* get-block key set?) get-block key)))
+      (if-let [v (get @m mk)] (first v) (first (remember! m mk [(with-attest (decode-coll* get-block key set?) key)]))))
+    (with-attest (decode-coll* get-block key set?) key)))
 
 (defn- set-key?
   "key names its block as a SET root: the image's SHA-256 XOR 0xEE… (a map's key is the SHA-256, a record's its
    attested digest)"
   [key img]
-  (= key (b/hex (xor-bytes (vec (prim/sha256 img)) EE))))
+  (= key (b/hex (xor-ee (prim/sha256 img)))))
 
 (defn- decode-coll*
   [get-block key set?]
-  (let [img (vec (get-block key))
-        tag (first img)]
+  (let [img (block get-block key)
+        tag (tag-of img)]
     (cond
       (= tag T-MAP)
       (let [child (band-at (root-image! img) 5)
@@ -783,8 +890,8 @@
         (apply list (loop [k (when-not (empty-band? head) (b/hex head)) out []]
                       (if (nil? k)
                         out
-                        (let [node (vec (get-block k))
-                              _ (when-not (and (= LNODE-N (count node)) (= T-LIST (first node)) (= CORE (b/read-u32le node 1)))
+                        (let [node (block get-block k)
+                              _ (when-not (and (= LNODE-N (b/bcount node)) (= T-LIST (tag-of node)) (= CORE (b/read-u32le node 1)))
                                   (throw (ex-info "codec: not a v3 list node" {:type :bad-image :key k})))
                               nxt (band-at node 5)]
                           (recur (when-not (empty-band? nxt) (b/hex nxt))
@@ -799,17 +906,19 @@
     (if (not= s ::none)
       s
       (let [k (b/hex bd)
-            img (vec (get-block k))
+            img (block get-block k)
             v (value-of-image img)]
         (cond (not= v ::none) v
-              (and (= T-MAP (first img)) (set-key? k img)) (decode-coll get-block k true)
+              (and (= T-MAP (tag-of img)) (set-key? k img)) (decode-coll get-block k true)
               :else (decode-coll get-block k false))))))
 
 (defn decode
   "the value under root (key hex), its blocks read through get-block (a function of a key hex → the image); set-root?
-   when root names a set (its SHA XOR 0xEE…)"
-  [root set-root? get-block]
-  (decode-coll get-block root set-root?))
+   when root names a set (its SHA XOR 0xEE…); attest-of (or nil) a function of a key hex → the attestation of the record
+   under it (encode's :attested, a page header's, a blob's band-attestation)"
+  ([root set-root? get-block] (decode root set-root? get-block nil))
+  ([root set-root? get-block attest-of]
+   (binding [*attest-of* attest-of] (decode-coll get-block root set-root?))))
 
 ;; ── a fetched tree, checked canonical and decoded into its record (MD-4 C3) ───────────────────────────────────────
 ;; A reader keeps the record of every tree it fetches (eve.net.atom), and a later swap keeps that tree's keys wherever
@@ -840,9 +949,9 @@
                        (get CANON-REASONS code) " (" what ")")
                   {:type :non-canonical :reason code :key key})))
 
-(defn- need! "refuses unless the image holds n bytes" [img n key what] (when (< (count img) n) (refuse 15 key what)))
+(defn- need! "refuses unless the image holds n bytes" [img n key what] (when (< (b/bcount img) n) (refuse 15 key what)))
 
-(defn- bits "the set bits of a bitmap's 4 bytes" [bm] (filter (fn [i] (bm-bit? bm i)) (range 32)))
+(defn- bits "the set bits of the 4 bitmap bytes at off of img" [img off] (filter (fn [i] (bm-bit? img off i)) (range 32)))
 
 (defn- keyable? [k] (or (string? k) (keyword? k) (symbol? k) (number? k)))
 
@@ -854,16 +963,16 @@
    is the kernel's keyword in its string form, which a collection holds as a keyword), or ::none for an image of no
    value kind"
   [img key]
-  (if-not (and (>= (count img) 24) (or (prefix? img STR-CID) (prefix? img KWLF) (prefix? img CHLF)))
+  (if-not (and (>= (b/bcount img) 24) (or (prefix? img STR-CID) (prefix? img KWLF) (prefix? img CHLF)))
     ::none
     (let [n (b/read-u32le img 16)]
-      (when-not (= (count img) (+ 24 n)) (refuse 15 key "a value block's byte count"))
+      (when-not (= (b/bcount img) (+ 24 n)) (refuse 15 key "a value block's byte count"))
       (if (prefix? img CHLF)
         ;; a char: its layout only (a host with no character type reads it as a one-character string)
-        (do (when-not (and (pos? n) (every? zero? (subvec img 4 16)) (= (b/read-u32le img 20) (first (b/decode-cp (subvec img 24) 0))))
+        (do (when-not (and (pos? n) (zero-range? img 4 16) (= (b/read-u32le img 20) (cp-at img 24)))
               (refuse 15 key "a char's pad or code point"))
             (value-of-image img))
-        (do (when (and (prefix? img KWLF) (not (and (pos? n) (= 0x3A (nth img 24)))))
+        (do (when (and (prefix? img KWLF) (not (and (pos? n) (= 0x3A (u8 img 24)))))
               (refuse 15 key "a keyword whose text does not lead with ':'"))
             (let [v (value-of-image img)]
               (when-not (and (or (string? v) (keyword? v) (symbol? v))
@@ -880,15 +989,13 @@
    entry's hash its key's and leading to where it lies, every child named and canonical one level down, a node below
    the root holding two entries or more, each value checked and decoded"
   [get-block key shift path root? set? out]
-  (let [img (vec (get-block key))]
+  (let [img (block get-block key)]
     (need! img 13 key "a bitmap node's head")
-    (when-not (= T-NODE (first img)) (refuse 15 key (str "tag " (first img) " where a bitmap node lies")))
+    (when-not (= T-NODE (tag-of img)) (refuse 15 key (str "tag " (tag-of img) " where a bitmap node lies")))
     (when (> shift 125) (refuse 15 key "a node past the hash's depth"))
-    (let [dbm (bitmap-at img 5)
-          nbm (bitmap-at img 9)
-          dfs (vec (bits dbm))
-          cfs (vec (bits nbm))
-          _ (when (some (fn [f] (bm-bit? nbm f)) dfs) (refuse 15 key "a slice that is both a data entry and a child"))
+    (let [dfs (vec (bits img 5))
+          cfs (vec (bits img 9))
+          _ (when (some (fn [f] (bm-bit? img 9 f)) dfs) (refuse 15 key "a slice that is both a data entry and a child"))
           cc (count cfs)
           h0 (+ 13 (* SLOT cc))
           kv0 (+ h0 (* 16 (count dfs)))
@@ -897,10 +1004,10 @@
                              (need! img (+ p 4) key "a key's length")
                              (let [kl (b/read-u32le img p)
                                    _ (need! img (+ p 8 kl) key "a key and its value's length")
-                                   kb (subvec img (+ p 4) (+ p 4 kl))
+                                   kb (b/slice img (+ p 4) (+ p 4 kl))
                                    vl (b/read-u32le img (+ p 4 kl))
                                    v (+ p 8 kl)
-                                   h (subvec img (+ h0 (* 16 i)) (+ h0 (* 16 (inc i))))]
+                                   h (b/slice img (+ h0 (* 16 i)) (+ h0 (* 16 (inc i))))]
                                (when-not (= CORE vl) (refuse 15 key "a value that is not a slot"))
                                (need! img (+ v SLOT) key "a value's slot")
                                (when-not (= h (key-hash kb)) (refuse 12 key "a data entry's hash"))
@@ -913,7 +1020,7 @@
                                (let [bd (band-at img (+ 13 (* SLOT i)))
                                      _ (when (empty-band? bd) (refuse 8 key "a nil child under a set bit"))
                                      [c out] (check-node get-block (b/hex bd) (+ shift 5) (conj path [shift f]) false set? out)]
-                                 [(assoc sl f {:c c}) (+ n (:n c)) out]))
+                                 [(assoc sl f {:c (assoc c :b bd)}) (+ n (:n c)) out]))
                              [sl (count data) out] (map-indexed vector cfs))]
       (when (and (not root?) (< n 2)) (refuse 9 key "a node below the root holding one entry"))
       (when-not (= img (node-image sl)) (refuse 15 key "the image this codec writes for its content differs"))
@@ -944,10 +1051,12 @@
 (defn- check-map
   "[the map (set? a set) whose root block's image under key is img, its record]"
   [get-block key img set?]
-  (when-not (= ROOT-N (count img)) (refuse 15 key (str "a map root is " ROOT-N " bytes")))
+  (when-not (= ROOT-N (b/bcount img)) (refuse 15 key (str "a map root is " ROOT-N " bytes")))
   (let [cnt (b/read-u32le img 1)
         child (slot-band img 5)
-        [root es] (if (empty-band? child) [nil []] (check-node get-block (b/hex child) 0 [] true set? []))
+        [root es] (if (empty-band? child)
+                    [nil []]
+                    (let [[r es] (check-node get-block (b/hex child) 0 [] true set? [])] [(assoc r :b child) es]))
         n (if root (:n root) 0)]
     (when-not (= cnt n) (refuse 14 key (str "a map root counting " cnt " of " n " entries")))
     (let [v (if set? (into #{} (map first es)) (into {} (map (fn [[k e]] [k (:v e)]) es)))]
@@ -965,13 +1074,13 @@
    {level [key …]}, leaves at 0, each level left to right)]: strict (no relaxed flag, no pad), its occupancy t's share, each
    slot named, each child holding its share"
   [get-block key sh t levels]
-  (let [img (vec (get-block key))]
+  (let [img (block get-block key)]
     (need! img 9 key "a vec node's head")
-    (when-not (= T-VEC (first img)) (refuse 15 key (str "tag " (first img) " where a vec node lies")))
-    (when-not (zero? (nth img 1)) (refuse (if (odd? (nth img 1)) 17 15) key "a vec node's flags"))
-    (when-not (every? zero? (subvec img 2 9)) (refuse 15 key "a vec node's pad"))
-    (when-not (zero? (mod (- (count img) 9) SLOT)) (refuse 15 key "a vec node's slots"))
-    (let [k (quot (- (count img) 9) SLOT)
+    (when-not (= T-VEC (tag-of img)) (refuse 15 key (str "tag " (tag-of img) " where a vec node lies")))
+    (when-not (zero? (u8 img 1)) (refuse (if (odd? (u8 img 1)) 17 15) key "a vec node's flags"))
+    (when-not (zero-range? img 2 9) (refuse 15 key "a vec node's pad"))
+    (when-not (zero? (mod (- (b/bcount img) 9) SLOT)) (refuse 15 key "a vec node's slots"))
+    (let [k (quot (- (b/bcount img) 9) SLOT)
           full (when (pos? sh) (* 32 (nth POW2 (- sh 5))))
           want (if (zero? sh) t (quot (+ t (dec full)) full))
           _ (when-not (= k want) (refuse 14 key (str "a vec node of " k " slots holding " t " elements")))
@@ -991,14 +1100,14 @@
   "[the vector whose root block's image under key is img, its record]: its tail length and shift the ones its count
    names, an empty tail / trie a zero slot, each node strict and holding its share"
   [get-block key img]
-  (when-not (= VROOT-N (count img)) (refuse 15 key (str "a vec root is " VROOT-N " bytes")))
+  (when-not (= VROOT-N (b/bcount img)) (refuse 15 key (str "a vec root is " VROOT-N " bytes")))
   (let [cnt (b/read-u32le img 1)
         sh (b/read-u32le img 5)
         tl (b/read-u32le img 9)
         t (if (zero? cnt) 0 (* 32 (quot (dec cnt) 32)))
         tail (slot-band img 17)
         trie (slot-band img (+ 17 SLOT))]
-    (when-not (every? zero? (subvec img 13 17)) (refuse 15 key "a vec root's pad"))
+    (when-not (zero-range? img 13 17) (refuse 15 key "a vec root's pad"))
     (when-not (= tl (- cnt t)) (refuse 14 key (str "a tail of " tl " where the count names " (- cnt t))))
     (when-not (= sh (vcc-shift t)) (refuse 15 key (str "a shift of " sh " where the count names " (vcc-shift t))))
     (when-not (= (zero? tl) (empty-band? tail)) (refuse 8 key "a tail slot that does not match its length"))
@@ -1015,13 +1124,13 @@
   "[the list whose root block's image under key is img, its record]: a chain of its count's nodes, each [tag][vlen 64]
    [next][the value's slot], each value checked"
   [get-block key img]
-  (when-not (= ROOT-N (count img)) (refuse 15 key (str "a list root is " ROOT-N " bytes")))
+  (when-not (= ROOT-N (b/bcount img)) (refuse 15 key (str "a list root is " ROOT-N " bytes")))
   (let [cnt (b/read-u32le img 1)
         bds (loop [bd (slot-band img 5) out []]
               (if (empty-band? bd)
                 out
-                (let [k (b/hex bd) node (vec (get-block k))]
-                  (when-not (and (= LNODE-N (count node)) (= T-LIST (first node)) (= CORE (b/read-u32le node 1)))
+                (let [k (b/hex bd) node (block get-block k)]
+                  (when-not (and (= LNODE-N (b/bcount node)) (= T-LIST (tag-of node)) (= CORE (b/read-u32le node 1)))
                     (refuse 15 k "a list node is [tag][64][next slot][the value's slot]"))
                   (when (>= (count out) cnt) (refuse 14 key "a list longer than its count"))
                   (let [vb (band-at node (+ 5 SLOT))]
@@ -1041,22 +1150,23 @@
             m *checked*]
         (if-let [hit (when m (get @m k))]
           hit
-          (let [img (vec (get-block k))
+          (let [img (block get-block k)
                 v (check-value-image img k)
+                tag (tag-of img)
                 r (cond (not= v ::none) [v nil]
-                        (empty? img) (refuse 15 k "an empty block")
-                        (= T-MAP (first img)) (let [[v r] (check-map get-block k img (set-key? k img))] [(with-attest v get-block k) r])
-                        (= T-VEC (first img)) (let [[v r] (check-vec get-block k img)] [(with-attest v get-block k) r])
-                        (= T-LIST (first img)) (check-list get-block k img)
-                        :else (refuse 15 k (str "tag " (first img) " where a collection or a value lies")))]
+                        (nil? tag) (refuse 15 k "an empty block")
+                        (= T-MAP tag) (let [[v r] (check-map get-block k img (set-key? k img))] [(with-attest v k) r])
+                        (= T-VEC tag) (let [[v r] (check-vec get-block k img)] [(with-attest v k) r])
+                        (= T-LIST tag) (check-list get-block k img)
+                        :else (refuse 15 k (str "tag " tag " where a collection or a value lies")))]
             (if m (checked! m k r) r)))))))
 
 (defn decode-rec
   "[the value a 32-byte band names, its record] — the value read through get-block (a key hex → its image), every block
    of it checked canonical first (throws ex-info {:type :non-canonical :reason code :key key}, CANON-REASONS); the
-   record is the one encode-rec makes of the value, its keys the tree's"
-  [bd get-block]
-  (check-band get-block (vec bd)))
+   record is the one encode-rec makes of the value, its keys the tree's. attest-of (or nil): decode's"
+  ([bd get-block] (decode-rec bd get-block nil))
+  ([bd get-block attest-of] (binding [*attest-of* attest-of] (check-band get-block bd))))
 
 ;; ── the keys an image names (a reader fetches a tree level by level: eve.net.atom) ───────────────────────────────
 
@@ -1065,15 +1175,13 @@
 (defn child-keys
   "the keys of the blocks the image names (its child collections and value blocks, by their bands); none for a value
    block"
-  [image]
-  (let [img (vec image)
-        tag (first img)
-        n (count img)
+  [img]
+  (let [tag (tag-of img)
+        n (b/bcount img)
         bands (cond
-                (not= ::none (value-of-image img)) []
+                (and (>= n 24) (not= ::none (value-of-image img))) []
                 (= tag T-MAP) [(band-at img 5)]
-                (= tag T-NODE) (let [dbm (bitmap-at img 5) nbm (bitmap-at img 9)
-                                     cc (bm-count nbm) dc (bm-count dbm)]
+                (= tag T-NODE) (let [cc (bm-count img 9) dc (bm-count img 5)]
                                  (concat (map (fn [i] (band-at img (+ 13 (* SLOT i)))) (range cc))
                                          (loop [i 0 p (+ 13 (* SLOT cc) (* 16 dc)) out []]
                                            (if (= i dc)
@@ -1092,10 +1200,9 @@
 (defn block-kind
   "what an image is: :map-root (a map or set root), :node (a HAMT node), :vec-root, :vec-node, :list-root, :list-node,
    :value (a value block: a string, keyword, symbol, char or flat number), or nil for bytes that are none of them"
-  [image]
-  (let [img (vec image)
-        tag (first img)
-        n (count img)]
+  [img]
+  (let [tag (tag-of img)
+        n (b/bcount img)]
     (cond
       (zero? n) nil
       (and (>= n 24) (not= ::none (value-of-image img))) :value
@@ -1108,34 +1215,32 @@
       :else nil)))
 
 (defn band-of
-  "the 32-byte band a slot carries for x, and x's blocks: [band {key image}] — a scalar's band names no block"
+  "the 32-byte band a slot carries for x, and x's blocks: [band {key image} {key attestation}] — a scalar's band names
+   no block; the third, the records among the blocks (encode's :attested)"
   [x]
-  (let [[bd _ acc] (band-rec x nil nil {})] [bd acc]))
+  (let [[bd _ acc] (band-rec x nil nil {})] [bd (blocks-of acc) (attested-of acc)]))
 
 (defn value-of-band
-  "the value a band names, its blocks read through get-block"
-  [bd get-block]
-  (decode-band get-block (vec bd)))
+  "the value a band names, its blocks read through get-block (attest-of, or nil: decode's)"
+  ([bd get-block] (value-of-band bd get-block nil))
+  ([bd get-block attest-of] (binding [*attest-of* attest-of] (decode-band get-block bd))))
 
 (defn scalar-band?
   "true when the 32-byte band images a scalar inline (eve.vs _slot_image tier 2: the band is the value; the slot points
    at a box of those bytes)"
   [bd]
-  (not= ::none (scalar-of-band (vec bd))))
+  (not= ::none (scalar-of-band bd)))
 
 (defn set-band?
   "true when band names the image img as a SET root (its SHA-256 XOR 0xEE…)"
   [band img]
   (set-key? (b/hex band) img))
 
-(defn f64-le "the 8 little-endian bytes of a double (IEEE 754, by arithmetic)" [x] (f64-bytes x))
-(defn le-f64 "the double of 8 little-endian bytes" [bs] (bytes-f64 (vec bs)))
+(defn f64-le "the 8 little-endian bytes of a double (IEEE 754, by arithmetic), a binary" [x] (f64-bin x))
+(defn le-f64 "the double of 8 little-endian bytes (a binary)" [bs] (bytes-f64 bs 0))
 
 (defn text-value
-  "the value a string-shaped payload names by its lead byte (the kernel's string form, A8): ':' a keyword, 0x01 a symbol,
-   else the string"
+  "the value a string-shaped payload (a binary) names by its lead byte (the kernel's string form, A8): ':' a keyword,
+   0x01 a symbol, else the string"
   [payload]
-  (let [u (vec payload)]
-    (cond (and (seq u) (= 0x3A (first u))) (keyword (utf8-text (subvec u 1)))
-          (and (seq u) (= 1 (first u))) (symbol (utf8-text (subvec u 1)))
-          :else (utf8-text u))))
+  (text-of payload))

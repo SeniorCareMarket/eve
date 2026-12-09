@@ -111,6 +111,13 @@
 
 (defn utf16-units "The UTF-16 code units of string s, as integers." [^String s] (vec (.-codeUnits s)))
 
+;; THE TEXT BY INDEX (eve.net.json, U2 2026-12-09): the host's own string indexing, one indexing the three agree on —
+;; the count, the unit at i as an integer, the string of [from, to) — so a reader walks a text without a vector of its
+;; units. Here a UTF-16 unit, the String's own. A host whose strings have no constant-time index sets the three nil.
+(defn unit-count "the count of string s's units" [^String s] (.-length s))
+(defn unit-at "the unit at i of string s, as an integer" [^String s i] (.codeUnitAt s i))
+(defn unit-slice "the string of units [from, to) of s" [^String s from to] (.substring s from to))
+
 (defn host-char? "A character of the host's own char type: Dart has none (a one-character string)." [_v] false)
 
 (defn byte-array?

@@ -176,6 +176,13 @@
   (vec (.tolist (.cast (python/memoryview (.encode s (if (= sys/byteorder "little") "utf-16-le" "utf-16-be") "surrogatepass"))
                        "H"))))
 
+;; THE TEXT BY INDEX (eve.net.json, U2 2026-12-09): the host's own string indexing, one indexing the three agree on —
+;; the count, the unit at i as an integer, the string of [from, to) — so a reader walks a text without a vector of its
+;; units. Here a code point, a Python string's own (JSON's own characters are ASCII, the same number in any indexing).
+(defn unit-count "the count of string s's code points" [s] (python/len s))
+(defn unit-at "the code point at i of string s" [s i] (python/ord (nth s i)))
+(defn unit-slice "the string of code points [from, to) of s" [s from to] (subs s from to))
+
 (defn host-char?
   "A character of the host's own char type. basilisp and clojerl have none: a
    one-character string answers char? there, and is a string, as in

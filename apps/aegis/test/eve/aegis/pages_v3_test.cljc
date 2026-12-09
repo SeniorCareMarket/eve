@@ -25,10 +25,12 @@
             [eve.net.pages :as p]
             #?@(:clj [[clojure.java.shell :as sh]] :default [])))
 
-(def ^:private spec (vec (range 0x40 0x60)))
-(def ^:private at3 {:epoch 3 :spec-id spec :group-root (vec (repeat 32 0x11)) :principal-commit (vec (repeat 32 0x22))
-                    :evaluator (vec (repeat 16 0xE7))})
-(def ^:private stamp {:epoch 5 :spec-id (vec (repeat 32 1)) :evaluator (vec (repeat 16 2)) :prev (vec (repeat 32 3))})
+;; every byte field a binary (eve.bin, the U2 contract): a stamp's and an attestation's fields, a salt, a page
+(defn- bytes-of [n x] (b/of-ints (repeat n x)))
+(def ^:private spec (b/of-ints (range 0x40 0x60)))
+(def ^:private at3 {:epoch 3 :spec-id spec :group-root (bytes-of 32 0x11) :principal-commit (bytes-of 32 0x22)
+                    :evaluator (bytes-of 16 0xE7)})
+(def ^:private stamp {:epoch 5 :spec-id (bytes-of 32 1) :evaluator (bytes-of 16 2) :prev (bytes-of 32 3)})
 (def ^:private message {"text" "hello, room" "author" "alice"})
 
 (defn- state []
@@ -37,11 +39,16 @@
 
 (defn- page-map [w] (into {} (map (fn [pg] [(:cid pg) (:bytes pg)]) (:pages w))))
 
+(defn- with-byte
+  "the binary bs with its byte at i made (f the byte): a page a test corrupts"
+  [bs i f]
+  (b/join [(b/slice bs 0 i) (b/of-ints [(f (b/ubyte bs i))]) (b/slice bs (inc i) (b/bcount bs))]))
+
 (defn- thrown-type [f] (try (f) nil (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) e (:type (ex-data e)))))
 
 (deftest eve-writes-and-reads-its-pages
   (let [v (state)
-        w (p/write-pages v {:salt (vec (repeat 32 9)) :stamp stamp})
+        w (p/write-pages v {:salt (bytes-of 32 9) :stamp stamp})
         r (p/read-pages (:root w) (page-map w))]
     (is (= v (:value r)) "the value read back")
     (is (= (:key w) (:key r)) "the root's band")
@@ -51,10 +58,10 @@
     (is (= (:key w) (b/hex (first (c/band-of (with-meta v nil))))) "the root's band is the codec's: a stamp is outside the digest")
     (testing "the next state: only what changed is written, the rest referenced by its core"
       (let [v2 (update v "log" conj (c/attest {"text" "second"} (assoc at3 :epoch 6)))
-            w2 (p/write-pages v2 {:salt (vec (repeat 32 8)) :known (:known r) :region 40})
+            w2 (p/write-pages v2 {:salt (bytes-of 32 8) :known (:known r) :region 40})
             r2 (p/read-pages (:root w2) (merge (page-map w) (page-map w2)))]
         (is (= v2 (:value r2)))
-        (is (< (reduce + (map (comp count :bytes) (:pages w2))) (reduce + (map (comp count :bytes) (:pages w)))))
+        (is (< (reduce + (map (comp b/bcount :bytes) (:pages w2))) (reduce + (map (comp b/bcount :bytes) (:pages w)))))
         (testing "read from the earlier read: what it verified at the same place is taken as it was, the same answer"
           (let [r2' (p/read-pages (:root w2) (merge (page-map w) (page-map w2)) {:prev r})]
             (is (= v2 (:value r2')))
@@ -69,10 +76,10 @@
             rec-band (b/hex (first (c/band-of (c/attest message at3))))
             {:keys [cid off]} (get (:known r) rec-band)
             k (b/hex cid) local (- off (p/region-base off))
-            flip (fn [i] (assoc pm k (update (get pm k) (+ local i) (fn [x] (bit-xor x 1)))))]
+            flip (fn [i] (assoc pm k (with-byte (get pm k) (+ local i) (fn [x] (bit-xor x 1)))))]
         (is (= :bad-page (thrown-type (fn [] (p/read-pages (:root w) (flip 70))))) "an attested byte (EPOCH)")
         (is (= :bad-page (thrown-type (fn [] (p/read-pages (:root w) (flip 300))))) "a payload byte")
-        (is (= :bad-page (thrown-type (fn [] (p/read-pages (:root w) (assoc pm k (assoc (get pm k) (+ local 22) 2))))))
+        (is (= :bad-page (thrown-type (fn [] (p/read-pages (:root w) (assoc pm k (with-byte (get pm k) (+ local 22) (fn [_] 2)))))))
             "a v2 header (§2.3)")))))
 
 ;; a value another writer imaged, in a form this codec reads but does not write, keeps its keys through eve's next write:
@@ -87,19 +94,19 @@
 (deftest a-value-another-writer-imaged-keeps-its-keys
   (let [{:keys [root blocks]} (c/map-of-bands [["ts" K-FLOAT64-TS] ["n" (first (c/band-of 1))]])
         [v rec] (c/decode-rec (b/unhex root) blocks)
-        w (p/write-pages (assoc v "n" 2) {:record rec :salt (vec (repeat 32 9)) :stamp stamp})
+        w (p/write-pages (assoc v "n" 2) {:record rec :salt (bytes-of 32 9) :stamp stamp})
         r (p/read-pages (:root w) (page-map w))]
     (is (= {"ts" 1793006789451 "n" 2} (:value r)) "the kernel's FLOAT64 reads as the integer it holds")
-    (is (= (vec K-FLOAT64-TS) (vec (c/rec-band-of (:record r) "ts"))) "the entry the write left keeps the writer's band")
+    (is (= K-FLOAT64-TS (c/rec-band-of (:record r) "ts")) "the entry the write left keeps the writer's band")
     (is (= (:key w) (:key r)) "the root's band")
-    (is (not= (:key r) (:key (p/write-pages (:value r) {:salt (vec (repeat 32 9))})))
+    (is (not= (:key r) (:key (p/write-pages (:value r) {:salt (bytes-of 32 9)})))
         "imaged again, the value is another key: the codec writes the long in its own form")
     (testing "the next write, from the read's record: only the changed path imaged, the rest keeps its keys"
-      (let [w2 (p/write-pages (assoc (:value r) "n" 3) {:record (:record r) :known (:known r) :salt (vec (repeat 32 8))
+      (let [w2 (p/write-pages (assoc (:value r) "n" 3) {:record (:record r) :known (:known r) :salt (bytes-of 32 8)
                                                          :region 40})
             r2 (p/read-pages (:root w2) (merge (page-map w) (page-map w2)))]
         (is (= {"ts" 1793006789451 "n" 3} (:value r2)))
-        (is (= (vec K-FLOAT64-TS) (vec (c/rec-band-of (:record r2) "ts"))))
+        (is (= K-FLOAT64-TS (c/rec-band-of (:record r2) "ts")))
         (is (= (:key w2) (:key r2)))))))
 
 ;; a /deref or /cas-root answer as every host's client holds it (eve.aegis.chat.client/body-value): eve-wire bytes made
@@ -120,16 +127,16 @@
 ;; lazy seq a character cost basilisp ~160 µs a byte — e2e9's lpy read ran past 1,800 s), its tails as a 4-digit group
 ;; with the missing digits zero, characters outside the alphabet skipped
 (deftest a-page-decodes-from-its-base64
-  (let [page (mapv (fn [i] (mod (* 37 (+ i 11)) 256)) (range 3000))]
+  (let [page (b/of-ints (map (fn [i] (mod (* 37 (+ i 11)) 256)) (range 3000)))]
     (doseq [n [0 1 2 3 4 5 6 7 2999 3000]]
-      (let [bs (subvec page 0 n) t (b/to-b64 bs)
+      (let [bs (b/slice page 0 n) t (b/to-b64 bs)
             broken (str (subs t 0 (quot (count t) 2)) "\r\n" (subs t (quot (count t) 2)))]
-        (is (= bs (vec (b/from-b64 t))) (str n " bytes"))
-        (is (= bs (vec (b/from-b64 broken))) (str n " bytes, a line break inside")))))
-  (is (= [[65] [65 66] [65 66 67] [65 66 67 68] [65 66 67]]
-         (mapv (comp vec b/from-b64) ["QQ" "QUI" "QUJD" "QUJDRA==" "QU\nJD="])) "known texts")
-  (is (= [4] (vec (b/from-b64 "B"))) "a lone digit, as the 4-digit group's first byte")
-  (is (= (vec (range 256)) (vec (b/from-b64 (b/to-b64 (range 256))))) "every byte value"))
+        (is (= bs (b/from-b64 t)) (str n " bytes"))
+        (is (= bs (b/from-b64 broken)) (str n " bytes, a line break inside")))))
+  (is (= (map b/of-ints [[65] [65 66] [65 66 67] [65 66 67 68] [65 66 67]])
+         (map b/from-b64 ["QQ" "QUI" "QUJD" "QUJDRA==" "QU\nJD="])) "known texts")
+  (is (= (b/of-ints [4]) (b/from-b64 "B")) "a lone digit, as the 4-digit group's first byte")
+  (is (= (b/of-ints (range 256)) (b/from-b64 (b/to-b64 (b/of-ints (range 256))))) "every byte value"))
 
 (def ^:private kernel-py "import sys, os, base64, hashlib, importlib.util, json
 VS = sys.argv[1]; MODE = sys.argv[2]
@@ -283,7 +290,7 @@ print('%d/%d rows PASS' % (ROWS['n'] - ROWS['fail'], ROWS['n']))
 
 #?(:clj
    (defn- run-the-kernel-gets-what-eve-wrote []
-     (let [w (p/write-pages (members-state) {:salt (vec (repeat 32 9)) :stamp stamp :region 100})
+     (let [w (p/write-pages (members-state) {:salt (bytes-of 32 9) :stamp stamp :region 100})
            lines (kernel "eve" (str (str/join "\n" (map (fn [pg] (str "page " (:cid pg) " " (:base pg) " " (p/page-b64 (:bytes pg))))
                                                         (:pages w)))
                                     "\nroot " (b/hex (:root w))
@@ -303,7 +310,7 @@ print('%d/%d rows PASS' % (ROWS['n'] - ROWS['fail'], ROWS['n']))
 #?(:clj
    (defn- run-cross []
      (let [v (state)
-           w (p/write-pages v {:salt (vec (repeat 32 7)) :stamp stamp :region 100})
+           w (p/write-pages v {:salt (bytes-of 32 7) :stamp stamp :region 100})
            rec-band (b/hex (first (c/band-of (c/attest message at3))))
            ;; eve → the kernel
            lines (kernel "eve" (str (str/join "\n" (map (fn [pg] (str "page " (:cid pg) " " (:base pg) " " (p/page-b64 (:bytes pg))))

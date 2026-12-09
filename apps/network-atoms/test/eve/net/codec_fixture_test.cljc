@@ -83,4 +83,4 @@
             {root :root own :blocks} (c/map-of-bands (map (fn [[k [bd _]]] [k bd]) pairs))]
         (is (= (:root row) root))
         (is (= (set (keys (images row))) (set (keys (apply merge own (map (fn [[_ [_ bl]]] bl) pairs))))))
-        (is (every? (fn [[k img]] (= (vec img) (vec (get (images row) k)))) own))))))
+        (is (every? (fn [[k img]] (= img (get (images row) k))) own))))))
