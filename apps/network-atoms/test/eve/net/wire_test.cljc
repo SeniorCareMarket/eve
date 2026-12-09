@@ -72,6 +72,22 @@
     (is (every? (fn [[k u]] (str/starts-with? u (str STORE k "?"))) urls))
     (is (= 3 (count (filter (fn [[m u]] (and (= "POST" m) (str/ends-with? u "/presign"))) @(:log s)))) "100 keys a call")))
 
+(deftest a-large-upload-presigns-each-chunk-just-before-it-is-sent
+  ;; MEASURED 2026-12-09: the m9k import presigned a channel's thousands of PUTs in one call, and the PUTs sent after
+  ;; the 300 s URLs expired answered 403 — each 100 is presigned just before its own requests now
+  (let [s (stand-in {})
+        bls (into {} (map (fn [i] (let [bl (route/blob (vec (b/u32le i)) [])] [(route/address-hex bl) bl]))) (range 250))
+        put (run s (blobs/upload-blobs cfg bls))
+        runs (reduce (fn [acc [m u]]
+                       (cond (and (= "POST" m) (str/ends-with? u "/presign")) (conj acc 0)
+                             (#{"PUT" "HEAD" "GET"} m) (conj (pop acc) (inc (peek acc)))
+                             :else acc))
+                     [0] @(:log s))]
+    (is (= (set (keys bls)) (set put)) "every blob PUT")
+    (is (= 0 (first runs)) "nothing sent before the first presign")
+    (is (= 6 (dec (count runs))) "three presign calls for the HEADs, three for the PUTs: 100 keys a call")
+    (is (every? (fn [n] (<= n 100)) runs) "no store request is sent more than one chunk after its URL was signed")))
+
 (deftest a-value-through-the-store
   (let [s (stand-in {})
         cfg (blobs/with-routes cfg)
@@ -170,5 +186,7 @@
       (reset! batches [])
       (let [got (r/run p (blobs/fetch-blocks cfg (keys blocks)))]
         (is (= v (codec/decode root set-root? got)))
-        (is (= (count blocks) (reduce + (map count @batches))))
+        (is (= (count (remove (fn [k] (blobs/inline-of cfg k)) (keys blocks))) (reduce + (map count @batches)))
+            "a GET for every block its parent does not carry inline (WIRE.md §7 kind 5)")
+        (is (< (reduce + (map count @batches)) (count blocks)) "the small strings came inside their parent")
         (is (every? (fn [b] (every? #{"GET"} b)) @batches) "GETs only")))))

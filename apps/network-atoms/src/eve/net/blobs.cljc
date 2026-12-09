@@ -121,6 +121,21 @@
                 (r/requests (reqs-of chunk) (fn [resps] (go (drop PARALLEL left) (f acc chunk resps)))))))]
     (go (seq xs) init)))
 
+(defn- presigned
+  "(step urls chunk) for each wire/PRESIGN-BATCH-wide chunk of xs in turn, the chunk presigned (mode) just before its
+   step runs, folding (f acc step's-answer) — a URL is used within its own chunk's few batches, never after the whole
+   set's (MEASURED 2026-12-09: the m9k import presigned a channel's thousands of PUTs in one go, and the PUTs sent after
+   the 300 s URLs expired answered 403)"
+  [cfg mode xs step f init]
+  (letfn [(go [left acc]
+            (if (empty? left)
+              (r/done acc)
+              (let [chunk (vec (take wire/PRESIGN-BATCH left))]
+                (r/then (wire/presign cfg mode chunk)
+                        (fn [urls] (r/then (step urls chunk)
+                                           (fn [v] (go (drop wire/PRESIGN-BATCH left) (f acc v)))))))))]
+    (go (seq (vec (distinct xs))) init)))
+
 (defn- short-key "k's first 16 characters (all of a shorter one), for a message" [k]
   (let [k (str k)] (if (< 16 (count k)) (str (subs k 0 16) "…") k)))
 
@@ -158,18 +173,18 @@
     (if-let [band (:band p)] (codec/with-band (:body p) band) (:body p))))
 
 (defn- get-addresses
-  "{address blob} of every address: one presign call per 100, then the presigned GETs, PARALLEL at a time, each blob's
-   XXH3-128 checked against its address"
+  "{address blob} of every address: each 100 presigned (one call), then their presigned GETs, PARALLEL at a time, each
+   blob's XXH3-128 checked against its address"
   [cfg as]
-  (let [as (vec (distinct as))]
-    (r/then (wire/presign cfg :read as)
-            (fn [urls]
-              (doseq [a as]
-                (when (nil? (get urls a)) (throw (ex-info (str "no presigned URL for " (short-key a)) {:address a}))))
-              (in-batches as
-                          (fn [chunk] (mapv (fn [a] {:method "GET" :url (get urls a) :headers {} :body nil :as :b64}) chunk))
-                          (fn [acc chunk resps] (reduce (fn [acc [a resp]] (assoc acc a (got cfg a resp))) acc (map vector chunk resps)))
-                          {})))))
+  (presigned cfg :read as
+             (fn [urls as]
+               (doseq [a as]
+                 (when (nil? (get urls a)) (throw (ex-info (str "no presigned URL for " (short-key a)) {:address a}))))
+               (in-batches as
+                           (fn [chunk] (mapv (fn [a] {:method "GET" :url (get urls a) :headers {} :body nil :as :b64}) chunk))
+                           (fn [acc chunk resps] (reduce (fn [acc [a resp]] (assoc acc a (got cfg a resp))) acc (map vector chunk resps)))
+                           {}))
+             merge {}))
 
 (defn fetch-blocks
   "{seal body} of every seal (tree blocks: collections and value blocks) — each routed by cfg's route index (a seal with
@@ -275,11 +290,10 @@
                 (let [ps (into (vec missing) (remove (set missing) (keys fresh)))]
                   (if (empty? ps)
                     (r/done [])
-                    (r/then (wire/presign cfg :write ps) (fn [puts] (put-all cfg puts all ps))))))]
+                    (presigned cfg :write ps (fn [puts chunk] (put-all cfg puts all chunk)) into []))))]
      (if (empty? as)
        (put! [])
-       (r/then (wire/presign cfg :head as)
-               (fn [heads] (r/then (head-missing heads as) put!)))))))
+       (r/then (presigned cfg :head as head-missing into []) put!)))))
 
 (defn upload-blocks
   "the tree blocks ({seal body}) routed (route-blocks!: a child outside them by the route index; bands the records
