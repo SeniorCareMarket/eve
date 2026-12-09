@@ -85,8 +85,9 @@
                      [0] @(:log s))]
     (is (= (set (keys bls)) (set put)) "every blob PUT")
     (is (= 0 (first runs)) "nothing sent before the first presign")
-    (is (= 6 (dec (count runs))) "three presign calls for the HEADs, three for the PUTs: 100 keys a call")
-    (is (every? (fn [n] (<= n 100)) runs) "no store request is sent more than one chunk after its URL was signed")))
+    (is (= 11 (dec (count runs))) "three presign calls for the HEADs (100 keys a call), eight for the PUTs (one a batch)")
+    (is (every? (fn [n] (<= n 100)) runs) "no store request is sent more than one chunk after its URL was signed")
+    (is (every? (fn [n] (<= n blobs/PARALLEL)) (drop 4 runs)) "each PUT batch signed just before it is sent")))
 
 (deftest a-value-through-the-store
   (let [s (stand-in {})

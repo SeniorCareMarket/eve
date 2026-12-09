@@ -262,21 +262,30 @@
               []))
 
 (defn- put-all
-  "a presigned PUT of each missing address's blob (encrypted under a gak), PARALLEL at a time; throws on a non-2xx"
-  [cfg puts blobs missing]
-  (r/fmap (in-batches missing
-                      (fn [chunk] (mapv (fn [a] {:method "PUT" :url (get puts a) :headers {"Content-Type" "application/octet-stream"}
-                                                 :body (b/to-b64 (stored-bytes cfg a (get blobs a))) :body-as :b64})
-                                        chunk))
-                      (fn [_ chunk resps]
-                        (doseq [[a resp] (map vector chunk resps)]
-                          (let [s (:status resp)]
-                            (when (or (nil? s) (< s 200) (>= s 300))
-                              (throw (ex-info (str "Blob upload failed: " (short-key a) " -> " (or s (:error resp)))
-                                              {:status s :address a})))))
-                        nil)
-                      nil)
-          (fn [_] missing)))
+  "a presigned PUT of each missing address's blob (encrypted under a gak), PARALLEL at a time — each batch's bodies
+   built first, then its URLs signed, then sent, so a URL is never older than its own batch's requests (MEASURED
+   2026-12-09: the m9k import's 221 KB blob, its URL signed before its batch's bodies were built, answered the store's
+   'AccessDenied: Request has expired' over five minutes later); throws on a non-2xx. The addresses PUT"
+  [cfg blobs missing]
+  (letfn [(go [left]
+            (if (empty? left)
+              (r/done (vec missing))
+              (let [chunk (vec (take PARALLEL left))
+                    bodies (mapv (fn [a] (b/to-b64 (stored-bytes cfg a (get blobs a)))) chunk)]
+                (r/then (wire/presign cfg :write chunk)
+                        (fn [puts]
+                          (r/requests (mapv (fn [a body] {:method "PUT" :url (get puts a) :body body :body-as :b64
+                                                          :headers {"Content-Type" "application/octet-stream"}})
+                                            chunk bodies)
+                                      (fn [resps]
+                                        (doseq [[a resp] (map vector chunk resps)]
+                                          (let [s (:status resp)]
+                                            (when (or (nil? s) (< s 200) (>= s 300))
+                                              (throw (ex-info (str "Blob upload failed: " (short-key a) " -> "
+                                                                   (or s (:error resp)))
+                                                              {:status s :address a})))))
+                                        (go (drop PARALLEL left)))))))))]
+    (go (seq missing))))
 
 (defn upload-blobs
   "PUTs every {address blob} of blobs the store does not hold yet (a presigned HEAD each first; 200 skips), and every
@@ -290,7 +299,7 @@
                 (let [ps (into (vec missing) (remove (set missing) (keys fresh)))]
                   (if (empty? ps)
                     (r/done [])
-                    (presigned cfg :write ps (fn [puts chunk] (put-all cfg puts all chunk)) into []))))]
+                    (put-all cfg all (vec (distinct ps))))))]
      (if (empty? as)
        (put! [])
        (r/then (presigned cfg :head as head-missing into []) put!)))))
