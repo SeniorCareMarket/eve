@@ -4,7 +4,8 @@
    not eve-wrapped structures."
   (:require
    [cljs.test :refer-macros [deftest testing is]]
-   [eve.alpha :as e]))
+   [eve.alpha :as e]
+   [eve.bin :as bin]))
 
 (deftest typed-array-basic-test
   (testing "Uint8ClampedArray stored in atom comes out as Uint8ClampedArray"
@@ -50,7 +51,9 @@
         (is (= 1.5 (aget retrieved 0)))))))
 
 (deftest typed-array-multiple-test
-  (testing "Multiple typed arrays in same atom"
+  ;; a Uint8Array is the host byte array: written to eve it encodes as the 0x28 scalar and reads back as eve.bin's
+  ;; binary, the run's bytes as written (doc/flat/BIN.md §3) — the other typed arrays above keep their own types
+  (testing "Multiple Uint8Arrays in same atom read back as binaries of their bytes"
     (let [a (e/atom ::typed-array-multiple {})
           _ (swap! a (fn [_]
                        (let [arr1 (js/Uint8Array. #js [1 2 3])
@@ -59,10 +62,10 @@
       (let [state @a
             t0 (:tile0 state)
             t1 (:tile1 state)]
-        (is (instance? js/Uint8Array t0))
-        (is (instance? js/Uint8Array t1))
-        (is (= 1 (aget t0 0)))
-        (is (= 4 (aget t1 0)))))))
+        (is (bin/bin? t0))
+        (is (bin/bin? t1))
+        (is (= [1 2 3] (mapv (fn [i] (bin/ubyte t0 i)) (range (count t0)))))
+        (is (= [4 5 6] (mapv (fn [i] (bin/ubyte t1 i)) (range (count t1)))))))))
 
 (deftest typed-array-swap-test
   (testing "swap! assoc-in with typed array"

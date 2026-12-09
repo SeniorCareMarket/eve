@@ -3,6 +3,7 @@
    [cljs.test :refer-macros [deftest testing is are use-fixtures]]
    [eve.alpha :as eve]
    [eve.array :as arr]
+   [eve.bin :as bin]
    [eve.obj :as obj]
    [eve.deftype-proto.serialize :as ser]
    [eve.map :as sm]))
@@ -906,17 +907,19 @@
         (is (= 3.5 (aget out 2)))))))
 
 (deftest typed-array-uint8-roundtrip-test
-  (testing "Raw Uint8Array round-trips through atom"
+  ;; a Uint8Array is the host byte array: it writes as the 0x28 scalar and reads back as eve.bin's binary of the same
+  ;; bytes (doc/flat/BIN.md §3)
+  (testing "Raw Uint8Array round-trips through atom as a binary of its bytes"
     (let [a (eve/atom {})
           original (js/Uint8Array. #js [0 128 255])]
       (swap! a assoc :arr original)
       (let [out (:arr @a)]
         (is (some? out))
-        (is (instance? js/Uint8Array out))
-        (is (= 3 (.-length out)))
-        (is (= 0 (aget out 0)))
-        (is (= 128 (aget out 1)))
-        (is (= 255 (aget out 2)))))))
+        (is (bin/bin? out))
+        (is (= 3 (count out)))
+        (is (= 0 (bin/ubyte out 0)))
+        (is (= 128 (bin/ubyte out 1)))
+        (is (= 255 (bin/ubyte out 2)))))))
 
 (deftest typed-array-float32-roundtrip-test
   (testing "Raw Float32Array round-trips through atom"

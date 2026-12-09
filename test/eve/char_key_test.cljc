@@ -85,8 +85,9 @@
 
 (deftest char-hash-is-the-hamt-hash-of-its-key-bytes
   (testing "on ClojureScript, (hash char) is eve's hash of the char's
-            canonical key bytes — the fixture row's pinned hash (§5)"
-    #?(:cljs (is (= -396117810 (hash a-char))))))
+            canonical key bytes — the fixture row's pinned hash (§5; test/eve/fixtures/eve-bytes.edn's
+            #char row, the XXH3-128 fold since effaaead)"
+    #?(:cljs (is (= -1221631978 (hash a-char))))))
 
 (deftest char-key-bytes
   (testing "a char encodes as the char tag, a one-character string as a string"
