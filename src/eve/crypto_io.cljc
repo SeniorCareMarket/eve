@@ -64,14 +64,18 @@
       #?(:cljs (.subarray hb off (+ off n))
          :default (let [out (enc/make-bytes n)] (enc/arraycopy hb off out 0 n) out)))))
 
+(defn run-ints
+  "The n bytes of host byte array hb from off, as a vector of 0..255."
+  [#?(:clj ^bytes hb :default hb) off n]
+  (loop [i 0 v (transient [])]
+    (if (< i n)
+      (recur (inc i) (conj! v (bit-and (aget hb (+ off i)) 0xFF)))
+      (persistent! v))))
+
 (defn ints
   "x's bytes as a vector of 0..255 (the portable code's input)."
   [x where]
-  (let [r (run x where) #?(:clj ^bytes hb :default hb) (nth r 0) off (nth r 1) n (nth r 2)]
-    (loop [i 0 v (transient [])]
-      (if (< i n)
-        (recur (inc i) (conj! v (bit-and (aget hb (+ off i)) 0xFF)))
-        (persistent! v)))))
+  (let [r (run x where)] (run-ints (nth r 0) (nth r 1) (nth r 2))))
 
 (defn view
   "The binary of host byte array hb — a view, no copy (hb is the platform's fresh answer, held by nobody else). On

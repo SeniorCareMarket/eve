@@ -33,7 +33,9 @@
         (ser/bin? x) (let [c (.-c x) off (.-off x) n (.-n x)]
                        (if (binary? c)
                          (if (and (zero? off) (= n (count c))) c (vs.core/rt-bin-sub c off (+ off n)))
-                         (vb/of-ints (io/ints x where))))
+                         ;; a domain block's view: eve.bin's run copies it once; its length from the field (`count`
+                         ;; is not supported on eve.bin's Bin on VS, MEASURED 2026-12-09)
+                         (let [r (ser/bin-run x)] (vb/of-ints (io/run-ints (nth r 0) (nth r 1) n)))))
         (io/host-bytes? x) (vb/of-ints (io/ints x where))
         :else (io/refuse x where)))
 

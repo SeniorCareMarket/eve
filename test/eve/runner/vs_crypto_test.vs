@@ -17,7 +17,12 @@
             [vs.base.bin :as vb]))
 
 (defn- B "the eve binary of a vector of 0..255 (a view of one B1 binary)" [v] (let [b (vb/of-ints v)] (bin/view-bytes b 0 (count b))))
-(defn- V "binary x's bytes as a vector of 0..255" [x] (mapv (fn [i] (bin/ubyte x i)) (range (count x))))
+(defn- V
+  "binary x's bytes as a vector of 0..255 — its length read from the field: `count` is not supported on eve.bin's Bin
+   on VS (MEASURED 2026-12-09, this program's first run: every comparison threw \"count not supported on this type:
+   Bin\")"
+  [x]
+  (mapv (fn [i] (bin/ubyte x i)) (range (.-n x))))
 (def ^:private HEXV (zipmap (map str "0123456789abcdef") (range 16)))
 (defn- U "the bytes of a hex string, a vector" [s] (mapv (fn [[a b]] (+ (* 16 (HEXV (str a))) (HEXV (str b)))) (partition 2 s)))
 (defn- H "the bytes of a hex string, a binary" [s] (B (U s)))
