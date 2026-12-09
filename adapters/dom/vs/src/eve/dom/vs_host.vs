@@ -106,7 +106,7 @@
    :meta-of meta-of
    :undefined (fn [] nil)
    :undefined? (fn [_] false)
-   :array? (fn [x] (and (not (map? x)) (j/js-array? x)))
+   :array? (fn [x] (or (j/-js-arr-box? x) (and (not (map? x)) (j/js-array? x))))   ; a growable array is a tagged map (vs.cljs/array-of)
    :array-items (fn [x] (j/arr-items x))
    :make-array (fn [v] (j/array-of v))   ;; a page's array arrives as VS's JavaScript array: growable, backed by v
    :object? plain-object?
