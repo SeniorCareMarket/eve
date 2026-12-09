@@ -51,14 +51,14 @@
   "[host-bytes off n] of binary (or host byte array) x — its bytes where they lie; else the :not-binary refusal."
   [x where]
   (cond (ser/bin? x) (let [r (ser/bin-run x)] [(nth r 0) (nth r 1) (count x)])
-        (host-bytes? x) [x 0 (alength x)]
+        (host-bytes? x) [x 0 (alength #?(:clj ^bytes x :default x))]
         :else (refuse x where)))
 
 (defn whole
   "A host byte array of exactly x's bytes: the array x views when x covers all of it; on JavaScript a subarray (a
    view); else one copy."
   [x where]
-  (let [r (run x where) hb (nth r 0) off (nth r 1) n (nth r 2)]
+  (let [r (run x where) #?(:clj ^bytes hb :default hb) (nth r 0) off (nth r 1) n (nth r 2)]
     (if (and (zero? off) (== n (alength hb)))
       hb
       #?(:cljs (.subarray hb off (+ off n))
@@ -67,7 +67,7 @@
 (defn ints
   "x's bytes as a vector of 0..255 (the portable code's input)."
   [x where]
-  (let [r (run x where) hb (nth r 0) off (nth r 1) n (nth r 2)]
+  (let [r (run x where) #?(:clj ^bytes hb :default hb) (nth r 0) off (nth r 1) n (nth r 2)]
     (loop [i 0 v (transient [])]
       (if (< i n)
         (recur (inc i) (conj! v (bit-and (aget hb (+ off i)) 0xFF)))
@@ -77,7 +77,7 @@
   "The binary of host byte array hb — a view, no copy (hb is the platform's fresh answer, held by nobody else). On
    JavaScript a Node Buffer or a subarray is first re-viewed as a plain Uint8Array over the same memory (eve.bin reads
    a run in place only from its host type)."
-  [hb]
+  [#?(:clj ^bytes hb :default hb)]
   #?(:cljs (let [u (if (identical? (type hb) js/Uint8Array) hb (js/Uint8Array. (.-buffer hb) (.-byteOffset hb) (.-length hb)))]
              (ser/bin-view u 0 (.-length u)))
      :default (ser/bin-view hb 0 (alength hb))))

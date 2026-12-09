@@ -61,7 +61,7 @@
 (defn of-host
   "the binary of host byte array hb — a view of it, no copy: the caller hands hb over and never writes it again (an
    HTTP answer's body, eve.encoding's output, a fresh array built here)"
-  [hb]
+  [#?(:clj ^bytes hb :default hb)]
   (ser/bin-view hb 0 (alength hb)))
 
 (defn as-bin
@@ -74,7 +74,7 @@
    is the whole of it (no copy — the callee must not write it), else a fresh one (one copy)"
   [b]
   (need! b "host-bytes")
-  (let [r (ser/bin-run b) hb (nth r 0) off (nth r 1)]
+  (let [r (ser/bin-run b) #?(:clj ^bytes hb :default hb) (nth r 0) off (nth r 1)]
     (if (and (zero? off) (== (count b) (alength hb))) hb ((:->bytes (ser/bin-ops)) b))))
 
 (defn- fresh

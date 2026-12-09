@@ -271,8 +271,10 @@
   (let [b (clojure.core/byte-array 8)] (.putDouble (le-buffer b) 0 (double v)) b))
 
 (defn make-bytes
-  "n zeroed bytes (the host's byte array, as eve's codec holds bytes)."
-  [n]
+  "n zeroed bytes (the host's byte array, as eve's codec holds bytes). The arglist is tagged ^bytes (not the name: var
+   metadata is evaluated, and eve.host's bytes is a macro): every (let [out (make-bytes n)]) in eve's shared code is a
+   byte[] local, so its aset / aget / alength compile to the primitive calls, not reflection."
+  ^bytes [n]
   (clojure.core/byte-array (int n)))
 
 (defn bytes-of
