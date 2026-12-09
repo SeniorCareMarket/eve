@@ -37,12 +37,20 @@
             [eve.net.bytes :as b]
             [eve.net.codec :as codec]
             [eve.net.crypto :as ncrypto]
+            [eve.crypto-io :as io]
+            [eve.net.route :as route]
             [eve.net.sha256 :as sha]
             [eve.net.stand-in :refer [stand-in]]
+            [eve.net.xxh3 :as xxh3]
             ;; eve.host is required unconditionally (every host has one):
             ;; the :clje swap!/reset! shims below alias to it, and a #?@
             ;; splice in this ns's :require crashes clojerl's analyzer.
             [eve.host :as host]))
+
+(defn- sha-hex
+  "the independent model's SHA-256 hex of binary x (eve.net.sha256 computes over a vector of 0..255)"
+  [x]
+  (sha/sha256-hex (io/ints x "sha-hex")))
 
 (defn- area! [n] (println "AREA" n "OK") (flush))
 
@@ -124,9 +132,9 @@
 
 (deftest crypto-properties
   (is (= "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-         (sha/sha256-hex (b/utf8 ""))))
+         (sha-hex (b/utf8 ""))))
   (is (= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-         (sha/sha256-hex (b/utf8 "abc"))))
+         (sha-hex (b/utf8 "abc"))))
   (is (= "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
          (b/hex (ncrypto/hmac-sha256 (b/of-ints (repeat 20 11)) (b/utf8 "Hi There"))))
       "HMAC-SHA-256, RFC 4231 case 1")
@@ -144,11 +152,12 @@
                    :headers {"Authorization" "Bearer k"} :body "{\"atom_id\":\"a1\"}"})
     (is (= {} (na/deref ra)) "an empty network atom derefs to {}")
     (is (= {:n 1} (na/swap! ra assoc :n 1)))
-    (testing "the broker holds epoch 1 and the root key is the root blob's SHA-256"
+    (testing "the broker holds epoch 1 and the root key is the root blob's reference: the XXH3-128 of the whole blob
+              (its address), then the SHA-256 of its body (its seal) — THE V2 WIRE (WIRE.md §7)"
       (let [row (get-in @(:state s) [:atoms "a1"])
             blob (b/from-b64 (:root_blob row))]
         (is (= 1 (:epoch row)))
-        (is (= (sha/sha256-hex blob) (:root_key row)))))
+        (is (= (str (xxh3/xxh3-128-hex (io/ints blob "xxh3")) (sha-hex (route/body-of blob))) (:root_key row)))))
     (testing "a second client on the same broker reads the committed value"
       (let [ra2 (na/remote-atom net-cfg platform)]
         (is (= {:n 1} (na/deref ra2)))))

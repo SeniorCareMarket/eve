@@ -8,13 +8,21 @@
    the NetAtom type above the trunk atom contract."
   (:require [clojure.test :refer [deftest is testing]]
             [eve.net.atom :as a]
+            [eve.net.blobs :as blobs]
             [eve.net.bytes :as b]
             [eve.net.codec :as codec]
             [eve.net.graft :as graft]
+            [eve.net.route :as route]
             [eve.net.run :as r]
+            [eve.crypto-io :as io]
             [eve.net.sha256 :as sha]
             [eve.net.snapshot :as snap]
             [eve.net.stand-in :refer [stand-in]]))
+
+(defn- sha-hex
+  "the independent model's SHA-256 hex of binary x (eve.net.sha256 computes over a vector of 0..255)"
+  [x]
+  (sha/sha256-hex (io/ints x "sha-hex")))
 
 (def ^:private cfg {:endpoint "https://broker.example" :domain-id "d1" :atom-id "a1" :api-key "k"})
 
@@ -27,19 +35,24 @@
     [ra s p]))
 
 (defn- puts [s] (map second (filter (fn [e] (= "PUT" (first e))) @(:log s))))
-(defn- block-keys "the keys of the blocks a collection is cut into" [v] (set (keys (:blocks (codec/encode v)))))
-(defn- root-key [ra] (:root-key @(.-state ra)))
+;; THE V2 WIRE (WIRE.md §7, 2026-12-07): the store keeps a blob under its ADDRESS (XXH3-128 of the whole blob); a
+;; block is named by its SEAL (SHA-256 of its body), a root or graft by its REFERENCE (address ‖ seal). Uploads and
+;; retired keys are addresses; a graft's lists are seals.
+(defn- block-keys "the seals of the blocks a collection is cut into" [v] (set (keys (:blocks (codec/encode v)))))
+(defn- addresses "the store addresses the handle's route index holds for seals" [ra seals]
+  (set (map (fn [sl] (or (blobs/address-of (.-cfg ra) sl) (str "no-route:" sl))) seals)))
+(defn- root-key "the current root's reference" [ra] (:root-key @(.-state ra)))
 (defn- graft-key
-  "the graft the atom's current root was written with: a swap supersedes it with its root, so it retires beside the
-   old root blob (JOURNAL-AND-NTM.md §5 D3: before, every graft leaked)"
+  "the reference of the graft the atom's current root was written with: a swap supersedes it with its root, so it
+   retires beside the old root blob (JOURNAL-AND-NTM.md §5 D3: before, every graft leaked)"
   [s] (get-in @(:state s) [:atoms "a1" :graft_sha]))
 
 (defn- swap-graft
-  "the uploaded key whose bytes are this swap's graft — the GRFT V3 record naming old-root → new-root —
-   or nil when no uploaded key decodes as that graft"
+  "the uploaded address whose blob is this swap's graft — the GRFT V3 record naming old-root → new-root (their seals)
+   — or nil when no uploaded blob's body decodes as that graft"
   [s uploaded old-root new-root]
-  (first (filter (fn [k] (try (let [g (graft/decode (get @(:store s) k))]
-                                (and (= old-root (:old-root g)) (= new-root (:new-root g))))
+  (first (filter (fn [k] (try (let [g (graft/decode (route/body-of (get @(:store s) k)))]
+                                (and (= (route/ref-seal old-root) (:old-root g)) (= (route/ref-seal new-root) (:new-root g))))
                               (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) _ false)))
                  uploaded)))
 
@@ -56,14 +69,14 @@
               retired (set (get-in @(:state s) [:atoms "a1" :retired]))
               new-root (root-key ra)
               gk (swap-graft s uploaded old-root new-root)
-              g (graft/decode (get @(:store s) gk))]
+              g (graft/decode (route/body-of (get @(:store s) gk)))]
           (is (some? gk) "one of the uploads is this swap's graft, naming old-root → new-root")
           (is (= (block-keys [20]) (set (:blobs g))) "the graft names the changed path's blocks as this swap's upload")
           (is (= (block-keys [20]) (set (:branch g))) "its branch: the new side's blocks entered down the changed path")
           (is (= (block-keys [2]) (set (:retired g))) "its retired: the old side's")
-          (is (= (into #{new-root gk} (block-keys [20])) uploaded)
+          (is (= (into #{(route/ref-address new-root) gk} (addresses ra (block-keys [20]))) uploaded)
               "the changed path's blocks, the new root blob and the graft — nothing else is PUT")
-          (is (= (into #{old-root old-graft} (block-keys [2])) retired)
+          (is (= (into #{(route/ref-address old-root) (route/ref-address old-graft)} (addresses ra (block-keys [2]))) retired)
               "exactly the old root, its graft and the replaced blocks retire; unchanged entries' blocks stay")
           (is (= {:a [1] :b [20] :c [3]} (a/deref (a/remote-atom cfg (.-platform ra))))
               "and the value reads back whole, from a fresh handle")))))
@@ -90,9 +103,9 @@
               new-root (root-key ra)
               gk (swap-graft s uploaded old-root new-root)]
           (is (some? gk) "one of the uploads is this swap's graft")
-          (is (= #{new-root gk} uploaded)
+          (is (= #{(route/ref-address new-root) gk} uploaded)
               "no block exists to PUT — the new root blob and the graft are the whole upload")
-          (is (= #{old-root old-graft} retired) "only the old root (and its graft) retires")
+          (is (= #{(route/ref-address old-root) (route/ref-address old-graft)} retired) "only the old root (and its graft) retires")
           (is (= {:a 1 :b 20 :c 3} (a/deref (a/remote-atom cfg (.-platform ra))))
               "and the value reads back whole, from a fresh handle")))))
   (testing "a block another entry still holds is neither uploaded again nor retired: the tally counts holders"
@@ -107,25 +120,27 @@
               new-root (root-key ra)
               gk (swap-graft s uploaded old-root new-root)]
           (is (some? gk) "one of the uploads is this swap's graft")
-          (is (= #{new-root gk} uploaded)
+          (is (= #{(route/ref-address new-root) gk} uploaded)
               "[9]'s blocks are in the store already (the HEAD dedup) — the root and the graft only")
-          (is (= (into #{old-root old-graft} (block-keys [2])) retired)
+          (is (= (into #{(route/ref-address old-root) (route/ref-address old-graft)} (addresses ra (block-keys [2]))) retired)
               "the old root and the blocks whose holders fell to zero retire"))
         (let [old-root (root-key ra)
               old-graft (graft-key s)]
           (a/swap! ra dissoc :a)
-          (is (= #{old-root old-graft} (set (get-in @(:state s) [:atoms "a1" :retired])))
+          (is (= #{(route/ref-address old-root) (route/ref-address old-graft)} (set (get-in @(:state s) [:atoms "a1" :retired])))
               ":b still holds [9]: dropping :a retires no block"))))))
 
 (deftest a-non-canonical-tree-is-refused
   (let [[_ s p] (setup)
         kb (snap/trunk-bytes :x)
-        blob-of (fn [k] (snap/frame [[kb (snap/slot k)]]))
+        ;; a v2 root blob: the VSNP body and its route trailer (one route, the entry's tree: its blocks are all in the
+        ;; cache handed in, so the address is never fetched)
+        blob-of (fn [k] (route/blob (snap/frame [[kb (snap/slot k)]]) [(apply str (repeat 32 "0"))]))
         {:keys [root blocks]} (codec/encode [1 2])
         img (get blocks root)
         ;; the vector root with its count off by one: decodes as blocks, is not the image the codec writes for it
         bad (b/join [(b/slice img 0 1) (b/of-ints [3]) (b/slice img 2 (b/bcount img))])
-        bk (sha/sha256-hex bad)]
+        bk (sha-hex bad)]
     (testing "the canonical tree decodes"
       (is (= {:x [1 2]} (:value (r/run p (a/value-step cfg (blob-of root) blocks))))))
     (testing "a tree in another form is refused :non-canonical"

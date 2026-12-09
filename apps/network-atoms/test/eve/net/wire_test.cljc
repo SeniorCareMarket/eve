@@ -10,6 +10,7 @@
             [eve.net.bytes :as b]
             [eve.net.codec :as codec]
             [eve.net.json :as json]
+            [eve.crypto-io :as io]
             [eve.net.sha256 :as sha]
             [eve.net.snapshot :as snap]
             [eve.net.run :as r]
@@ -17,6 +18,11 @@
             [eve.net.blobs :as blobs]
             [eve.net.route :as route]
             [eve.net.stand-in :refer [stand-in STORE]]))
+
+(defn- sha-hex
+  "the independent model's SHA-256 hex of binary x (eve.net.sha256 computes over a vector of 0..255)"
+  [x]
+  (sha/sha256-hex (io/ints x "sha-hex")))
 
 (def ^:private cfg {:endpoint "https://broker.example" :domain-id "d1" :atom-id "a1" :api-key "k"})
 
@@ -95,7 +101,7 @@
         cfg (blobs/with-routes cfg)
         v {:user "ada" :scores [1 2 3 4294967296] :tags #{"x" :y} :nested {:deep [2.5 nil true]} :log '(1 2)}
         img (snap/trunk-bytes v)
-        root (sha/sha256-hex img)
+        root (sha-hex img)
         blocks {root img}
         stored (route/blob img [])
         addr (route/address-hex stored)]
@@ -186,9 +192,14 @@
         (is (= blobs/PARALLEL (count (first heads))) "a full batch")
         (is (every? (fn [b] (<= (count b) blobs/PARALLEL)) @batches) "never wider than PARALLEL"))
       (reset! batches [])
-      (let [got (r/run p (blobs/fetch-blocks cfg (keys blocks)))]
+      (let [got (r/run p (blobs/fetch-blocks cfg (keys blocks)))
+            ;; a round's read URLs are presigned in one requests step too (blobs' get-round, the read-URL cache): its
+            ;; batch is the presign calls (POST), apart from the GETs
+            gets (filter (fn [b] (= "GET" (first b))) @batches)]
         (is (= v (codec/decode root set-root? got)))
-        (is (= (count (remove (fn [k] (blobs/inline-of cfg k)) (keys blocks))) (reduce + (map count @batches)))
+        (is (= (count (remove (fn [k] (blobs/inline-of cfg k)) (keys blocks))) (reduce + (map count gets)))
             "a GET for every block its parent does not carry inline (WIRE.md §7 kind 5)")
-        (is (< (reduce + (map count @batches)) (count blocks)) "the small strings came inside their parent")
-        (is (every? (fn [b] (every? #{"GET"} b)) @batches) "GETs only")))))
+        (is (< (reduce + (map count gets)) (count blocks)) "the small strings came inside their parent")
+        (is (every? (fn [b] (or (every? #{"GET"} b) (every? #{"POST"} b))) @batches)
+            "a batch is GETs only, or the round's presign calls only")
+        (is (every? (fn [b] (<= (count b) blobs/PARALLEL)) gets) "never wider than PARALLEL")))))

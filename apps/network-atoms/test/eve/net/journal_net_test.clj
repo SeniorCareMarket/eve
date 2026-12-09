@@ -19,6 +19,7 @@
             [eve.net.graft :as graft]
             [eve.net.json :as json]
             [eve.net.platform :as platform]
+            [eve.net.route :as route]
             [eve.net.run :as r]
             [eve.net.snapshot :as snap]
             [eve.net.wire :as wire]
@@ -123,6 +124,14 @@
 
 (defn store-keys [net] (set (remove (fn [n] (str/ends-with? n ".tmp")) (map (fn [^java.io.File f] (.getName f)) (.listFiles (io/file (:dir net) "store"))))))
 
+(defn store-seals
+  "{seal address} of the blobs the store holds. THE V2 WIRE (WIRE.md §7, 2026-12-07): a blob is stored under its
+   ADDRESS (XXH3-128 of the whole blob, the store's file name) and names a block by its SEAL (SHA-256 of its body) —
+   the key a fetched tree's blocks are cached under, and a root's or graft's reference's second half"
+  [net]
+  (into {} (map (fn [a] [(route/seal-hex (route/sealed (route/parts (b/from-b64 (slurp (io/file (:dir net) "store" a)))))) a]))
+        (store-keys net)))
+
 (defn row [net aid]
   (let [dr (r/run (plat) (wire/deref-atom (cfg-of net aid)))]
     (r/run (plat) (wire/release-reader (cfg-of net aid) (:lease-id dr)))
@@ -214,9 +223,12 @@
       (testing "J3: after J1 the store holds exactly the blocks the root reaches, its root and graft blobs, and the retired
                 keys not yet collected"
         (let [reach (set (keys blocks))
-              live (conj reach (:root-key dr) (:graft-sha dr))
-              queued (set (get (broker-state net) "retiring"))
-              held (store-keys net)
+              ;; by seal: the blocks' cache keys, the root's and the graft's references' seals; the queue's addresses
+              live (conj reach (route/ref-seal (:root-key dr)) (route/ref-seal (:graft-sha dr)))
+              by-seal (store-seals net)
+              queued-addrs (set (get (broker-state net) "retiring"))
+              queued (set (keep (fn [[sl a]] (when (contains? queued-addrs a) sl)) by-seal))
+              held (set (keys by-seal))
               leaked (set/difference held live queued)
               missing (set/difference live held)
               ok (and (empty? leaked) (empty? missing))]
@@ -247,11 +259,11 @@
         new-reach (set (keys (:blocks now-tree)))
         only-old (set/difference old-reach new-reach)
         walk (try {:value (:value (fetch-tree net aid old-blob))} (catch Exception e {:error (ex-message e)}))
-        held-store (store-keys net)
+        held-store (set (keys (store-seals net)))
         kept-under-lease (set/subset? only-old held-store)
         _ (r/run (plat) (wire/release-reader cfg (:lease-id held)))
         _ (row net aid)                                       ;; a request: the broker's tick collects what is now free
-        after (store-keys net)
+        after (set (keys (store-seals net)))
         collected (set/difference only-old after)]
     (try
       (let [ok (and (every? #{0} exits) (nil? (:error walk)) (= 30 (:n (:value now-tree))) (= 0 (:n (:value walk)))
@@ -309,14 +321,16 @@
                  imgs (merge (:blocks oldt) (:blocks newt))
                  kids (fn [k] (if-let [i (get imgs k)] (codec/child-keys i) []))
                  [b r] (pruned-diff kids (snap/root-keys (:root-blob before)) (snap/root-keys (:root-blob after)))
-                 gblob (get (r/run (plat) (eve.net.blobs/fetch-blocks cfg [(:graft-sha after)])) (:graft-sha after))
-                 g (graft/decode gblob)
+                 ;; the graft is fetched by its reference (address ‖ seal): its body is the GRFT record
+                 gbody (get (r/run (plat) (eve.net.blobs/fetch-refs cfg [(:graft-sha after)] (fn [_] []))) (:graft-sha after))
+                 g (graft/decode gbody)
                  ro (set (keys (:blocks oldt))) rn (set (keys (:blocks newt)))]
              {:swap nm
               :branch= (= b (set (:branch ls)) (set (:branch g)))
               :retired= (= r (set (:retired ls)) (set (:retired g)))
-              :roots= (and (= (:new-root g) (:root-key after))
-                           (= (:old-root g) (or (:root-key before) (apply str (repeat 64 "0")))))
+              ;; a graft names its roots by seal; the row names them by reference
+              :roots= (and (= (:new-root g) (route/ref-seal (:root-key after)))
+                           (= (:old-root g) (if (:root-key before) (route/ref-seal (:root-key before)) (apply str (repeat 64 "0")))))
               :reclaimed=tally (= (set (:reclaimed ls)) (set/difference ro rn))
               :new-in-branch (set/subset? (set/difference rn ro) b)
               :gone-in-retired (set/subset? (set/difference ro rn) r)
@@ -450,11 +464,14 @@
               _ (na/release! ra)
               dr (row net "j7a")
               blk (first (sort (keys (:blocks (fetch-tree net "j7a" (:root-blob dr))))))
-              ;; a hostile writer PUTs other bytes under the block's key (the store, like S3, stores what it is sent)
-              put! (fn [bs] (let [u (get (r/run (plat) (wire/presign cfg-a :write [blk])) blk)]
+              ;; the block's blob is stored under its address (the v2 wire): the store file a hostile writer overwrites
+              addr (get (store-seals net) blk)
+              ;; a hostile writer PUTs other bytes under the block's address (the store, like S3, stores what it is sent)
+              put! (fn [bs] (let [u (get (r/run (plat) (wire/presign cfg-a :write [addr])) addr)]
                               (:status (http/request {:method "PUT" :url u :headers {} :body (b/to-b64 bs) :body-as :b64}))))
-              good (b/from-b64 (slurp (io/file dir "store" blk)))
-              torn (assoc (vec good) (dec (count good)) (bit-xor 1 (nth good (dec (count good)))))
+              good (b/from-b64 (slurp (io/file dir "store" addr)))
+              last-i (dec (b/bcount good))
+              torn (b/generate (b/bcount good) (fn [i] (if (= i last-i) (bit-xor 1 (b/ubyte good i)) (b/ubyte good i))))
               put-status (put! torn)
               rs (readers-of net "j7a")
               ok (and (= 200 put-status)
