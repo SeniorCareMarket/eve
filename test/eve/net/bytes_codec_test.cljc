@@ -61,6 +61,7 @@
     (is (= (b/of-ints [0x12 0x34 0x56 0x78]) (b/u32be 0x12345678)))
     (is (= (b/of-ints [0xEE 0xEF]) (b/xor-byte (b/of-ints [0 1]) 0xEE)))
     (is (b/all-zero? (b/zeros 5)))
+    (is (= (b/of-ints [0 2 4 6]) (b/generate 4 (fn [i] (* 2 i)))))
     (is (not (b/all-zero? x)))
     (is (= "héllo" (b/utf8->str (b/slice (b/join [(b/of-ints [0]) (b/utf8 "héllo")]) 1 7))) "utf8 of a view"))
   (testing "a slice is a view of the same chunk, never a copy"

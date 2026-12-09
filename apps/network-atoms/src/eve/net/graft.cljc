@@ -55,9 +55,9 @@
 
 (defn bloom "a 512-byte Bloom with the SHAs (64 hex) added, a binary" [shas]
   (let [on (set (mapcat positions shas))]
-    (b/of-ints (map (fn [byte-i] (reduce (fn [acc bit] (if (contains? on (+ (* 8 byte-i) bit)) (+ acc (nth [1 2 4 8 16 32 64 128] bit)) acc))
-                                         0 (range 8)))
-                    (range BLOOM-BYTES)))))
+    (b/generate BLOOM-BYTES
+                (fn [byte-i] (reduce (fn [acc bit] (if (contains? on (+ (* 8 byte-i) bit)) (+ acc (nth [1 2 4 8 16 32 64 128] bit)) acc))
+                                     0 (range 8))))))
 
 (defn might-contain? "may the Bloom (a binary) hold the SHA — all four of its bits set" [bl sha-hex]
   (every? (fn [h] (odd? (quot (b/ubyte bl (quot h 8)) (nth [1 2 4 8 16 32 64 128] (mod h 8))))) (positions sha-hex)))

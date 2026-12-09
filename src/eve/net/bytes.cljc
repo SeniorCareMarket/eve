@@ -11,6 +11,7 @@
      (join [b …])             one binary, one copy             (slice b from to)       a view, no copy
      (ubyte b i) (bcount b)   a byte 0..255, the length        (bin? x)                is x a binary
      (of-ints [x …])          a binary of literal bytes — constants and tests only, never a blob path
+     (generate n f)           a binary of n computed bytes, byte i (f i): one fresh array, no sequence of bytes
      (of-host hb) (host-bytes b)  the edges: a host byte array handed in becomes a binary (no copy: the caller hands
                               it over); a binary handed out to a host call is its host byte array (no copy when the
                               binary views a whole array, else one)
@@ -86,6 +87,13 @@
   [xs]
   (let [xs (vec xs) n (count xs) out (e/make-bytes n)]
     (loop [i 0] (when (< i n) (aset out i (unchecked-byte (nth xs i))) (recur (inc i))))
+    (fresh out n)))
+
+(defn generate
+  "a binary of n bytes, byte i (f i) (0..255) — built in one fresh host array (a Bloom, a header computed byte by byte)"
+  [n f]
+  (let [out (e/make-bytes n)]
+    (loop [i 0] (when (< i n) (aset out i (unchecked-byte (f i))) (recur (inc i))))
     (fresh out n)))
 
 (defn zeros "a binary of n zero bytes (a fresh array: the host's allocation, never a reused block)" [n]
