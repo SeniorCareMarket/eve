@@ -70,6 +70,14 @@
           (is (seq (:branch g)))
           (is (every? (fn [k] (contains? stored (addr k))) (:branch g))))))))
 
+;; the blocks of the values xs a reader GETs: all but the small value children a packed parent carries inline
+;; (eve.net.route kind 5: a value block of at most INLINE-MAX bytes — each here has a parent)
+(defn- fetched [xs]
+  (count (into #{} (comp (mapcat (fn [x] (:blocks (codec/encode x))))
+                         (remove (fn [[_ body]] (and (<= (count body) route/INLINE-MAX) (= :value (codec/block-kind body)))))
+                         (map first))
+               xs)))
+
 (deftest the-skeleton-rides-the-cas-the-deref-and-the-push
   (let [[ra s p] (setup)]
     (a/reset! ra {:users users :msgs msgs :n 1})
@@ -95,15 +103,15 @@
           (testing "and its deref fetches only what the skeleton did not hold"
             (let [g1 (gets s)
                   v (a/deref peer)
-                  total (count (set (mapcat (fn [x] (keys (:blocks (codec/encode x)))) [users msgs])))]
+                  total (fetched [users msgs])]
               (is (= (get users "u500") (get (:users v) "u500")))
-              (is (= (- total (count skel)) (- (gets s) g1)) "every other block once")))))
+              (is (= (- total (count skel)) (- (gets s) g1)) "every other block once (none carried inline)")))))
       (testing "a fresh deref: the skeleton first, then the tree level by level, every block once"
         (let [g0 (gets s)
               v (a/deref (a/remote-atom cfg p))
-              total (count (set (mapcat (fn [x] (keys (:blocks (codec/encode x)))) [users msgs])))]
+              total (fetched [users msgs])]
           (is (= (nth msgs 500) (nth (:msgs v) 500)))
-          (is (= total (- (gets s) g0)) "eve's own read: the whole tree, each block one GET"))))))
+          (is (= total (- (gets s) g0)) "eve's own read: the whole tree, each block one GET but those a packed parent carried"))))))
 
 (deftest an-old-reference-restarts-at-genesis
   (let [[ra s p] (setup)

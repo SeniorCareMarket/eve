@@ -12,11 +12,13 @@
             [eve.net.codec :as codec]
             [eve.net.sha256 :as sha]
             [eve.net.snapshot :as snap]
+            [eve.net.blobs :as blobs]
             [eve.net.route :as route]
             [eve.net.stand-in :refer [stand-in]]))
 
-(defn- routed "{seal {:address :blob}} of a whole encode's blocks ({seal body}): the blobs the store holds for them" [blocks]
-  (route/route-all blocks codec/child-keys (fn [_] nil)))
+(defn- routed "{seal {:address :blob}} of a whole encode's blocks ({seal body}): the blobs the store holds for them, routed
+   as the writer routes them (eve.net.blobs: a small value child carried inline by its packed parent, kind 5)" [blocks]
+  (blobs/route-blocks! (blobs/with-routes {}) blocks))
 
 (def ^:private cfg {:endpoint "https://broker.example" :domain-id "d1" :atom-id "a1" :api-key "k"})
 

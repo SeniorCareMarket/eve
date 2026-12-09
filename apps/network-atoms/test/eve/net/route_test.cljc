@@ -220,3 +220,49 @@
                           :headers {"Authorization" "Bearer k"} :body "{\"atom_id\":\"a1\"}"})
           (a/reset! (a/remote-atom cfg p2) {:m {:s HONEST}})
           (is (= {:m {:s HONEST}} (a/deref (a/remote-atom cfg p2)))))))))
+
+;; ── the packed block (kind 5, WIRE.md §7) ─────────────────────────────────────────────────────────────────────────
+
+(deftest a-packed-block-carries-its-small-values-inline
+  (let [a1 "000102030405060708090a0b0c0d0e0f"
+        a2 "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+        ib [9 8 7]
+        bl (route/packed-blob [1 2 3] [{:address a1} {:address a2 :inline ib}])
+        p (route/parts bl)]
+    (testing "body ‖ entries ‖ entries-len u32 ‖ count u32 ‖ 5"
+      (is (= 5 (peek (vec bl))))
+      (is (= [1 2 3] (:body p)))
+      (is (= [a1 a2] (:routes p)))
+      (is (= {1 ib} (:inline p))))
+    (testing "with no inline entry it is the kind-2 blob"
+      (is (= (route/blob [1 2 3] [a1]) (route/packed-blob [1 2 3] [{:address a1}]))))
+    (testing "an inline entry keeps its route, and its bytes are believed only against the seal its parent names"
+      (let [s0 "aa" s1 (b/hex (route/seal ib))]
+        (is (= [[s0 a1] [s1 a2]] (route/learned [s0 s1] (:routes p))))
+        (is (= {s1 ib} (route/learned-inline [s0 s1] (:inline p))))
+        (is (= :seal-mismatch (type-of (fn [] (route/learned-inline [s0 (b/hex (route/seal [1]))] (:inline p))))))))))
+
+(deftest a-network-atom-stores-small-strings-inside-their-parent
+  (let [s (stand-in {})
+        cfg {:endpoint "https://broker.example" :domain-id "d1" :atom-id "a1" :api-key "k"}
+        p {:request (:request s) :sleep (fn [_] nil) :now-ms (fn [] 1700000000000) :seed 7}
+        v {:m {:author "alice" :text "hello" :long (apply str (repeat 300 "z"))}}
+        _ ((:request s) {:method "POST" :url "https://broker.example/v1/domains/d1/atoms/a1/create"
+                         :headers {"Authorization" "Bearer k"} :body "{\"atom_id\":\"a1\"}"})
+        w (a/remote-atom cfg p)]
+    (a/reset! w v)
+    (let [blobs (vals @(:store s))
+          kinds (frequencies (map (fn [bl] (peek (vec bl))) blobs))
+          values (filter (fn [bl] (= :value (codec/block-kind (route/body-of bl)))) blobs)]
+      (testing "the short strings ride inline in a kind-5 parent, and every string keeps its own blob (its route)"
+        (is (pos? (get kinds 5 0)))
+        (is (= 3 (count values)))))
+    (testing "a fresh reader gets the value back, the two short strings from their parent (its inline index), not a GET"
+      (let [r (a/remote-atom cfg p)]
+        (is (= v (a/deref r)))
+        (is (= #{"alice" "hello"} (set (map (fn [[_ bs]] (b/utf8->str (subvec (vec bs) 24))) @(:inline (.-cfg r))))))))
+    (testing "a swap that keeps the inline children (a sibling changes) carries them again, readable after"
+      (a/swap! w assoc-in [:m :n] 1)
+      (is (= (assoc-in v [:m :n] 1) (a/deref (a/remote-atom cfg p))))
+      (a/swap! w assoc :top "t")
+      (is (= (-> v (assoc-in [:m :n] 1) (assoc :top "t")) (a/deref (a/remote-atom cfg p)))))))

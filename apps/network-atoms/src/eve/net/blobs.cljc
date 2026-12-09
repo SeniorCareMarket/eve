@@ -29,8 +29,23 @@
 
 ;; ── the route index: seal → address ──────────────────────────────────────────────────────────────────────────────
 
-(defn with-routes "cfg with a route index (:routes, an atom {seal-hex address-hex}) when it has none" [cfg]
-  (if (:routes cfg) cfg (assoc cfg :routes (atom {}))))
+(defn with-routes
+  "cfg with a route index (:routes, an atom {seal-hex address-hex}) and an inline index (:inline, an atom {seal-hex
+   bytes}: the small value children a packed parent carried, eve.net.route kind 5) when it has none"
+  [cfg]
+  (cond-> cfg
+    (not (:routes cfg)) (assoc :routes (atom {}))
+    (not (:inline cfg)) (assoc :inline (atom {}))))
+
+(defn- inline-index [cfg] (:inline cfg))
+
+(defn learn-inline! "the {seal bytes} added to cfg's inline index" [cfg m]
+  (when-let [ix (inline-index cfg)]
+    (when (seq m) (swap! ix merge m)))
+  nil)
+
+(defn inline-of "the bytes cfg's inline index holds for a seal (a value child its parent carried), or nil" [cfg seal]
+  (when-let [ix (inline-index cfg)] (get @ix seal)))
 
 (defn- index "cfg's route index, or nil (a config with none learns nothing and routes nothing)" [cfg] (:routes cfg))
 
@@ -76,6 +91,9 @@
   [blocks]
   (into {} (keep (fn [[s img]] (when-let [at (codec/attestation img)] [s (codec/attest-band at)]))) blocks))
 
+(defn- inline-body? "is a block body one a packed parent carries inline: a value block of at most INLINE-MAX bytes" [body]
+  (and (<= (count body) route/INLINE-MAX) (= :value (codec/block-kind body))))
+
 (defn route-blocks!
   "{seal {:address :blob}} of the tree blocks ({seal body}: collection and value blocks, their seals named by
    eve.net.codec/child-keys) routed bottom-up — a child outside them by cfg's route index — and learned. bands ({seal
@@ -83,8 +101,12 @@
    (eve.net.route kind 4, its band beside its image, its seal the record's digest)"
   ([cfg blocks] (route-blocks! cfg blocks {}))
   ([cfg blocks bands]
-   (let [rs (route/route-all blocks codec/child-keys (fn [s] (address-of cfg s)) (merge (meta-bands blocks) bands))]
+   (let [rs (route/route-all blocks codec/child-keys (fn [s] (address-of cfg s)) (merge (meta-bands blocks) bands)
+                             {:inline? (fn [_s body] (inline-body? body))
+                              :inline-of (fn [s] (inline-of cfg s))})]
      (learn! cfg (map (fn [[s {:keys [address]}]] [s address]) rs))
+     ;; the small values a parent carried inline, remembered: a later swap that keeps one carries it inline again
+     (learn-inline! cfg (into {} (filter (fn [[_ body]] (inline-body? body))) blocks))
      rs)))
 
 (def PARALLEL "requests sent together — 32 at a time" 32)
@@ -123,7 +145,9 @@
         sealed (route/sealed p)]
     (when-not (route/seal-ok? k sealed)
       (throw (ex-info (str "blob hash mismatch: asked for " k ", received " (route/seal-hex sealed)) {:sha k :type :seal-mismatch})))
-    (learn! cfg (route/learned (kids (:body p)) (:routes p)))
+    (let [ks (kids (:body p))]
+      (learn! cfg (route/learned ks (:routes p)))
+      (when (seq (:inline p)) (learn-inline! cfg (route/learned-inline ks (:inline p)))))
     p))
 
 (defn- believe
@@ -154,20 +178,22 @@
    band)"
   [cfg ks]
   (let [ks (vec (distinct ks))
-        addr (into {} (map (fn [k] [k (route-of! cfg k)])) ks)]
+        inl (into {} (keep (fn [k] (when-let [bs (inline-of cfg k)] [k bs]))) ks)
+        addr (into {} (keep (fn [k] (when-not (contains? inl k) [k (route-of! cfg k)]))) ks)]
     (r/fmap (get-addresses cfg (vals addr))
-            (fn [blobs] (into {} (map (fn [k] [k (believe cfg k (get blobs (get addr k)) codec/child-keys)])) ks)))))
+            (fn [blobs] (into inl (map (fn [[k a]] [k (believe cfg k (get blobs a) codec/child-keys)])) addr)))))
 
 (defn fetch-block-parts
   "{seal {:body :band}} of every seal — fetch-blocks' routes and checks, a record's band beside its image (:band nil at
    every other kind): what an adopt of a record needs (its digest covers the band)"
   [cfg ks]
   (let [ks (vec (distinct ks))
-        addr (into {} (map (fn [k] [k (route-of! cfg k)])) ks)]
+        inl (into {} (keep (fn [k] (when-let [bs (inline-of cfg k)] [k {:body bs :band nil}]))) ks)
+        addr (into {} (keep (fn [k] (when-not (contains? inl k) [k (route-of! cfg k)]))) ks)]
     (r/fmap (get-addresses cfg (vals addr))
-            (fn [blobs] (into {} (map (fn [k] [k (select-keys (believe-parts cfg k (get blobs (get addr k)) codec/child-keys)
-                                                               [:body :band])]))
-                              ks)))))
+            (fn [blobs] (into inl (map (fn [[k a]] [k (select-keys (believe-parts cfg k (get blobs a) codec/child-keys)
+                                                                    [:body :band])]))
+                              addr)))))
 
 (defn fetch-refs
   "{reference body} of every reference (a root key, a graft key: address ‖ seal) — GET by its address and believed only

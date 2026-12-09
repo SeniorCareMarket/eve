@@ -43,6 +43,8 @@
 (def HEADER "a stamped root's own header, in bytes (ExtCID v3 EXTCID_OWN)" 256)
 (def RECORD "the kind byte of a record: its attested band follows its image" 4)
 (def BAND "a record's attested band, in bytes (ExtCID v3 EXTCID_ATTEST_SIZE: own header bytes 64..191)" 128)
+(def PACKED "the kind byte of a packed block: its small value children inline in its trailer (WIRE.md §7)" 5)
+(def INLINE-MAX "a value child of at most this many canonical bytes rides inline in a packed block, always" 256)
 (def ADDR "an address's bytes" 16)
 (def SEAL "a seal's bytes" 32)
 
@@ -103,15 +105,57 @@
     (throw (ex-info (str "route: a record's band is " BAND " bytes, not " (count band)) {:type :bad-band :len (count band)})))
   (b/join (concat [(vec image) (vec band)] (map b/unhex addrs) [(b/u32le (count addrs)) [RECORD]])))
 
+(defn packed-blob
+  "the stored blob of a block body whose distinct seals (first-appearance order) are entries, each {:address hex} (a
+   route) or {:address hex :inline bytes} (a value child's route and its canonical bytes): body ‖ entries ‖ entries-len
+   u32 ‖ count u32 ‖ 5, an entry `00 ‖ address` or `01 ‖ address ‖ len u32 ‖ bytes`. With no inline entry it is the
+   kind-2 blob (blob)"
+  [body entries]
+  (if (not-any? :inline entries)
+    (blob body (mapv :address entries))
+    (let [es (b/join (map (fn [e] (if-let [bs (:inline e)]
+                                    (b/join [[1] (b/unhex (:address e)) (b/u32le (count bs)) (vec bs)])
+                                    (b/join [[0] (b/unhex (:address e))])))
+                          entries))]
+      (b/join [(vec body) es (b/u32le (count es)) (b/u32le (count entries)) [PACKED]]))))
+
+(defn- packed-parts
+  "{:kind 5 :body :routes :inline} of a packed blob: :routes one address hex per entry, :inline {entry-index bytes}"
+  [v n]
+  (when (< n 9) (throw (ex-info "route: a packed trailer in a short blob" {:type :bad-trailer :len n})))
+  (let [k (b/read-u32le v (- n 5))
+        elen (b/read-u32le v (- n 9))
+        es (- n 9 elen)
+        bad (fn [] (throw (ex-info (str "route: a packed trailer of " k " entries in " elen " bytes") {:type :bad-trailer :len n :count k})))]
+    (when (neg? es) (bad))
+    (loop [i 0 p es routes [] inline {}]
+      (if (= i k)
+        (do (when-not (= p (- n 9)) (bad))
+            {:kind PACKED :header nil :band nil :body (subvec v 0 es) :routes routes :inline inline})
+        (let [tag (if (< p (- n 9)) (nth v p) (bad))]
+          (cond
+            (= tag 0) (let [e (+ p 1 ADDR)]
+                        (when (> e (- n 9)) (bad))
+                        (recur (inc i) e (conj routes (b/hex (subvec v (inc p) e))) inline))
+            (= tag 1) (let [a (+ p 1 ADDR)
+                            len (if (<= (+ a 4) (- n 9)) (b/read-u32le v a) (bad))
+                            e (+ a 4 len)]
+                        (when (or (> e (- n 9)) (> len INLINE-MAX)) (bad))
+                        (recur (inc i) e (conj routes (b/hex (subvec v (inc p) a))) (assoc inline i (subvec v (+ a 4) e))))
+            :else (bad)))))))
+
 (defn parts
-  "{:kind :header :body :band :routes} of a stored blob, by its kind byte — :header a stamped root's (kind 3), :band a
-   record's (kind 4), each nil at the other kinds; :body the image alone at kind 4. Throws ex-info {:type :old-format}
-   for bytes that do not end in a v2 trailer (a v1 blob, or none)"
+  "{:kind :header :body :band :routes :inline} of a stored blob, by its kind byte — :header a stamped root's (kind 3),
+   :band a record's (kind 4), each nil at the other kinds; :body the image alone at kind 4; at kind 5 (a packed block)
+   :inline {entry-index bytes} beside the routes. Throws ex-info {:type :old-format} for
+   bytes that do not end in a v2 trailer (a v1 blob, or none)"
   [bs]
   (let [v (vec bs) n (count v) kind (when (pos? n) (nth v (dec n)))]
-    (when (or (< n 5) (not (contains? #{VERSION STAMPED RECORD} kind)))
+    (when (or (< n 5) (not (contains? #{VERSION STAMPED RECORD PACKED} kind)))
       (throw (ex-info "route: not a v2 blob (no route trailer): written before the 2026-12-07 break — restart this atom at genesis"
                       {:type :old-format :len n})))
+    (if (= kind PACKED)
+      (packed-parts v n)
     (let [k (b/read-u32le v (- n 5))
           start (if (= kind STAMPED) HEADER 0)
           routes-at (- n 5 (* ADDR k))
@@ -122,7 +166,7 @@
        :header (when (= kind STAMPED) (subvec v 0 HEADER))
        :body (subvec v start body-end)
        :band (when (= kind RECORD) (subvec v body-end routes-at))
-       :routes (mapv (fn [i] (b/hex (subvec v (+ routes-at (* ADDR i)) (+ routes-at (* ADDR (inc i)))))) (range k))})))
+       :routes (mapv (fn [i] (b/hex (subvec v (+ routes-at (* ADDR i)) (+ routes-at (* ADDR (inc i)))))) (range k))}))))
 
 (defn sealed
   "the bytes a blob's seal is the SHA-256 of, from its parts: the body, ‖ the band at kind 4 (a record's digest)"
@@ -159,18 +203,30 @@
    distinct seals a body names, in first-appearance order; (known seal) the address of a seal outside bodies (a block
    the writer kept from the value it replaces), nil when it has none — a thrown ex-info {:type :no-route}, never a
    guess; bands ({seal-hex band}) the records among them, each stored as a RECORD blob (its body the image). A seal the
-   walk meets twice is routed once."
-  ([bodies kids known] (route-all bodies kids known {}))
-  ([bodies kids known bands]
-  (let [out (atom {})]
+   walk meets twice is routed once.
+   opts {:inline? (fn [seal body]) :inline-of (fn [seal])}: a plain block's child for which inline? holds (a value
+   child of at most INLINE-MAX bytes) rides INLINE in its parent's packed blob (packed-blob, kind 5) beside its route —
+   it is still stored on its own, so every seal keeps a route; the inline copy saves the reader its GET. A kept child
+   (not in bodies) rides inline when inline-of answers its bytes. A record names only tree nodes, never a value child,
+   so it is never packed."
+  ([bodies kids known] (route-all bodies kids known {} {}))
+  ([bodies kids known bands] (route-all bodies kids known bands {}))
+  ([bodies kids known bands opts]
+  (let [out (atom {})
+        inline? (or (:inline? opts) (constantly false))
+        inline-of (or (:inline-of opts) (constantly nil))
+        small (fn [s] (if-let [body (get bodies s)] (when (inline? s body) body) (inline-of s)))]
     (letfn [(addr! [s stack]
               (or (:address (get @out s))
                   (if-let [body (get bodies s)]
                     (do (when (contains? stack s)
                           (throw (ex-info "route: a body names itself (a cycle)" {:type :cycle :seal s})))
                         (let [st (conj stack s)
-                              as (mapv (fn [c] (addr! c st)) (kids body))
-                              bl (if-let [band (get bands s)] (record-blob body band as) (blob body as))
+                              band (get bands s)
+                              es (mapv (fn [c] (let [a (addr! c st)]
+                                                 (if-let [ib (when-not band (small c))] {:address a :inline ib} {:address a})))
+                                       (kids body))
+                              bl (if band (record-blob body band (mapv :address es)) (packed-blob body es))
                               a (address-hex bl)]
                           (swap! out assoc s {:address a :blob bl})
                           a))
@@ -187,3 +243,16 @@
     (throw (ex-info (str "route: the body names " (count kids) " seals and its trailer " (count addrs) " routes")
                     {:type :bad-trailer :seals (count kids) :routes (count addrs)})))
   (map vector kids addrs))
+
+(defn learned-inline
+  "{seal bytes} of a believed packed body's inline entries (inline: {entry-index bytes}), each checked against the
+   seal its body names at that index (SHA-256 of its bytes: THE CHECK, as a fetched child's); throws ex-info
+   {:type :seal-mismatch} for an inline child that is not the one its parent names"
+  [kids inline]
+  (let [kids (vec kids)]
+    (into {} (map (fn [[i bs]]
+                    (let [s (nth kids i nil)]
+                      (when-not (and s (seal-ok? s bs))
+                        (throw (ex-info (str "route: inline child " i " is not the seal its parent names") {:type :seal-mismatch :seal s})))
+                      [s bs])))
+          inline)))
