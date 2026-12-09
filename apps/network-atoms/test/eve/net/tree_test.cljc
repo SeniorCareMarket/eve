@@ -34,7 +34,7 @@
 (defn- reads [s] (count (filter (fn [e] (and (= "POST" (first e)) (re-find #"/presign$" (second e))
                                              (= "read" (get (nth e 2) "mode"))))
                                 @(:log s))))
-(defn- xor-ee [k] (b/hex (map (fn [x] (bit-xor x 0xEE)) (b/unhex k))))
+(defn- xor-ee [k] (b/hex (b/xor-byte (b/unhex k) 0xEE)))
 
 (def ^:private users (into {} (map (fn [i] [(str "u" i) {:name (str "user " i) :age i}]) (range 1000))))
 (def ^:private msgs (mapv (fn [i] {:ts i :author (str "a" (mod i 7)) :text (str "message " i)}) (range 1000)))
@@ -115,7 +115,7 @@
 
 (deftest an-old-reference-restarts-at-genesis
   (let [[ra s p] (setup)
-        old (b/join [(repeat 32 0) (b/u32le 3) (repeat 4 0) (b/u32le 1) (repeat 36 0) (repeat 32 7) (repeat 144 0)])
+        old (b/join [(b/zeros 32) (b/u32le 3) (b/zeros 4) (b/u32le 1) (b/zeros 36) (b/of-ints (repeat 32 7)) (b/zeros 144)])
         blob (snap/frame [[(snap/trunk-bytes :x) old]])
         type-of (fn [thunk] (try (thunk) :no-throw
                                  (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) e

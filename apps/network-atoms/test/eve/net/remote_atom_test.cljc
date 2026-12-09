@@ -152,7 +152,7 @@
 (deftest encrypted-blocks
   (testing "T-4.8: with the domain's gak every stored block is ciphertext (not its blob), keyed by its plaintext's
             address, and a reader holding the gak derefs the value equal"
-    (let [gak (vec (range 200 232))
+    (let [gak (b/of-ints (range 200 232))
           s (stand-in {})
           p {:request (:request s) :sleep (fn [_] nil) :now-ms (fn [] 0) :seed 1}
           ecfg (assoc cfg :gak gak)

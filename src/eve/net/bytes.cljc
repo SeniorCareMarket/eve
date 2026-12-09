@@ -55,6 +55,8 @@
 
 (defn ubyte "byte i of binary b, unsigned 0..255" [b i] ((ub) b i))
 
+(defn nonempty? "is x a binary of at least one byte (nil: no)" [x] (and (some? x) (pos? (bcount x))))
+
 (defn of-host
   "the binary of host byte array hb — a view of it, no copy: the caller hands hb over and never writes it again (an
    HTTP answer's body, eve.encoding's output, a fresh array built here)"

@@ -124,7 +124,7 @@
         {:keys [root blocks]} (codec/encode [1 2])
         img (get blocks root)
         ;; the vector root with its count off by one: decodes as blocks, is not the image the codec writes for it
-        bad (assoc (vec img) 1 3)
+        bad (b/join [(b/slice img 0 1) (b/of-ints [3]) (b/slice img 2 (b/bcount img))])
         bk (sha/sha256-hex bad)]
     (testing "the canonical tree decodes"
       (is (= {:x [1 2]} (:value (r/run p (a/value-step cfg (blob-of root) blocks))))))

@@ -18,6 +18,10 @@
    the blob's 16-byte address, page 0, slot 0) — any reader holding the gak derives it from the address alone — and
    decrypted on fetch before the checks (the address and the seal are the plaintext's).
 
+   BYTES ARE BINARIES (eve.bin, eve.net.bytes): a GET asks the host for the body's bytes (:as :bytes) and views the
+   host's array where it lies (no copy); the body, band, header and routes a blob is believed by are views of it; a PUT
+   hands the host the binary's own array (:body-as :bytes). No base64 and no byte vector between the store and a body.
+
    NAMED LIMIT: the route index is never trimmed while the handle lives (as vs.base.net.tree's registry): one entry per
    block the handle read or wrote."
   (:require [eve.net.run :as r]
@@ -65,7 +69,7 @@
 (defn- ctx-of [cfg addr] {:gak (:gak cfg) :nonce (b/unhex addr) :page-id 0 :slot-idx 0})
 
 (defn- stored-bytes "the bytes stored for the blob at addr: encrypted when cfg has a gak" [cfg addr bs]
-  (if (:gak cfg) (crypto/encrypt-blob (ctx-of cfg addr) bs) (vec bs)))
+  (if (:gak cfg) (crypto/encrypt-blob (ctx-of cfg addr) bs) bs))
 
 (defn- plain-bytes "the plaintext of stored bytes" [cfg addr bs]
   (if (:gak cfg) (crypto/decrypt-blob (ctx-of cfg addr) bs) bs))
@@ -74,14 +78,14 @@
   "the SEAL of a body: its SHA-256 hex — XOR 0xEE… when `set-root?` (the key a parent's slot and the kernel's SHA table
    name it by; its store key is its blob's address)"
   [_cfg bs set-root?]
-  (b/hex (if set-root? (mapv (fn [x] (bit-xor x 0xEE)) (route/seal bs)) (route/seal bs))))
+  (b/hex (if set-root? (b/xor-byte (route/seal bs) 0xEE) (route/seal bs))))
 
 (defn address-ok?
   "do the bytes answer to the key: an ADDRESS (32 hex) — a stored blob whose XXH3-128 it is; a SEAL (64 hex) — a body
    whose SHA-256 it is (a set root's XOR 0xEE…); a REFERENCE (96 hex) — a stored blob answering to both"
   [_cfg k bs]
   (cond (route/address? k) (= k (route/address-hex bs))
-        (route/seal? k) (route/seal-ok? k (vec bs))
+        (route/seal? k) (route/seal-ok? k bs)
         (route/ref? k) (try (route/ref-ok? k bs) (catch #?(:clj Exception :cljs :default) _ false))
         :else false))
 
@@ -92,7 +96,7 @@
   (into {} (keep (fn [[s img]] (when-let [at (codec/attestation img)] [s (codec/attest-band at)]))) blocks))
 
 (defn- inline-body? "is a block body one a packed parent carries inline: a value block of at most INLINE-MAX bytes" [body]
-  (and (<= (count body) route/INLINE-MAX) (= :value (codec/block-kind body))))
+  (and (<= (b/bcount body) route/INLINE-MAX) (= :value (codec/block-kind body))))
 
 (defn route-blocks!
   "{seal {:address :blob}} of the tree blocks ({seal body}: collection and value blocks, their seals named by
@@ -140,13 +144,14 @@
   (let [k (str k)] (if (< 16 (count k)) (str (subs k 0 16) "…") k)))
 
 (defn- got
-  "the plaintext blob a GET of address a answered, its XXH3-128 checked against a; throws on a failed GET or a
-   mismatch (a misfiled object: the address routes, it vouches for nothing)"
+  "the plaintext blob a GET of address a answered (:as :bytes: the host's array, viewed where it lies — no copy), its
+   XXH3-128 checked against a; throws on a failed GET or a mismatch (a misfiled object: the address routes, it vouches
+   for nothing)"
   [cfg a resp]
   (let [s (:status resp)]
     (when (or (contains? resp :error) (nil? s) (< s 200) (>= s 300))
       (throw (ex-info (str "Blob fetch failed: " (short-key a) " -> " (or s (:error resp))) {:status s :address a})))
-    (let [bs (vec (plain-bytes cfg a (b/from-b64 (:body resp))))]
+    (let [bs (plain-bytes cfg a (b/as-bin (:body resp)))]
       (if (= a (route/address-hex bs))
         bs
         (throw (ex-info (str "blob address mismatch: asked for " a ", received " (route/address-hex bs)) {:address a}))))))
@@ -181,7 +186,7 @@
                (doseq [a as]
                  (when (nil? (get urls a)) (throw (ex-info (str "no presigned URL for " (short-key a)) {:address a}))))
                (in-batches as
-                           (fn [chunk] (mapv (fn [a] {:method "GET" :url (get urls a) :headers {} :body nil :as :b64}) chunk))
+                           (fn [chunk] (mapv (fn [a] {:method "GET" :url (get urls a) :headers {} :body nil :as :bytes}) chunk))
                            (fn [acc chunk resps] (reduce (fn [acc [a resp]] (assoc acc a (got cfg a resp))) acc (map vector chunk resps)))
                            {}))
              merge {}))
@@ -271,10 +276,10 @@
             (if (empty? left)
               (r/done (vec missing))
               (let [chunk (vec (take PARALLEL left))
-                    bodies (mapv (fn [a] (b/to-b64 (stored-bytes cfg a (get blobs a)))) chunk)]
+                    bodies (mapv (fn [a] (b/host-bytes (stored-bytes cfg a (get blobs a)))) chunk)]
                 (r/then (wire/presign cfg :write chunk)
                         (fn [puts]
-                          (r/requests (mapv (fn [a body] {:method "PUT" :url (get puts a) :body body :body-as :b64
+                          (r/requests (mapv (fn [a body] {:method "PUT" :url (get puts a) :body body :body-as :bytes
                                                           :headers {"Content-Type" "application/octet-stream"}})
                                             chunk bodies)
                                       (fn [resps]

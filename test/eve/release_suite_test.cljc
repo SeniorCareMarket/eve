@@ -128,7 +128,7 @@
   (is (= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
          (sha/sha256-hex (b/utf8 "abc"))))
   (is (= "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
-         (b/hex (ncrypto/hmac-sha256 (vec (repeat 20 11)) (b/utf8 "Hi There"))))
+         (b/hex (ncrypto/hmac-sha256 (b/of-ints (repeat 20 11)) (b/utf8 "Hi There"))))
       "HMAC-SHA-256, RFC 4231 case 1")
   (area! "crypto"))
 

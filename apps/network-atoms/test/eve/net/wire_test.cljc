@@ -34,16 +34,17 @@
         (is (= 60 (:lease-ttl d)))))
     (testing "a CAS from nil wins: epoch 1; the row holds the root blob, the count, the retired keys, the graft"
       (is (= {:status "ok" :epoch 1}
-             (run s (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob [1 2 3] :root-count 1 :retired-keys ["r1"]
+             (run s (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob (b/of-ints [1 2 3]) :root-count 1 :retired-keys ["r1"]
                                         :graft-sha "gg"}))))
       (let [row (get-in @(:state s) [:atoms "a1"])]
         (is (= ["aa" 1 "AQID" 1 ["r1"] "gg"] [(:root_key row) (:epoch row) (:root_blob row) (:root_count row) (:retired row) (:graft_sha row)]))))
     (testing "deref answers the root and its blob as bytes"
       (let [d (run s (wire/deref-atom cfg))]
-        (is (= ["aa" [1 2 3] 1 1] [(:root-key d) (:root-blob d) (:epoch d) (:root-count d)]))))
+        (is (= ["aa" (b/of-ints [1 2 3]) 1 1] [(:root-key d) (:root-blob d) (:epoch d) (:root-count d)]))
+        (is (b/bin? (:root-blob d)) "a binary, decoded once from the JSON's base64")))
     (testing "a stale CAS is a 409 ANSWER (never a throw): the winner's key, epoch, blob and graft"
-      (is (= {:status "conflict" :current-key "aa" :current-epoch 1 :root-blob [1 2 3] :skeleton-blob nil :graft-sha "gg"}
-             (run s (wire/cas-root cfg {:old-key "stale" :new-key "bb" :root-blob [9]}))))
+      (is (= {:status "conflict" :current-key "aa" :current-epoch 1 :root-blob (b/of-ints [1 2 3]) :skeleton-blob nil :graft-sha "gg"}
+             (run s (wire/cas-root cfg {:old-key "stale" :new-key "bb" :root-blob (b/of-ints [9])}))))
       (is (= 1 (:conflicts @(:state s)))))
     (testing "release is best-effort and answers ok; renew on production's Worker is not-found"
       (is (= {:status "ok"} (run s (wire/release-reader cfg "lease-1"))))
@@ -76,7 +77,7 @@
   ;; MEASURED 2026-12-09: the m9k import presigned a channel's thousands of PUTs in one call, and the PUTs sent after
   ;; the 300 s URLs expired answered 403 — each 100 is presigned just before its own requests now
   (let [s (stand-in {})
-        bls (into {} (map (fn [i] (let [bl (route/blob (vec (b/u32le i)) [])] [(route/address-hex bl) bl]))) (range 250))
+        bls (into {} (map (fn [i] (let [bl (route/blob (b/u32le i) [])] [(route/address-hex bl) bl]))) (range 250))
         put (run s (blobs/upload-blobs cfg bls))
         runs (reduce (fn [acc [m u]]
                        (cond (and (= "POST" m) (str/ends-with? u "/presign")) (conj acc 0)
@@ -112,7 +113,7 @@
         (is (= blocks got))
         (is (= v (snap/trunk-value (get got root))))))
     (testing "a blob served with one byte flipped throws naming its address"
-      (let [bad (update stored 0 (fn [x] (bit-xor x 1)))
+      (let [bad (b/join [(b/xor-byte (b/slice stored 0 1) 1) (b/slice stored 1 (b/bcount stored))])
             t (stand-in {:tamper {addr bad}})]
         (reset! (:store t) {addr stored})
         (is (str/includes? (try (run t (blobs/fetch-blocks cfg [root])) "no throw"

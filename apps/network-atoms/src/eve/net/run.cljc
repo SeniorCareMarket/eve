@@ -9,7 +9,8 @@
                                     {:status :headers :body} (:as :b64: the body as base64 text; :body-as :b64: the
                                     request body is base64 text of the bytes to send — vs.host's fetch convention;
                                     :as :bytes / :body-as :bytes: the host's byte array, eve.encoding's, which
-                                    eve.codec reads and writes — no text between them)
+                                    eve.codec reads and writes — no text between them; eve.net.blobs asks every blob
+                                    this way and views the answer as an eve.bin binary, no copy)
      {:requests [req …] :k (fn [resps])}  requests answered together, a vector of answers in their order — the
                                     platform's :request-all runs them concurrently (the prefetch's parallelism:
                                     eve/doc/network-atoms/ADAPTERS.md §4.2), else :request runs each in turn; either

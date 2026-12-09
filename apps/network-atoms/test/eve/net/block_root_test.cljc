@@ -104,7 +104,7 @@
   "a 256-byte header standing for the root's own (its bytes name the new seal and the epoch, so each write's differs)"
   [ctx]
   (let [seed (b/unhex (:new-seal ctx))]
-    (vec (map (fn [i] (mod (+ (nth seed (mod i 32)) i (:epoch ctx)) 256)) (range route/HEADER)))))
+    (b/of-ints (map (fn [i] (mod (+ (b/ubyte seed (mod i 32)) i (:epoch ctx)) 256)) (range route/HEADER)))))
 
 (deftest a-stamped-root-carries-its-header-in-the-root-block
   (let [stamps (atom [])
@@ -152,7 +152,7 @@
 
 (defn- record [who n]
   (codec/attest {:id (str "m" n) :author who :ts n :ciphertext (str "c" n)}
-                {:epoch n :spec-id (vec (repeat 32 3)) :evaluator (vec (repeat 16 4)) :group-root (vec (repeat 32 n))
+                {:epoch n :spec-id (b/of-ints (repeat 32 3)) :evaluator (b/of-ints (repeat 16 4)) :group-root (b/of-ints (repeat 32 n))
                  :principal-commit nil}))
 
 (deftest an-attested-record-is-stored-as-a-record-blob
@@ -168,7 +168,7 @@
     (testing "each record's blob is kind 4, its band beside its image, answering to the record's digest"
       (let [stored (vals @(:store s))]
         (doseq [[k img] recs]
-          (let [bl (some (fn [bl] (when (= 4 (last bl)) (when (= (vec img) (route/body-of bl)) bl))) stored)]
+          (let [bl (some (fn [bl] (when (= 4 (b/ubyte bl (dec (b/bcount bl)))) (when (= img (route/body-of bl)) bl))) stored)]
             (is (some? bl) (str "a kind-4 blob for " k))
             (is (= (codec/attest-band (codec/attestation img)) (route/band-of bl)))
             (is (= k (route/seal-hex (route/sealed (route/parts bl)))))))))

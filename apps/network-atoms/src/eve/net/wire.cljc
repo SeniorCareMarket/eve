@@ -2,7 +2,7 @@
   "The broker's wire (eve/doc/network-atoms/WIRE.md; production's b80bb555f:old/src/eve/coordinator.cljs and
    worker.cljs, as vs.net.coordinator speaks it) as sans-IO STEPS (eve.net.run): each function answers a step whose
    value is the answer map; eve.net.run/run carries it over a host's platform. Small JSON in and out (eve.net.json),
-   blobs as base64 (eve.net.bytes). 409 is an answer ({:status \"conflict\" …}), 403 an answer ({:status \"denied\"
+   a blob inside it as base64 text, decoded once into an eve.bin binary (eve.net.bytes) and encoded from one. 409 is an answer ({:status \"conflict\" …}), 403 an answer ({:status \"denied\"
    …}); any other non-2xx where an answer is required throws — except create: session establishment retries a
    not-yet-up gateway a bounded number of times before its failure throws (see create). That exception is
    establishment only; it does not widen to the CAS path, whose no-retries stance is eve.net.atom's own.

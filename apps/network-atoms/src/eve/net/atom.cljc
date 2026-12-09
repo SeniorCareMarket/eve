@@ -350,7 +350,7 @@
   (let [cfg (.-cfg ra)
         t (tree-of ra)
         blob (:root-body dr)
-        raw (if (and (seq blob) (<= 8 (count blob))) (snap/unframe blob) [])
+        raw (if (and (b/nonempty? blob) (<= 8 (b/bcount blob))) (snap/unframe blob) [])
         held (or (:entries s) {})
         held-by-kb (into {} (map (fn [[k e]] [(:kb e) k]) held))
         parsed (mapv (fn [[kb vb]] {:kb kb :vb vb :k (snap/trunk-value kb) :x (snap/unserialize vb)}) raw)
@@ -435,7 +435,7 @@
   (let [k (:root-key dr) blob (:root-blob dr)]
     (boolean
      (or (and (some? k) (not (route/ref? k)))
-         (and (seq blob)
+         (and (b/nonempty? blob)
               (let [body (try (route/body-of blob) (catch #?(:clj Exception :cljs :default) _ nil))]
                 (or (nil? body) (and (not (block-root? ra)) (snap/old-references? body)))))))))
 
@@ -455,7 +455,7 @@
       (not (route/ref? k))
       (throw (ex-info (str "eve.net.atom: the root key " k " is not a v2 reference (written before the 2026-12-07 break): restart this atom at genesis")
                       {:type :old-format :root-key k}))
-      (seq blob) (assoc dr :root-body (blobs/believe-ref cfg k blob kids) :root-header (route/header-of blob))
+      (b/nonempty? blob) (assoc dr :root-body (blobs/believe-ref cfg k blob kids) :root-header (route/header-of blob))
       (block-root? ra)
       ;; a block root's whole blob: a stamped root's own header is a region of it (eve.net.route STAMPED)
       (let [bs (get (run ra (blobs/fetch-ref-blobs cfg [k] kids)) k)]
@@ -509,11 +509,11 @@
    gateway reads a writer's new value this way: eve.net.gateway)"
   [cfg blob cache]
   (let [cfg (blobs/with-routes cfg)
-        body (when (seq blob)
+        body (when (b/nonempty? blob)
                (let [[body addrs] (route/split blob)]
                  (blobs/learn! cfg (route/learned (snap/kids body) addrs))
                  body))
-        entries (if (and (seq body) (<= 8 (count body))) (snap/unframe body) [])
+        entries (if (and (b/nonempty? body) (<= 8 (b/bcount body))) (snap/unframe body) [])
         parsed (map (fn [[kb vb]] [(snap/trunk-value kb) (snap/unserialize vb)]) entries)
         roots (keep (fn [[_ v]] (when (snap/by-content? v) (second v))) parsed)]
     (r/then (fetch-tree-step cfg roots cache {})

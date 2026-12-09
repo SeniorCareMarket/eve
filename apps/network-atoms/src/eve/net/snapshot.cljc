@@ -15,52 +15,47 @@
    address of each distinct root seal in entry order (`kids`, eve.net.route), and the atom's root key is that blob's
    reference (its XXH3-128 address ‖ the SHA-256 of the body). `entries`, `root-keys`, `value-of`, `kids` and
    `old-references?` read a BODY; `snapshot` writes one whole (every collection encoded whole, for a writer with no
-   record: eve.net.gateway) and answers its stored blob and reference."
+   record: eve.net.gateway) and answers its stored blob and reference. Bytes are eve.bin binaries (eve.net.bytes): an
+   unframed entry's key and value bytes are views of the body, never copies."
   (:require [eve.net.bytes :as b]
             [eve.net.codec :as codec]
             [eve.codec :as ec]
             [eve.net.route :as route]
-            [eve.crypto :as prim]
-            [eve.host :as host]))
+            [eve.crypto :as prim]))
 
 (def MAGIC 0x56534E50)
 (def SLOT-SIZE "a collection entry: the kernel's 64-byte slot" 64)
 (def VERSION "the kernel slot's VERSION byte @22" 3)
 
-;; ── the byte bridge: eve.codec speaks the host's byte arrays; eve.net speaks byte vectors (0..255) ──
+;; ── the edge: eve.codec speaks the host's byte arrays; eve.net speaks eve.bin binaries over them ──
 
-(defn arr->vec "a host byte array as a byte vector" [bs]
-  (let [n (host/alength bs)] (mapv (fn [i] (bit-and (host/aget bs i) 0xFF)) (range n))))
+(defn trunk-bytes "the canonical trunk bytes of a value, a binary viewing the codec's own fresh array (no copy)" [v]
+  (b/of-host (ec/value->eve-bytes v)))
 
-(defn vec->arr "a byte vector as the host's byte array" [v]
-  (let [a (host/byte-array (count v))]
-    (doseq [i (range (count v))] (host/aset a i (host/unchecked-byte (nth v i))))
-    a))
-
-(defn trunk-bytes "the canonical trunk bytes of a value, as a byte vector" [v]
-  (arr->vec (ec/value->eve-bytes v)))
-
-(defn trunk-value "the value of canonical trunk bytes (a byte vector)" [bs]
-  (ec/eve-bytes->value (vec->arr bs)))
+(defn trunk-value "the value of canonical trunk bytes (a binary: the array it views when it views a whole one)" [bs]
+  (ec/eve-bytes->value (b/host-bytes bs)))
 
 ;; ── references by content: the kernel's slot ──
+
+(def ^:private SLOT-HEAD
+  ;; bytes 0..31 of every slot: page-CID 0, inner offset 0, VERSION 3, 0, FLAGS ACTIVE (u32 LE 1), 0
+  (b/join [(b/zeros 22) (b/of-ints [VERSION 0]) (b/u32le 1) (b/zeros 4)]))
 
 (defn slot
   "the 64-byte slot naming the root block under key (64 hex: its SHA-256, a set root's XOR 0xEE…) by content"
   [key-hex]
-  (b/join [(repeat 22 0) [VERSION 0] (b/u32le 1) (repeat 4 0) (b/unhex key-hex)]))
+  (b/join [SLOT-HEAD (b/unhex key-hex)]))
 
-(defn slot-key "the key a slot carries @32" [slot] (b/hex (subvec (vec slot) 32 64)))
+(defn slot-key "the key a slot carries @32" [slot] (b/hex (b/slice slot 32 64)))
 
 (defn slot?
   "is bs a reference by content: 64 bytes, page-CID and inner offset zero, VERSION 3, FLAGS ACTIVE alone, a key @32"
-  [bs]
-  (let [v (vec bs)]
-    (and (= SLOT-SIZE (count v))
-         (every? zero? (subvec v 0 22))
-         (= VERSION (nth v 22)) (zero? (nth v 23))
-         (= 1 (b/read-u32le v 24)) (zero? (b/read-u32le v 28))
-         (not (every? zero? (subvec v 32 64))))))
+  [v]
+  (and (= SLOT-SIZE (b/bcount v))
+       (b/all-zero? (b/slice v 0 22))
+       (= VERSION (b/ubyte v 22)) (zero? (b/ubyte v 23))
+       (= 1 (b/read-u32le v 24)) (zero? (b/read-u32le v 28))
+       (not (b/all-zero? (b/slice v 32 64)))))
 
 ;; ── serial forms ──
 
@@ -76,9 +71,9 @@
                   (mapcat (fn [[k v]] [(b/u32le (count k)) k (b/u32le (count v)) v]) entries))))
 
 (defn unframe
-  "the [[key-bytes value-bytes] …] of a VSNP blob; throws on a bad magic or a short blob"
+  "the [[key-bytes value-bytes] …] of a VSNP blob, each a view of the blob; throws on a bad magic or a short blob"
   [blob]
-  (let [v (vec blob) n (count v)]
+  (let [v blob n (b/bcount v)]
     (when (or (< n 8) (not= MAGIC (b/read-u32le v 0)))
       (throw (ex-info "snapshot: not a VSNP blob" {:len n})))
     (loop [i 8 k (b/read-u32le v 4) out []]
@@ -86,14 +81,14 @@
         out
         (let [kl (b/read-u32le v i) ke (+ i 4 kl) vl (b/read-u32le v ke) ve (+ ke 4 vl)]
           (when (> ve n) (throw (ex-info "snapshot: short blob" {:len n :need ve})))
-          (recur ve (dec k) (conj out [(subvec v (+ i 4) ke) (subvec v (+ ke 4) ve)])))))))
+          (recur ve (dec k) (conj out [(b/slice v (+ i 4) ke) (b/slice v (+ ke 4) ve)])))))))
 
 (defn unserialize
   "the value a serial form names, or [::block key] for a collection (the kernel's slot naming its root block). A 256-byte
    reference — the whole-image reference of the Nov 14 fold, or the band root before it — is refused: that atom restarts
    at genesis"
-  [bs]
-  (let [v (vec bs) n (count v)]
+  [v]
+  (let [n (b/bcount v)]
     (cond
       (slot? v) [::block (slot-key v)]
       (= 256 n) (throw (ex-info "snapshot: a 256-byte collection reference, written before the per-block layout; restart this atom at genesis"
@@ -103,7 +98,7 @@
 (defn old-references?
   "does a VSNP blob hold a 256-byte collection reference (written before the per-block layout: unreadable here)"
   [blob]
-  (boolean (and (seq blob) (<= 8 (count blob)) (some (fn [[_ vb]] (= 256 (count vb))) (unframe blob)))))
+  (boolean (and (some? blob) (<= 8 (b/bcount blob)) (some (fn [[_ vb]] (= 256 (b/bcount vb))) (unframe blob)))))
 
 (defn by-content? "is x a reference by content (unserialize's [::block key])" [x] (and (vector? x) (= ::block (first x))))
 
@@ -145,7 +140,7 @@
   "the [key value] pairs of a VSNP blob, each scalar read and each collection [::block key]; none for an empty or short
    blob"
   [blob]
-  (if (and (seq blob) (<= 8 (count blob)))
+  (if (and (some? blob) (<= 8 (b/bcount blob)))
     (map (fn [[kb vb]] [(unserialize kb) (unserialize vb)]) (unframe blob))
     []))
 
@@ -160,7 +155,7 @@
 
 ;; ── the skeleton (WIRE.md §4) ──
 
-(def SKEL-MAGIC "\"SKEL\" as bytes" [0x53 0x4B 0x45 0x4C])
+(def SKEL-MAGIC "\"SKEL\" as bytes" (b/of-ints [0x53 0x4B 0x45 0x4C]))
 (def SKEL-VERSION "2: references (address ‖ seal, 48 bytes) since the 2026-12-07 break; 1 listed 32-byte SHAs" 2)
 (def ^:private SKEL-REF 48)
 
@@ -174,16 +169,15 @@
 (defn skeleton-refs
   "the branch references ([address-hex seal-hex] pairs) of a SKEL blob; none for nil, an empty blob, one that is not a
    SKEL blob, or a version-1 one (32-byte SHAs, written before the break: it routes nothing)"
-  [blob]
-  (let [v (vec blob)]
-    (if (and (<= 16 (count v)) (= SKEL-MAGIC (subvec v 0 4)) (= SKEL-VERSION (b/read-u32le v 4)))
-      (let [np (b/read-u32le v 8) nb (b/read-u32le v 12) at (+ 16 (* SKEL-REF np))]
-        (when (< (count v) (+ at (* SKEL-REF nb)))
-          (throw (ex-info "snapshot: a short skeleton" {:len (count v) :need (+ at (* SKEL-REF nb))})))
-        (mapv (fn [i] (let [o (+ at (* SKEL-REF i))]
-                        [(b/hex (subvec v o (+ o 16))) (b/hex (subvec v (+ o 16) (+ o SKEL-REF)))]))
-              (range nb)))
-      [])))
+  [v]
+  (if (and (some? v) (<= 16 (b/bcount v)) (= SKEL-MAGIC (b/slice v 0 4)) (= SKEL-VERSION (b/read-u32le v 4)))
+    (let [np (b/read-u32le v 8) nb (b/read-u32le v 12) at (+ 16 (* SKEL-REF np))]
+      (when (< (b/bcount v) (+ at (* SKEL-REF nb)))
+        (throw (ex-info "snapshot: a short skeleton" {:len (b/bcount v) :need (+ at (* SKEL-REF nb))})))
+      (mapv (fn [i] (let [o (+ at (* SKEL-REF i))]
+                      [(b/hex (b/slice v o (+ o 16))) (b/hex (b/slice v (+ o 16) (+ o SKEL-REF)))]))
+            (range nb)))
+    []))
 
 (defn skeleton-keys "the branch seals (64 hex each) of a SKEL blob (skeleton-refs')" [blob]
   (mapv second (skeleton-refs blob)))

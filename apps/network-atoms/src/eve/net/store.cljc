@@ -10,15 +10,19 @@
 
    Each request's signature is checked (eve.net.presign/hmac-ok?: the presigner and the store share :secret; a client
    holds only the URL): PUT stores, GET answers the bytes, HEAD answers 200 when held, DELETE forgets. A bad or expired
-   signature, or a mode that is not the method's, answers 403. A body arrives as :body-b64 (a server adapter's) or as
-   base64 :body (eve.net.run's :body-as :b64, a client in the same process); a GET answers base64 with :body-as :b64,
-   which a server adapter sends as the bytes. Every answer carries Access-Control-Allow-Origin: * and an OPTIONS
+   signature, or a mode that is not the method's, answers 403. A body arrives as :body-b64 (a server adapter's), or from
+   a client in the same process as eve.net.run's :body-as :bytes (a host byte array or an eve.bin binary) or :body-as
+   :b64 (base64 :body); a GET asked :as :bytes (a client in the same process) answers the host byte array, and any other
+   answers base64 with :body-as :b64, which a server adapter sends as the bytes. The blobs are KEPT as base64 text (the
+   server adapters' convention and the file-backed stores' format: journal_net's file-blobs) — the dev store's rest
+   form, not a client's: a client's bytes are binaries on both sides of it. Every answer carries Access-Control-Allow-Origin: * and an OPTIONS
    preflight is answered, so a page's network atom reaches the store direct.
 
    opts: :url (the store's own base URL, ending /blobs/ — where its presigner points), :secret, :now-ms (the clock),
    :blobs (an atom of key -> the blob as base64 text, kept as it arrived and answered as it is; default a fresh one:
    the blobs live as long as the process), :log? (true keeps [method key signed?] per request in :log)."
   (:require [clojure.string :as str]
+            [eve.net.bytes :as b]
             [eve.net.presign :as presign]))
 
 (defn- param [q k]
@@ -39,7 +43,7 @@
 
 (defn handle
   "The store's answer to req: st is (store opts)."
-  [st {:keys [method url body body-b64]}]
+  [st {:keys [method url body body-b64 body-as as]}]
   (let [i (str/index-of url "/blobs/")
         rest (if i (subs url (+ i 7)) "")
         qi (str/index-of rest "?")
@@ -53,14 +57,19 @@
     (cond
       (= "OPTIONS" method) (answer 204 {})
       (not ok?) (answer 403 {})
-      (= "PUT" method) (do (swap! (:blobs st) assoc k (or body-b64 body "")) (answer 200 {}))
+      (= "PUT" method) (do (swap! (:blobs st) assoc k (cond (some? body-b64) body-b64
+                                                            (= :bytes body-as) (b/to-b64 (b/as-bin body))
+                                                            :else (or body "")))
+                           (answer 200 {}))
       (= "HEAD" method) (answer (if (contains? @(:blobs st) k) 200 404) {})
       (= "DELETE" method) (if (contains? @(:blobs st) k)
                             (do (swap! (:blobs st) dissoc k) (answer 204 {}))
                             (answer 404 {}))
       (= "GET" method) (if-let [o (get @(:blobs st) k)]
-                         (answer 200 {:headers (assoc cors "content-type" "application/octet-stream")
-                                      :body o :body-as :b64})
+                         (answer 200 (merge {:headers (assoc cors "content-type" "application/octet-stream")}
+                                            (if (= :bytes as)
+                                              {:body (b/host-bytes (b/from-b64 o))}
+                                              {:body o :body-as :b64})))
                          (answer 404 {}))
       :else (answer 405 {}))))
 
