@@ -33,7 +33,8 @@
    is the bytes a blob's seal covers (the body, ‖ the band of a record); every seal check reads it.
 
    The address only routes: XXH3 has no adversarial collision resistance, so a body is believed only when its SHA-256 is
-   the seal that named it (seal-ok?). Bytes are vectors of 0..255 (eve.net.bytes); hex is lowercase."
+   the seal that named it (seal-ok?). Bytes are eve.bin binaries (eve.net.bytes): a blob's parts — header, body, band,
+   each route — are VIEWS of the blob's own bytes, never copies; hex is lowercase."
   (:require [clojure.string :as str]
             [eve.net.bytes :as b]
             [eve.crypto :as prim]))
@@ -48,16 +49,21 @@
 (def ADDR "an address's bytes" 16)
 (def SEAL "a seal's bytes" 32)
 
-(def ^:private EE (vec (repeat SEAL 0xEE)))
 (def ^:private T-MAP 0xED)
 
-(defn- xor-ee [bs] (mapv (fn [x y] (bit-xor x y)) bs EE))
+;; the one-byte constants a trailer ends with and a packed entry starts with (binaries)
+(def ^:private K-VERSION (b/of-ints [VERSION]))
+(def ^:private K-STAMPED (b/of-ints [STAMPED]))
+(def ^:private K-RECORD (b/of-ints [RECORD]))
+(def ^:private K-PACKED (b/of-ints [PACKED]))
+(def ^:private E-ROUTE (b/of-ints [0]))
+(def ^:private E-INLINE (b/of-ints [1]))
 
 ;; ── the two hashes ───────────────────────────────────────────────────────────────────────────────────────────────
 
-(defn seal "the 32-byte SHA-256 of a body" [body] (vec (prim/sha256 (vec body))))
+(defn seal "the 32-byte SHA-256 of a body (a binary)" [body] (prim/sha256 body))
 (defn seal-hex "the seal of a body as 64 hex" [body] (b/hex (seal body)))
-(defn address "the 16-byte XXH3-128 of a whole blob" [blob] (vec (prim/xxh3-128 (vec blob))))
+(defn address "the 16-byte XXH3-128 of a whole blob (a binary)" [blob] (prim/xxh3-128 blob))
 (defn address-hex "the address of a blob as 32 hex" [blob] (b/hex (address blob)))
 
 (defn seal-ok?
@@ -65,7 +71,7 @@
   [seal-hex body]
   (let [d (seal body)]
     (or (= seal-hex (b/hex d))
-        (and (pos? (count body)) (= T-MAP (nth body 0)) (= seal-hex (b/hex (xor-ee d)))))))
+        (and (pos? (b/bcount body)) (= T-MAP (b/ubyte body 0)) (= seal-hex (b/hex (b/xor-byte d 0xEE)))))))
 
 ;; ── key shapes ───────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -89,21 +95,21 @@
 (defn blob
   "the stored blob of a body whose distinct seals (first-appearance order) route to addrs (hex each)"
   [body addrs]
-  (b/join (concat [(vec body)] (map b/unhex addrs) [(b/u32le (count addrs)) [VERSION]])))
+  (b/join (concat [body] (map b/unhex addrs) [(b/u32le (count addrs)) K-VERSION])))
 
 (defn stamped-blob
   "the stored blob of a stamped root: its own header (HEADER bytes) ‖ body ‖ routes (addrs, hex each) ‖ count ‖ 3"
   [header body addrs]
-  (when-not (= HEADER (count header))
-    (throw (ex-info (str "route: a stamped root's header is " HEADER " bytes, not " (count header)) {:type :bad-header :len (count header)})))
-  (b/join (concat [(vec header) (vec body)] (map b/unhex addrs) [(b/u32le (count addrs)) [STAMPED]])))
+  (when-not (= HEADER (b/bcount header))
+    (throw (ex-info (str "route: a stamped root's header is " HEADER " bytes, not " (b/bcount header)) {:type :bad-header :len (b/bcount header)})))
+  (b/join (concat [header body] (map b/unhex addrs) [(b/u32le (count addrs)) K-STAMPED])))
 
 (defn record-blob
   "the stored blob of a record: its image ‖ its attested band (BAND bytes) ‖ routes (addrs, hex each) ‖ count ‖ 4"
   [image band addrs]
-  (when-not (= BAND (count band))
-    (throw (ex-info (str "route: a record's band is " BAND " bytes, not " (count band)) {:type :bad-band :len (count band)})))
-  (b/join (concat [(vec image) (vec band)] (map b/unhex addrs) [(b/u32le (count addrs)) [RECORD]])))
+  (when-not (= BAND (b/bcount band))
+    (throw (ex-info (str "route: a record's band is " BAND " bytes, not " (b/bcount band)) {:type :bad-band :len (b/bcount band)})))
+  (b/join (concat [image band] (map b/unhex addrs) [(b/u32le (count addrs)) K-RECORD])))
 
 (defn packed-blob
   "the stored blob of a block body whose distinct seals (first-appearance order) are entries, each {:address hex} (a
@@ -113,11 +119,11 @@
   [body entries]
   (if (not-any? :inline entries)
     (blob body (mapv :address entries))
-    (let [es (b/join (map (fn [e] (if-let [bs (:inline e)]
-                                    (b/join [[1] (b/unhex (:address e)) (b/u32le (count bs)) (vec bs)])
-                                    (b/join [[0] (b/unhex (:address e))])))
-                          entries))]
-      (b/join [(vec body) es (b/u32le (count es)) (b/u32le (count entries)) [PACKED]]))))
+    (let [es (b/join (mapcat (fn [e] (if-let [bs (:inline e)]
+                                       [E-INLINE (b/unhex (:address e)) (b/u32le (b/bcount bs)) bs]
+                                       [E-ROUTE (b/unhex (:address e))]))
+                             entries))]
+      (b/join [body es (b/u32le (b/bcount es)) (b/u32le (count entries)) K-PACKED]))))
 
 (defn- packed-parts
   "{:kind 5 :body :routes :inline} of a packed blob: :routes one address hex per entry, :inline {entry-index bytes}"
@@ -131,26 +137,26 @@
     (loop [i 0 p es routes [] inline {}]
       (if (= i k)
         (do (when-not (= p (- n 9)) (bad))
-            {:kind PACKED :header nil :band nil :body (subvec v 0 es) :routes routes :inline inline})
-        (let [tag (if (< p (- n 9)) (nth v p) (bad))]
+            {:kind PACKED :header nil :band nil :body (b/slice v 0 es) :routes routes :inline inline})
+        (let [tag (if (< p (- n 9)) (b/ubyte v p) (bad))]
           (cond
             (= tag 0) (let [e (+ p 1 ADDR)]
                         (when (> e (- n 9)) (bad))
-                        (recur (inc i) e (conj routes (b/hex (subvec v (inc p) e))) inline))
+                        (recur (inc i) e (conj routes (b/hex (b/slice v (inc p) e))) inline))
             (= tag 1) (let [a (+ p 1 ADDR)
                             len (if (<= (+ a 4) (- n 9)) (b/read-u32le v a) (bad))
                             e (+ a 4 len)]
                         (when (or (> e (- n 9)) (> len INLINE-MAX)) (bad))
-                        (recur (inc i) e (conj routes (b/hex (subvec v (inc p) a))) (assoc inline i (subvec v (+ a 4) e))))
+                        (recur (inc i) e (conj routes (b/hex (b/slice v (inc p) a))) (assoc inline i (b/slice v (+ a 4) e))))
             :else (bad)))))))
 
 (defn parts
   "{:kind :header :body :band :routes :inline} of a stored blob, by its kind byte — :header a stamped root's (kind 3),
    :band a record's (kind 4), each nil at the other kinds; :body the image alone at kind 4; at kind 5 (a packed block)
-   :inline {entry-index bytes} beside the routes. Throws ex-info {:type :old-format} for
-   bytes that do not end in a v2 trailer (a v1 blob, or none)"
+   :inline {entry-index bytes} beside the routes. Every part is a view of the blob's bytes (no copy). Throws ex-info
+   {:type :old-format} for bytes that do not end in a v2 trailer (a v1 blob, or none)"
   [bs]
-  (let [v (vec bs) n (count v) kind (when (pos? n) (nth v (dec n)))]
+  (let [v bs n (b/bcount v) kind (when (pos? n) (b/ubyte v (dec n)))]
     (when (or (< n 5) (not (contains? #{VERSION STAMPED RECORD PACKED} kind)))
       (throw (ex-info "route: not a v2 blob (no route trailer): written before the 2026-12-07 break — restart this atom at genesis"
                       {:type :old-format :len n})))
@@ -163,10 +169,13 @@
       (when (< body-end start)
         (throw (ex-info (str "route: a trailer of " k " routes in a " n "-byte blob") {:type :bad-trailer :len n :count k})))
       {:kind kind
-       :header (when (= kind STAMPED) (subvec v 0 HEADER))
-       :body (subvec v start body-end)
-       :band (when (= kind RECORD) (subvec v body-end routes-at))
-       :routes (mapv (fn [i] (b/hex (subvec v (+ routes-at (* ADDR i)) (+ routes-at (* ADDR (inc i)))))) (range k))}))))
+       :header (when (= kind STAMPED) (b/slice v 0 HEADER))
+       :body (b/slice v start body-end)
+       :band (when (= kind RECORD) (b/slice v body-end routes-at))
+       :routes (loop [i 0 out (transient [])]
+                 (if (< i k)
+                   (recur (inc i) (conj! out (b/hex (b/slice v (+ routes-at (* ADDR i)) (+ routes-at (* ADDR (inc i)))))))
+                   (persistent! out)))}))))
 
 (defn sealed
   "the bytes a blob's seal is the SHA-256 of, from its parts: the body, ‖ the band at kind 4 (a record's digest)"

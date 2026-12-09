@@ -8,42 +8,60 @@
             [clojure.string :as str]
             [eve.net.atom :as a]
             [eve.net.blobs :as blobs]
+            [eve.bin :as bin]
             [eve.net.bytes :as b]
             [eve.net.codec :as codec]
             [eve.net.route :as route]
             [eve.net.run :as r]
             [eve.net.snapshot :as snap]
-            [eve.net.stand-in :refer [stand-in]]))
+            [eve.net.stand-in :refer [stand-in]]
+            [eve.process :as proc]))
+
+(def ^:private B b/of-ints)
+(defn- tail "the last n bytes of a blob, a view" [bl n] (b/slice bl (- (b/bcount bl) n) (b/bcount bl)))
+(defn- kind-byte [bl] (b/ubyte bl (dec (b/bcount bl))))
 
 (defn- thrown [f] (try (f) nil (catch #?(:clj Exception :cljs :default) e e)))
 (defn- type-of [f] (:type (ex-data (thrown f))))
 
 (deftest the-trailer
-  (let [body [1 2 3 4 5 6]
+  (let [body (B [1 2 3 4 5 6])
         a1 "000102030405060708090a0b0c0d0e0f"
         a2 "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
         bl (route/blob body [a1 a2])]
     (testing "body ‖ routes ‖ count u32 LE ‖ version 2"
-      (is (= (+ 6 32 4 1) (count bl)))
-      (is (= [2 0 0 0 2] (subvec (vec bl) (- (count bl) 5))))
+      (is (b/bin? bl))
+      (is (= (+ 6 32 4 1) (b/bcount bl)))
+      (is (= (B [2 0 0 0 2]) (tail bl 5)))
       (is (= [body [a1 a2]] (route/split bl)))
       (is (= body (route/body-of bl))))
     (testing "a blob with no routes is its body and five bytes"
-      (is (= (into (vec body) [0 0 0 0 2]) (vec (route/blob body [])))))
+      (is (= (B [1 2 3 4 5 6 0 0 0 0 2]) (route/blob body []))))
     (testing "bytes with no v2 trailer (a v1 blob) are :old-format, never misread"
       (is (= :old-format (type-of (fn [] (route/split body)))))
-      (is (= :old-format (type-of (fn [] (route/split [])))))
-      (is (= :bad-trailer (type-of (fn [] (route/split [9 0 0 0 2]))))))))
+      (is (= :old-format (type-of (fn [] (route/split (B []))))))
+      (is (= :bad-trailer (type-of (fn [] (route/split (B [9 0 0 0 2])))))))))
+
+(deftest a-blobs-parts-are-views-of-it
+  (let [a1 "000102030405060708090a0b0c0d0e0f"
+        hdr (B (map (fn [i] (mod (* 7 i) 256)) (range route/HEADER)))
+        bl (route/stamped-blob hdr (B [1 2 3 4 5 6]) [a1])
+        p (route/parts bl)
+        chunk-of (fn [x] (first (bin/run x)))]
+    (testing "header and body share the blob's own chunk: no copy"
+      (is (identical? (chunk-of bl) (chunk-of (:header p))))
+      (is (identical? (chunk-of bl) (chunk-of (:body p))))
+      (is (= [0 256] [(second (bin/run (:header p))) (second (bin/run (:body p)))])))))
 
 (deftest a-stamped-root-carries-its-own-header-as-a-region
-  (let [body [1 2 3 4 5 6]
+  (let [body (B [1 2 3 4 5 6])
         a1 "000102030405060708090a0b0c0d0e0f"
-        hdr (vec (map (fn [i] (mod (* 7 i) 256)) (range route/HEADER)))
+        hdr (B (map (fn [i] (mod (* 7 i) 256)) (range route/HEADER)))
         bl (route/stamped-blob hdr body [a1])
         plain (route/blob body [a1])]
     (testing "header ‖ body ‖ routes ‖ count u32 LE ‖ kind 3"
-      (is (= (+ 256 6 16 4 1) (count bl)))
-      (is (= [1 0 0 0 3] (subvec (vec bl) (- (count bl) 5))))
+      (is (= (+ 256 6 16 4 1) (b/bcount bl)))
+      (is (= (B [1 0 0 0 3]) (tail bl 5)))
       (is (= {:kind 3 :header hdr :body body :band nil :routes [a1]} (route/parts bl))))
     (testing "split, body-of and the seal read a stamped root as they read its plain blob: the header is outside the seal"
       (is (= (route/split plain) (route/split bl)))
@@ -52,19 +70,19 @@
     (testing "the header is inside the address: another header is another object"
       (is (not= (route/address-hex plain) (route/address-hex bl)))
       (is (not= (route/address-hex bl)
-                (route/address-hex (route/stamped-blob (assoc hdr 0 (mod (inc (nth hdr 0)) 256)) body [a1])))))
+                (route/address-hex (route/stamped-blob (b/join [(B [(mod (inc (b/ubyte hdr 0)) 256)]) (b/slice hdr 1 route/HEADER)])
+                                                       body [a1])))))
     (testing "header-of: the region of a stamped root, nil for a kind-2 blob"
       (is (= hdr (route/header-of bl)))
       (is (nil? (route/header-of plain))))
     (testing "a header that is not 256 bytes is refused, never padded"
-      (is (= :bad-header (type-of (fn [] (route/stamped-blob [1 2 3] body []))))))
+      (is (= :bad-header (type-of (fn [] (route/stamped-blob (B [1 2 3]) body []))))))
     (testing "a kind-3 blob too short for its header and trailer is :bad-trailer"
-      (is (= :bad-trailer (type-of (fn [] (route/split [9 9 9 0 0 0 0 3]))))))))
+      (is (= :bad-trailer (type-of (fn [] (route/split (B [9 9 9 0 0 0 0 3])))))))))
 
 (deftest a-record-carries-its-band-as-a-region
-  (let [band (vec (map (fn [i] (mod (* 11 i) 256)) (range route/BAND)))
-        rec (codec/attest {:id "m1" :author "alice"} {:epoch 3 :spec-id (vec (repeat 32 5)) :evaluator (vec (repeat 16 9))
-                                                      :group-root (vec (repeat 32 7)) :principal-commit nil})
+  (let [rec (codec/attest {:id "m1" :author "alice"} {:epoch 3 :spec-id (B (repeat 32 5)) :evaluator (B (repeat 16 9))
+                                                      :group-root (B (repeat 32 7)) :principal-commit nil})
         enc (codec/encode {:r rec})
         k (some (fn [[k img]] (when (codec/attestation img) k)) (:blocks enc))
         img (get (:blocks enc) k)
@@ -72,15 +90,17 @@
         a1 "000102030405060708090a0b0c0d0e0f"
         bl (route/record-blob img at-band [a1])]
     (testing "image ‖ band ‖ routes ‖ count u32 LE ‖ kind 4, the band beside the image"
-      (is (= (+ (count img) 128 16 4 1) (count bl)))
-      (is (= [1 0 0 0 4] (subvec (vec bl) (- (count bl) 5))))
-      (is (= {:kind 4 :header nil :body (vec img) :band at-band :routes [a1]} (route/parts bl))))
+      (is (= (+ (b/bcount img) 128 16 4 1) (b/bcount bl)))
+      (is (= (B [1 0 0 0 4]) (tail bl 5)))
+      (is (= {:kind 4 :header nil :body img :band at-band :routes [a1]} (route/parts bl))))
     (testing "the seal is the record's digest, SHA-256(image ‖ band): the key the encode gave it, never the image's SHA"
       (is (= k (route/seal-hex (route/sealed (route/parts bl)))))
       (is (not= k (route/seal-hex img)))
       (is (route/ref-ok? (route/ref (route/address-hex bl) k) bl)))
     (testing "a band edited is refused by its seal: the address routes the edited blob, the seal never believes it"
-      (let [bad (route/record-blob img (update at-band 20 (fn [x] (bit-xor x 1))) [a1])]
+      (let [bad (route/record-blob img (b/join [(b/slice at-band 0 20) (b/xor-byte (b/slice at-band 20 21) 1)
+                                                (b/slice at-band 21 route/BAND)])
+                                   [a1])]
         (is (not (route/ref-ok? (route/ref (route/address-hex bad) k) bad)))
         (is (not= k (route/seal-hex (route/sealed (route/parts bad)))))))
     (testing "the body handed on is the image alone: child-keys reads it by the kind, never the band as slots"
@@ -88,34 +108,34 @@
       (is (= at-band (route/band-of bl)))
       (is (nil? (route/band-of (route/blob img [])))))
     (testing "a VECTOR record — a T-VEC root image of 81 bytes whose band would read as a node's slots — splits by its kind"
-      (let [vr (codec/attest [1 2 3] {:epoch 1 :spec-id (vec (repeat 32 1)) :evaluator (vec (repeat 16 2))})
+      (let [vr (codec/attest [1 2 3] {:epoch 1 :spec-id (B (repeat 32 1)) :evaluator (B (repeat 16 2))})
             ve (codec/encode {:v vr})
             [vk vimg] (some (fn [[k img]] (when (codec/attestation img) [k img])) (:blocks ve))
             vb (route/record-blob vimg (codec/attest-band (codec/attestation vimg)) [])]
-        (is (= 81 (count (route/body-of vb))))
+        (is (= 81 (b/bcount (route/body-of vb))))
         (is (= (codec/child-keys vimg) (codec/child-keys (route/body-of vb))))
         (is (route/ref-ok? (route/ref (route/address-hex vb) vk) vb))))
     (testing "the band names the attestation back (codec/band-attestation, attest-band's inverse)"
       (is (= (codec/attestation img) (codec/band-attestation at-band)))
       (is (= at-band (codec/attest-band (codec/band-attestation at-band)))))
     (testing "a band that is not 128 bytes is refused, never padded"
-      (is (= :bad-band (type-of (fn [] (route/record-blob img [1 2 3] []))))))))
+      (is (= :bad-band (type-of (fn [] (route/record-blob img (B [1 2 3]) []))))))))
 
 (deftest keys-and-references
-  (let [bl (route/blob [7 7 7] [])
+  (let [bl (route/blob (B [7 7 7]) [])
         r (route/ref-of bl)]
     (testing "an address is 32 hex, a seal 64, a reference 96 — the length is the discriminator from a v1 key"
       (is (route/address? (route/address-hex bl)))
-      (is (route/seal? (route/seal-hex [7 7 7])))
+      (is (route/seal? (route/seal-hex (B [7 7 7]))))
       (is (route/ref? r))
       (is (not (route/address? (str/upper-case (route/address-hex bl)))) "lowercase only")
-      (is (not (route/ref? (route/seal-hex [7 7 7])))))
+      (is (not (route/ref? (route/seal-hex (B [7 7 7]))))))
     (testing "a reference is the blob's XXH3-128 then its body's SHA-256"
       (is (= (route/address-hex bl) (route/ref-address r)))
-      (is (= (route/seal-hex [7 7 7]) (route/ref-seal r)))
+      (is (= (route/seal-hex (B [7 7 7])) (route/ref-seal r)))
       (is (route/ref-ok? r bl))
-      (is (not (route/ref-ok? r (route/blob [7 7 8] []))))
-      (is (not (route/ref-ok? r [7 7 7])) "a v1 blob answers to no reference"))))
+      (is (not (route/ref-ok? r (route/blob (B [7 7 8]) []))))
+      (is (not (route/ref-ok? r (B [7 7 7]))) "a v1 blob answers to no reference"))))
 
 (def ^:private G {:n 1 :t "text" :m {:a [1 2 3] :s #{"x" "y"}} :l '(4 5)})
 
@@ -163,10 +183,11 @@
 (defn- patch [v off xs] (reduce (fn [v [i x]] (assoc v (+ off i) x)) v (map-indexed vector xs)))
 
 (defn- colliding-text [hi1 hi2]
-  (b/utf8->str (-> (vec (repeat 1100 0x61))
-                   (assoc 359 0xC2)
-                   (patch 360 [0xb8 0x08 0x46 0x74]) (patch 364 hi1)
-                   (patch 936 [0xc8 0x9f 0x7e 0xc9]) (patch 940 hi2))))
+  ;; the text's bytes built as a literal (a test's constant), then one binary
+  (b/utf8->str (B (-> (vec (repeat 1100 0x61))
+                      (assoc 359 0xC2)
+                      (patch 360 [0xb8 0x08 0x46 0x74]) (patch 364 hi1)
+                      (patch 936 [0xc8 0x9f 0x7e 0xc9]) (patch 940 hi2)))))
 
 (def ^:private HONEST (colliding-text [0x41 0x41 0x41 0x41] [0x80 0x42 0x41 0x41]))
 (def ^:private FORGED (colliding-text [0x41 0x42 0x41 0x41] [0x80 0x41 0x41 0x41]))
@@ -180,7 +201,7 @@
         [fs fb] (value-blob FORGED)
         addr (route/address-hex hb)]
     (testing "two different blobs, one XXH3-128 address, two SHA-256 seals"
-      (is (= 1129 (count hb) (count fb)))
+      (is (= 1129 (b/bcount hb) (b/bcount fb)))
       (is (not= hb fb))
       (is (= addr (route/address-hex fb)))
       (is (not= hs fs)))
@@ -226,21 +247,21 @@
 (deftest a-packed-block-carries-its-small-values-inline
   (let [a1 "000102030405060708090a0b0c0d0e0f"
         a2 "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
-        ib [9 8 7]
-        bl (route/packed-blob [1 2 3] [{:address a1} {:address a2 :inline ib}])
+        ib (B [9 8 7])
+        bl (route/packed-blob (B [1 2 3]) [{:address a1} {:address a2 :inline ib}])
         p (route/parts bl)]
     (testing "body ‖ entries ‖ entries-len u32 ‖ count u32 ‖ 5"
-      (is (= 5 (peek (vec bl))))
-      (is (= [1 2 3] (:body p)))
+      (is (= 5 (kind-byte bl)))
+      (is (= (B [1 2 3]) (:body p)))
       (is (= [a1 a2] (:routes p)))
       (is (= {1 ib} (:inline p))))
     (testing "with no inline entry it is the kind-2 blob"
-      (is (= (route/blob [1 2 3] [a1]) (route/packed-blob [1 2 3] [{:address a1}]))))
+      (is (= (route/blob (B [1 2 3]) [a1]) (route/packed-blob (B [1 2 3]) [{:address a1}]))))
     (testing "an inline entry keeps its route, and its bytes are believed only against the seal its parent names"
       (let [s0 "aa" s1 (b/hex (route/seal ib))]
         (is (= [[s0 a1] [s1 a2]] (route/learned [s0 s1] (:routes p))))
         (is (= {s1 ib} (route/learned-inline [s0 s1] (:inline p))))
-        (is (= :seal-mismatch (type-of (fn [] (route/learned-inline [s0 (b/hex (route/seal [1]))] (:inline p))))))))))
+        (is (= :seal-mismatch (type-of (fn [] (route/learned-inline [s0 (b/hex (route/seal (B [1])))] (:inline p))))))))))
 
 (deftest a-network-atom-stores-small-strings-inside-their-parent
   (let [s (stand-in {})
@@ -252,7 +273,7 @@
         w (a/remote-atom cfg p)]
     (a/reset! w v)
     (let [blobs (vals @(:store s))
-          kinds (frequencies (map (fn [bl] (peek (vec bl))) blobs))
+          kinds (frequencies (map kind-byte blobs))
           values (filter (fn [bl] (= :value (codec/block-kind (route/body-of bl)))) blobs)]
       (testing "the short strings ride inline in a kind-5 parent, and every string keeps its own blob (its route)"
         (is (pos? (get kinds 5 0)))
@@ -260,9 +281,60 @@
     (testing "a fresh reader gets the value back, the two short strings from their parent (its inline index), not a GET"
       (let [r (a/remote-atom cfg p)]
         (is (= v (a/deref r)))
-        (is (= #{"alice" "hello"} (set (map (fn [[_ bs]] (b/utf8->str (subvec (vec bs) 24))) @(:inline (.-cfg r))))))))
+        (is (= #{"alice" "hello"} (set (map (fn [[_ bs]] (b/utf8->str (b/slice bs 24 (b/bcount bs)))) @(:inline (.-cfg r))))))))
     (testing "a swap that keeps the inline children (a sibling changes) carries them again, readable after"
       (a/swap! w assoc-in [:m :n] 1)
       (is (= (assoc-in v [:m :n] 1) (a/deref (a/remote-atom cfg p))))
       (a/swap! w assoc :top "t")
       (is (= (-> v (assoc-in [:m :n] 1) (assoc :top "t")) (a/deref (a/remote-atom cfg p)))))))
+
+;; ── binaries end to end (the U2 unit, 2026-12-09) ─────────────────────────────────────────────────────────────────
+
+(deftest a-fetched-blob-is-viewed-where-the-host-put-it
+  (testing "a GET answers the host's byte array (:as :bytes); the blob, its body and its trailer's parse are eve.bin
+            views of THAT array — no base64, no byte vector, no copy between the store and the believed body"
+    (let [body (b/join [(B (range 200)) (b/utf8 "a body, stored and fetched")])
+          a1 "000102030405060708090a0b0c0d0e0f"
+          bl (route/blob body [a1])
+          addr (route/address-hex bl)
+          wire (b/host-bytes bl)                       ;; the array the host's GET answers
+          answered (atom [])
+          p {:request (fn [req]
+                        (swap! answered conj req)
+                        (cond (str/includes? (:url req) "/presign")
+                              {:status 200 :headers {} :body (str "{\"urls\":{\"" addr "\":\"https://store.example/" addr "\"}}")}
+                              :else {:status 200 :headers {} :body wire}))
+             :sleep (fn [_] nil) :now-ms (fn [] 0) :seed 1}
+          cfg {:endpoint "https://broker.example" :domain-id "d1" :api-key "k" :routes (atom {})}
+          child (apply str (repeat 64 "c"))             ;; the one seal the body names (its trailer routes it to a1)
+          x (route/ref-of bl)
+          got (get (r/run p (blobs/fetch-refs cfg [x] (fn [_] [child]))) x)
+          run-of (fn [x] (bin/run x))]
+      (is (= :bytes (:as (last @answered))) "the GET asks for bytes")
+      (is (= body got))
+      (is (b/bin? got))
+      (is (identical? wire (first (run-of got))) "the believed body views the fetched array itself")
+      (is (= 0 (second (run-of got))))
+      (let [pp (route/parts (b/as-bin wire))]
+        (is (identical? wire (first (run-of (:body pp)))) "a parse's body: a view")
+        (is (= [a1] (:routes pp)) "the trailer read in place")
+        (is (= a1 (get @(:routes cfg) child)) "its route learned from the trailer")))))
+
+(deftest per-block-parse-address-and-seal
+  (testing "1,000 blocks of 4 KB: each parsed (route/parts), addressed (XXH3-128 of the blob) and its seal checked
+            (SHA-256 of the body) — the reader's per-block work; the number is printed, no bar yet"
+    (let [n 1000
+          base (B (map (fn [i] (mod (* i 31) 256)) (range 4096)))
+          blobs (mapv (fn [i] (let [body (b/join [(b/u32le i) (b/slice base 4 4096)])]
+                                [(route/seal-hex body) (route/blob body ["000102030405060708090a0b0c0d0e0f"])]))
+                      (range n))
+          t0 (proc/now-ms)
+          ok (reduce (fn [acc [sl bl]]
+                       (let [pp (route/parts bl)
+                             a (route/address-hex bl)]
+                         (if (and (= 32 (count a)) (route/seal-ok? sl (route/sealed pp))) (inc acc) acc)))
+                     0 blobs)
+          ms (- (proc/now-ms) t0)]
+      (println (str "per-block-parse-address-and-seal: " n " blocks of 4096 B in " ms " ms ("
+                    (/ (double ms) n) " ms a block)"))
+      (is (= n ok)))))

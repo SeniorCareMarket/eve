@@ -14,21 +14,25 @@
             [eve.net.sha256 :as sha]))
 
 (deftest the-standards
-  (is (= "8ea2b7ca516745bfeafc49904b496089" (b/hex (aes/aes256-encrypt-block (vec (range 32)) (b/unhex "00112233445566778899aabbccddeeff")))))
+  (is (= "8ea2b7ca516745bfeafc49904b496089" (b/hex (aes/aes256-encrypt-block (b/of-ints (range 32)) (b/unhex "00112233445566778899aabbccddeeff")))))
   (let [key (b/unhex "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
         iv (b/unhex "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
         pt (b/unhex "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")]
     (is (= "601ec313775789a5b7a7f504bbf3d228f443e3ca4d62b59aca84e990cacaf5c5" (b/hex (prim/aes256-ctr key iv pt))))
     (is (= pt (prim/aes256-ctr key iv (prim/aes256-ctr key iv pt))))
-    (is (= 5 (count (prim/aes256-ctr key iv [1 2 3 4 5])))))
-  (is (= "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7" (b/hex (c/hmac-sha256 (vec (repeat 20 11)) (b/utf8 "Hi There")))))
+    (is (= 5 (b/bcount (prim/aes256-ctr key iv (b/of-ints [1 2 3 4 5]))))))
+  (is (= "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7" (b/hex (c/hmac-sha256 (b/of-ints (repeat 20 11)) (b/utf8 "Hi There")))))
   (is (= "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
-         (b/hex (c/hkdf-sha256 (vec (repeat 22 11)) (b/unhex "000102030405060708090a0b0c") (b/unhex "f0f1f2f3f4f5f6f7f8f9") 42)))))
+         (b/hex (c/hkdf-sha256 (b/of-ints (repeat 22 11)) (b/unhex "000102030405060708090a0b0c") (b/unhex "f0f1f2f3f4f5f6f7f8f9") 42))))
+  (testing "an empty salt is 32 zero bytes, and a key longer than one HMAC block is two blocks sliced"
+    (is (= (c/hkdf-sha256 (b/of-ints (repeat 22 11)) (b/zeros 0) (b/zeros 0) 40)
+           (c/hkdf-sha256 (b/of-ints (repeat 22 11)) (b/zeros 32) (b/zeros 0) 40)))
+    (is (= 40 (b/bcount (c/hkdf-sha256 (b/of-ints (repeat 22 11)) (b/zeros 0) (b/zeros 0) 40))))))
 
-(def ^:private gak (vec (range 100 132)))
-(def ^:private nonce-a (vec (range 1 17)))
-(def ^:private nonce-b (vec (range 17 33)))
-(def ^:private plain (mapv (fn [i] (mod (* i 7) 256)) (range 200)))
+(def ^:private gak (b/of-ints (range 100 132)))
+(def ^:private nonce-a (b/of-ints (range 1 17)))
+(def ^:private nonce-b (b/of-ints (range 17 33)))
+(def ^:private plain (b/of-ints (map (fn [i] (mod (* i 7) 256)) (range 200))))
 
 (deftest interop-with-an-independent-implementation
   (let [k (c/derive-block-key gak nonce-a 5 9)]
@@ -40,14 +44,14 @@
 (deftest per-block-and-authenticated
   (let [k1 (c/derive-block-key gak nonce-a 5 9)]
     (is (= 4 (count (distinct [k1 (c/derive-block-key gak nonce-b 5 9) (c/derive-block-key gak nonce-a 6 9) (c/derive-block-key gak nonce-a 5 10)]))))
-    (is (nil? (c/derive-block-key gak (vec (repeat 16 0)) 5 9)) "an all-zero nonce: shredded, no key"))
+    (is (nil? (c/derive-block-key gak (b/zeros 16) 5 9)) "an all-zero nonce: shredded, no key"))
   (let [ctx {:gak gak :nonce nonce-a :page-id 3 :slot-idx 1}
         ca (c/encrypt-blob ctx plain)
-        addr (b/hex (sha/sha256 plain))]
+        addr (b/hex (prim/sha256 plain))]
     (is (not= ca plain))
     (is (not= ca (c/encrypt-blob {:gak gak :nonce nonce-b :page-id 3 :slot-idx 2} plain)) "the same plaintext, another block")
     (is (= plain (c/decrypt-blob ctx ca addr)))
-    (is (= :authentication (try (c/decrypt-blob ctx (update ca 7 (fn [x] (bit-xor x 1))) addr) nil
+    (is (= :authentication (try (c/decrypt-blob ctx (b/join [(b/slice ca 0 7) (b/xor-byte (b/slice ca 7 8) 1) (b/slice ca 8 (b/bcount ca))]) addr) nil
                                 (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) e (:type (ex-data e))))))))
 
 (defn- portable-hmac [key msg]

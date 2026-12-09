@@ -10,7 +10,7 @@
                  encrypting and decrypting are the one transform.
 
    CTR does not authenticate: a blob is addressed by the SHA-256 of its plaintext, so `decrypt-blob` takes that address
-   and throws when the recovered plaintext does not hash to it. Bytes are vectors of 0..255 (eve.net.bytes). The
+   and throws when the recovered plaintext does not hash to it. Bytes are eve.bin binaries (eve.net.bytes). The
    primitives — SHA-256, HMAC-SHA256, AES-256-CTR — are the host's crypto feature (eve.crypto: a native adapter where
    the host has one, adapters/crypto/portable's cljc elsewhere); HKDF and the per-block key are written here."
   (:require [eve.crypto :as prim]
@@ -18,29 +18,35 @@
 
 ;; ── HMAC-SHA256 (the host's) and HKDF-SHA256 (RFC 5869) ──────────────────────────────────────────────────────────
 
-(defn hmac-sha256 "RFC 2104 over SHA-256 (the host's crypto feature)" [key msg] (prim/hmac-sha256 (vec key) (vec msg)))
+(defn hmac-sha256 "RFC 2104 over SHA-256 (the host's crypto feature)" [key msg] (prim/hmac-sha256 key msg))
+
+(def ^:private ZERO-SALT (b/zeros 32))
+(def ^:private EMPTY (b/zeros 0))
+
+(defn- ctr-byte "the one byte of an HKDF block counter (1..255)" [ctr] (b/slice (b/u32le ctr) 0 1))
 
 (defn hkdf-sha256
-  "n bytes of RFC 5869 extract-then-expand; an empty salt is 32 zero bytes"
+  "n bytes of RFC 5869 extract-then-expand (binaries in and out); an empty salt is 32 zero bytes"
   [ikm salt info n]
-  (let [prk (hmac-sha256 (if (empty? salt) (vec (repeat 32 0)) salt) ikm)]
-    (loop [t [] out [] ctr 1]
-      (if (>= (count out) n)
-        (subvec out 0 n)
-        (let [t2 (hmac-sha256 prk (conj (into (vec t) info) ctr))] (recur t2 (into out t2) (inc ctr)))))))
+  (let [prk (hmac-sha256 (if (zero? (b/bcount salt)) ZERO-SALT salt) ikm)]
+    (loop [t EMPTY ts [] got 0 ctr 1]
+      (if (>= got n)
+        (b/slice (if (= 1 (count ts)) (first ts) (b/join ts)) 0 n)
+        (let [t2 (hmac-sha256 prk (b/join [t info (ctr-byte ctr)]))]
+          (recur t2 (conj ts t2) (+ got (b/bcount t2)) (inc ctr)))))))
 
 ;; ── the per-block key, the IV, blobs ────────────────────────────────────────────────────────────────────────────
 
 (defn derive-block-key
   "the 32-byte key of one block, nil for an all-zero nonce (a crypto-shredded block)"
   [gak nonce page-id slot-idx]
-  (when-not (every? zero? nonce)
-    (hkdf-sha256 (vec gak) (vec nonce)
-                 [(mod (quot page-id 256) 256) (mod page-id 256)
-                  (mod (quot slot-idx 16777216) 256) (mod (quot slot-idx 65536) 256) (mod (quot slot-idx 256) 256) (mod slot-idx 256)]
+  (when-not (b/all-zero? nonce)
+    (hkdf-sha256 gak nonce
+                 ;; page-id u16 BE ‖ slot-idx u32 BE
+                 (b/join [(b/slice (b/u32be page-id) 2 4) (b/u32be slot-idx)])
                  32)))
 
-(defn blob-iv "SHA-256(block key)[0..16)" [block-key] (subvec (vec (prim/sha256 (vec block-key))) 0 16))
+(defn blob-iv "SHA-256(block key)[0..16)" [block-key] (b/slice (prim/sha256 block-key) 0 16))
 
 (defn crypt-blob
   "the AES-256-CTR transform of a blob under the block key its ctx {:gak :nonce :page-id :slot-idx} names: encrypts a

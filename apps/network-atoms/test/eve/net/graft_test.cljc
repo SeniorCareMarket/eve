@@ -23,24 +23,28 @@
 (deftest the-layout-by-offset
   (let [v (g/encode {:old-root (sha "old") :new-root (sha "new") :epoch 7 :timestamp-ms 1700000000000
                      :branch [(sha "b0") (sha "b1")] :blobs [(sha "x")] :retired [(sha "r0")]})]
-    (is (= 228 (count v)))
-    (is (= "54465247" (b/hex (subvec v 0 4))) "magic 0x47524654 as a little-endian u32 (graft.js:117)")
-    (is (= [3 0] [(nth v 4) (nth v 5)]))
+    (is (b/bin? v))
+    (is (= 228 (b/bcount v)))
+    (is (= "54465247" (b/hex (b/slice v 0 4))) "magic 0x47524654 as a little-endian u32 (graft.js:117)")
+    (is (= [3 0] [(b/ubyte v 4) (b/ubyte v 5)]))
     (is (= 7 (b/read-u32le v 6)))
     (is (= [(mod 1700000000000 4294967296) (quot 1700000000000 4294967296)] [(b/read-u32le v 10) (b/read-u32le v 14)]))
-    (is (= [0 0 0 0 0 0] (subvec v 18 24)))
-    (is (= (sha "old") (b/hex (subvec v 24 56))))
+    (is (b/all-zero? (b/slice v 18 24)))
+    (is (= (sha "old") (b/hex (b/slice v 24 56))))
     (is (= [2 1 1] [(b/read-u32le v 88) (b/read-u32le v 92) (b/read-u32le v 96)]))
-    (is (= (sha "b0") (b/hex (subvec v 100 132))))
-    (is (= (sha "r0") (b/hex (subvec v 196 228))))))
+    (is (= (sha "b0") (b/hex (b/slice v 100 132))))
+    (is (= (sha "r0") (b/hex (b/slice v 196 228))))))
 
 (deftest decode-refuses
   (let [v (g/encode {:old-root (sha "o") :new-root (sha "n") :branch [(sha "a") (sha "b")]})
-        throws? (fn [x] (try (g/decode x) false (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) _ true)))]
-    (is (throws? (assoc v 0 0)) "bad magic")
-    (is (throws? (assoc v 4 99)) "wrong version")
-    (is (throws? (subvec v 0 (dec (count v)))) "short SHA lists")
-    (is (throws? (subvec v 0 50)) "truncated")))
+        throws? (fn [x] (try (g/decode x) false (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) _ true)))
+        n (b/bcount v)
+        with-byte (fn [i x] (b/join [(b/slice v 0 i) (b/of-ints [x]) (b/slice v (inc i) n)]))]
+    (is (not (throws? v)))
+    (is (throws? (with-byte 0 0)) "bad magic")
+    (is (throws? (with-byte 4 99)) "wrong version")
+    (is (throws? (b/slice v 0 (dec n))) "short SHA lists")
+    (is (throws? (b/slice v 0 50)) "truncated")))
 
 (deftest graft-possible
   (let [winner (fn [m] (g/decode (g/encode (merge {:old-root (sha "o") :new-root (sha "n")} m))))]
@@ -52,8 +56,9 @@
 
 (deftest the-bloom-rule
   (let [k (sha "a-node") bl (g/bloom [k])
-        on (count (filter (fn [i] (odd? (quot (nth bl (quot i 8)) (nth [1 2 4 8 16 32 64 128] (mod i 8))))) (range 4096)))]
-    (is (= 512 (count bl)))
+        on (count (filter (fn [i] (odd? (quot (b/ubyte bl (quot i 8)) (nth [1 2 4 8 16 32 64 128] (mod i 8))))) (range 4096)))]
+    (is (b/bin? bl))
+    (is (= 512 (b/bcount bl)))
     (is (<= 1 on 4))
     (is (g/might-contain? bl k))
     (is (not (g/might-contain? (g/bloom [(sha "other")]) k)))))
