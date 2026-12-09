@@ -151,11 +151,23 @@
    JavaScript string holds; a clojerl string is UTF-8, so a code point
    above U+FFFF is two units there, a surrogate pair)."
   [s]
-  (vec (mapcat (fn [cp] (if (< cp 0x10000)
-                          [cp]
-                          (let [v (- cp 0x10000)]
-                            [(+ 0xD800 (bit-shift-right v 10)) (+ 0xDC00 (bit-and v 0x3FF))])))
-               (unicode/characters_to_list s))))
+  ;; U2 (2026-12-09): one eager pass into a vector — the lazy mapcat it was made a seq and a vector a character
+  (loop [cs (seq (unicode/characters_to_list s)) out []]
+    (if cs
+      (let [cp (first cs)]
+        (recur (next cs)
+               (if (< cp 0x10000)
+                 (conj out cp)
+                 (let [v (- cp 0x10000)]
+                   (conj (conj out (+ 0xD800 (bit-shift-right v 10))) (+ 0xDC00 (bit-and v 0x3FF)))))))
+      out)))
+
+;; THE TEXT BY INDEX (eve.net.json, U2 2026-12-09): the host's own string indexing (unit-count, unit-at, unit-slice —
+;; one indexing the three agree on). nil here: this host's strings have no constant-time index, so eve.net.json reads
+;; the text's utf16-units vector by index.
+(def unit-count nil)
+(def unit-at nil)
+(def unit-slice nil)
 
 (defn host-char?
   "A character of the host's own char type. basilisp and clojerl have none: a

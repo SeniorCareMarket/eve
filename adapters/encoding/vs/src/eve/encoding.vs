@@ -135,14 +135,28 @@
 ;; read through eve.net.bytes): a code point past U+FFFF answers as its UTF-16 surrogate pair, as
 ;; every other host's row answers. The spike's one-liner here answered the code points themselves,
 ;; which diverges from the other rows on astral characters and would split the wire's bytes by host.
+;; U2 (2026-12-09): one eager pass into a transient, a char at a time — the lazy mapcat it was (a seq and a vector a
+;; character) was 9.0 s of a mirror click's 45 s in a CPU profile, under eve.net.json's reader.
 (defn utf16-units
   "The UTF-16 code units of string s, as integers: a code point past U+FFFF as its surrogate pair."
   [s]
-  (vec (mapcat (fn [c] (let [cp (int c)]
-                         (if (> cp 0xFFFF)
-                           (let [v (- cp 0x10000)] [(+ 0xD800 (quot v 1024)) (+ 0xDC00 (mod v 1024))])
-                           [cp])))
-               s)))
+  (loop [cs (seq s) out (transient [])]
+    (if cs
+      (let [cp (int (first cs))]
+        (recur (next cs)
+               (if (> cp 0xFFFF)
+                 (let [v (- cp 0x10000)] (conj! (conj! out (+ 0xD800 (quot v 1024))) (+ 0xDC00 (mod v 1024))))
+                 (conj! out cp))))
+      (persistent! out))))
+
+;; THE TEXT BY INDEX (eve.net.json, U2 2026-12-09): the host's own string indexing, one indexing the three agree on —
+;; the count, the unit at i as an integer, the string of [from, to) — so a reader walks a text without a vector of its
+;; units. Here a UTF-8 byte: the byte view every namespace keeps (`.-length`, `.charCodeAt`, `.slice`; VS's
+;; docs/abi.md §Bytes). JSON's own characters are ASCII, one byte each, and no byte of a multi-byte character is below
+;; 0x80, so the byte walk finds the same delimiters, and a run cut between them is whole characters.
+(defn unit-count "the count of string s's bytes" [s] (.-length s))
+(defn unit-at "the byte at i of string s" [s i] (.charCodeAt s i))
+(defn unit-slice "the string of bytes [from, to) of s" [s from to] (.slice s from to))
 (defn host-char? [v] (char? v))
 (defn byte-array?
   "x is a host byte array: what the flat writer and reader take as chunk bytes wherever a value itself might be

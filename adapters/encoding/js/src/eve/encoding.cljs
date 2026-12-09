@@ -118,6 +118,13 @@
         (recur (inc i) (conj! out (.charCodeAt s i)))
         (persistent! out)))))
 
+;; THE TEXT BY INDEX (eve.net.json, U2 2026-12-09): the host's own string indexing, one indexing the three agree on —
+;; the count, the unit at i as an integer, the string of [from, to) — so a reader walks a text without a vector of its
+;; units. Here a UTF-16 unit, the string's own. A host whose strings have no constant-time index sets the three nil.
+(defn unit-count "the count of string s's units" [s] (.-length s))
+(defn unit-at "the unit at i of string s, as an integer" [s i] (.charCodeAt s i))
+(defn unit-slice "the string of units [from, to) of s" [s from to] (.substring s from to))
+
 (defn make-bytes
   "n zeroed bytes (the host's byte array, as eve's codec holds bytes)."
   [n]
