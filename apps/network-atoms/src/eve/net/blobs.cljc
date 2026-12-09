@@ -32,6 +32,11 @@
    one requests step, PRESIGN-BATCH keys a call. A platform with no clock (:now-ms) caches nothing and presigns each
    chunk just before its GETs, as before.
 
+   A RECORD's attestation rides beside its image, never on it (a binary carries no metadata: eve.net.codec): cfg's
+   band index (:bands, an atom {seal band}) holds the band of every record blob believed or routed here, and
+   (attest-of cfg) answers a decode the attestation a record's seal names — a seal is SHA-256(image ‖ band), so the band
+   a seal was believed with is the only one it names.
+
    NAMED LIMIT: the route index is never trimmed while the handle lives (as vs.base.net.tree's registry): one entry per
    block the handle read or wrote."
   (:require [eve.net.run :as r]
@@ -45,12 +50,14 @@
 
 (defn with-routes
   "cfg with a route index (:routes, an atom {seal-hex address-hex}), an inline index (:inline, an atom {seal-hex
-   bytes}: the small value children a packed parent carried, eve.net.route kind 5) and a read-URL cache (:urls, an atom
-   {:fresh {address {:url :exp}} :pending [background presign …]}) when it has none"
+   bytes}: the small value children a packed parent carried, eve.net.route kind 5), a band index (:bands, an atom
+   {seal-hex band}: the records' attested bands) and a read-URL cache (:urls, an atom {:fresh {address {:url :exp}}
+   :pending [background presign …]}) when it has none"
   [cfg]
   (cond-> cfg
     (not (:routes cfg)) (assoc :routes (atom {}))
     (not (:inline cfg)) (assoc :inline (atom {}))
+    (not (:bands cfg)) (assoc :bands (atom {}))
     (not (:urls cfg)) (assoc :urls (atom {:fresh {} :pending []}))))
 
 (defn- inline-index [cfg] (:inline cfg))
@@ -62,6 +69,26 @@
 
 (defn inline-of "the bytes cfg's inline index holds for a seal (a value child its parent carried), or nil" [cfg seal]
   (when-let [ix (inline-index cfg)] (get @ix seal)))
+
+(defn learn-bands! "the {seal band} of records added to cfg's band index" [cfg m]
+  (when-let [ix (:bands cfg)]
+    (when (seq m) (swap! ix merge m)))
+  nil)
+
+(defn band-of-seal "the attested band cfg's band index holds for a record's seal, or nil (not a record, or not seen)" [cfg seal]
+  (when-let [ix (:bands cfg)] (get @ix seal)))
+
+(defn attest-of
+  "a function of a seal to the attestation of the record under it (eve.net.codec/band-attestation of its band), or nil
+   — the attest-of eve.net.codec's decode / decode-rec / value-of-band take, over cfg's band index"
+  [cfg]
+  (fn [seal] (when-let [bd (band-of-seal cfg seal)] (codec/band-attestation bd))))
+
+(defn attested-bands
+  "{seal band} of {seal attestation} (eve.net.codec's encode :attested, encode-rec's third): the bands route-blocks!
+   stores each record with"
+  [attested]
+  (into {} (map (fn [[k at]] [k (codec/attest-band at)])) attested))
 
 (defn- index "cfg's route index, or nil (a config with none learns nothing and routes nothing)" [cfg] (:routes cfg))
 
@@ -101,23 +128,18 @@
         (route/ref? k) (try (route/ref-ok? k bs) (catch #?(:clj Exception :cljs :default) _ false))
         :else false))
 
-(defn- meta-bands
-  "{seal band} of the records among blocks that carry their attestation in their metadata (eve.net.codec's encode: an
-   attested record's image, ::attest)"
-  [blocks]
-  (into {} (keep (fn [[s img]] (when-let [at (codec/attestation img)] [s (codec/attest-band at)]))) blocks))
-
 (defn- inline-body? "is a block body one a packed parent carries inline: a value block of at most INLINE-MAX bytes" [body]
   (and (<= (b/bcount body) route/INLINE-MAX) (= :value (codec/block-kind body))))
 
 (defn route-blocks!
   "{seal {:address :blob}} of the tree blocks ({seal body}: collection and value blocks, their seals named by
    eve.net.codec/child-keys) routed bottom-up — a child outside them by cfg's route index — and learned. bands ({seal
-   band}, and the attestation an image carries in its metadata) names the records among them: each a RECORD blob
-   (eve.net.route kind 4, its band beside its image, its seal the record's digest)"
+   band}: attested-bands of encode's :attested, or a host's) names the records among them: each a RECORD blob
+   (eve.net.route kind 4, its band beside its image, its seal the record's digest), its band learned"
   ([cfg blocks] (route-blocks! cfg blocks {}))
   ([cfg blocks bands]
-   (let [rs (route/route-all blocks codec/child-keys (fn [s] (address-of cfg s)) (merge (meta-bands blocks) bands)
+   (learn-bands! cfg bands)
+   (let [rs (route/route-all blocks codec/child-keys (fn [s] (address-of cfg s)) bands
                              {:inline? (fn [_s body] (inline-body? body))
                               :inline-of (fn [s] (inline-of cfg s))})]
      (learn! cfg (map (fn [[s {:keys [address]}]] [s address]) rs))
@@ -183,11 +205,12 @@
     p))
 
 (defn- believe
-  "the body of blob bs for seal k (believe-parts' checks): a record's image, carrying the attestation its band names
-   (eve.net.codec/with-band: decode gives the record its attestation, and encode keys it by its digest again)"
+  "the body of blob bs for seal k (believe-parts' checks): a record's image, its band learned into cfg's band index
+   (attest-of: decode gives the record its attestation, and encode keys it by its digest again)"
   [cfg k bs kids]
   (let [p (believe-parts cfg k bs kids)]
-    (if-let [band (:band p)] (codec/with-band (:body p) band) (:body p))))
+    (when-let [band (:band p)] (learn-bands! cfg {k band}))
+    (:body p)))
 
 (defn- get-addresses
   "{address blob} of every address: each 100 presigned (one call), then their presigned GETs, PARALLEL at a time, each

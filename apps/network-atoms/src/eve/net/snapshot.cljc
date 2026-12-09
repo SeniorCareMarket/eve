@@ -105,11 +105,12 @@
 (defn- collection? [v] (or (map? v) (vector? v) (set? v) (seq? v)))
 
 (defn- serialize
-  "[the serial form of v, the blocks a collection value needs ({key image})]: a collection encoded whole (eve.net.codec)"
+  "[the serial form of v, the blocks a collection value needs ({key image}), the attestations of the records among them
+   ({key attestation})]: a collection encoded whole (eve.net.codec)"
   [v]
   (if (collection? v)
-    (let [{:keys [root blocks]} (codec/encode v)] [(slot root) blocks])
-    [(serialize-scalar v) {}]))
+    (let [{:keys [root blocks attested]} (codec/encode v)] [(slot root) blocks attested])
+    [(serialize-scalar v) {} {}]))
 
 (declare root-keys)
 
@@ -122,18 +123,22 @@
 (defn snapshot
   "{:body :blob :key :blobs :blocks :routes} of a map: its VSNP body, the body's stored blob (its routes), the root key
    (the blob's reference: address ‖ seal), {address blob} of every block its collection values reach, routed, the
-   same blocks as {seal body}, and their [seal address] pairs"
+   same blocks as {seal body}, and their [seal address] pairs — a record among them (eve.net.codec/attest) stored as a
+   RECORD blob, its band beside its image (:attested {seal attestation})"
   [m]
   (when-not (map? m)
     (throw (ex-info (str "snapshot: the atom's value must be a map, not " (pr-str m)) {:type :not-a-map :value m})))
-  (let [parts (map (fn [[k v]] (let [[kb _] (serialize k) [vb blocks] (serialize v)] {:kb kb :vb vb :blocks blocks})) m)
+  (let [parts (map (fn [[k v]] (let [[kb _] (serialize k) [vb blocks att] (serialize v)] {:kb kb :vb vb :blocks blocks :att att})) m)
         entries (map (fn [p] [(:kb p) (:vb p)]) (sort-by (fn [p] (b/hex (prim/xxh3-128 (:kb p)))) parts))
         body (frame entries)
-        rs (route/route-all (apply merge {} (map :blocks parts)) codec/child-keys (fn [_] nil))
+        attested (apply merge {} (map :att parts))
+        rs (route/route-all (apply merge {} (map :blocks parts)) codec/child-keys (fn [_] nil)
+                            (into {} (map (fn [[k at]] [k (codec/attest-band at)])) attested))
         blob (route/blob body (mapv (fn [s] (:address (get rs s))) (kids body)))]
     {:body body :blob blob :key (route/ref-of blob)
      :blobs (into {} (map (fn [[_ {:keys [address blob]}]] [address blob])) rs)
      :blocks (apply merge {} (map :blocks parts))
+     :attested attested
      :routes (mapv (fn [[sl {:keys [address]}]] [sl address]) rs)}))
 
 (defn entries
@@ -149,9 +154,11 @@
 
 (defn value-of
   "the map a VSNP blob names, each collection decoded from its blocks through get-block, a function of a key hex → its
-   image (bytes the store addressed by that key: their SHA-256 is the key, checked by the fetch)"
-  [blob get-block]
-  (into {} (map (fn [[k v]] [k (if (by-content? v) (codec/value-of-band (b/unhex (second v)) get-block) v)]) (entries blob))))
+   image (bytes the store addressed by that key: their SHA-256 is the key, checked by the fetch); attest-of (or nil) a
+   function of a key hex → the attestation of the record under it (eve.net.codec/decode's)"
+  ([blob get-block] (value-of blob get-block nil))
+  ([blob get-block attest-of]
+   (into {} (map (fn [[k v]] [k (if (by-content? v) (codec/value-of-band (b/unhex (second v)) get-block attest-of) v)]) (entries blob)))))
 
 ;; ── the skeleton (WIRE.md §4) ──
 

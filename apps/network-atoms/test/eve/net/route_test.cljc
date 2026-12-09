@@ -86,9 +86,9 @@
   (let [rec (codec/attest {:id "m1" :author "alice"} {:epoch 3 :spec-id (B (repeat 32 5)) :evaluator (B (repeat 16 9))
                                                       :group-root (B (repeat 32 7)) :principal-commit nil})
         enc (codec/encode {:r rec})
-        k (some (fn [[k img]] (when (codec/attestation img) k)) (:blocks enc))
+        [k at] (first (:attested enc))
         img (get (:blocks enc) k)
-        at-band (codec/attest-band (codec/attestation img))
+        at-band (codec/attest-band at)
         a1 "000102030405060708090a0b0c0d0e0f"
         bl (route/record-blob img at-band [a1])]
     (testing "image ‖ band ‖ routes ‖ count u32 LE ‖ kind 4, the band beside the image"
@@ -112,13 +112,14 @@
     (testing "a VECTOR record — a T-VEC root image of 81 bytes whose band would read as a node's slots — splits by its kind"
       (let [vr (codec/attest [1 2 3] {:epoch 1 :spec-id (B (repeat 32 1)) :evaluator (B (repeat 16 2))})
             ve (codec/encode {:v vr})
-            [vk vimg] (some (fn [[k img]] (when (codec/attestation img) [k img])) (:blocks ve))
-            vb (route/record-blob vimg (codec/attest-band (codec/attestation vimg)) [])]
+            [vk vat] (first (:attested ve))
+            vimg (get (:blocks ve) vk)
+            vb (route/record-blob vimg (codec/attest-band vat) [])]
         (is (= 81 (b/bcount (route/body-of vb))))
         (is (= (codec/child-keys vimg) (codec/child-keys (route/body-of vb))))
         (is (route/ref-ok? (route/ref (route/address-hex vb) vk) vb))))
     (testing "the band names the attestation back (codec/band-attestation, attest-band's inverse)"
-      (is (= (codec/attestation img) (codec/band-attestation at-band)))
+      (is (= at (codec/band-attestation at-band)))
       (is (= at-band (codec/attest-band (codec/band-attestation at-band)))))
     (testing "a band that is not 128 bytes is refused, never padded"
       (is (= :bad-band (type-of (fn [] (route/record-blob img (B [1 2 3]) []))))))))

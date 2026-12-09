@@ -161,8 +161,8 @@
   (let [seen (atom [])
         [ra s p] (setup {:claim (fn [ctx] (swap! seen conj ctx) nil)})
         v {:rooms {:public {:messages [(record "alice" 1) (record "bob" 2)]}}}
-        {:keys [blocks]} (codec/encode v)
-        recs (into {} (filter (fn [[_ img]] (codec/attestation img))) blocks)]
+        {:keys [blocks attested]} (codec/encode v)
+        recs (select-keys blocks (keys attested))]
     (is (= 2 (count recs)))
     (a/swap! ra (fn [_] v))
     (testing "each record's blob is kind 4, its band beside its image, answering to the record's digest"
@@ -170,12 +170,12 @@
         (doseq [[k img] recs]
           (let [bl (some (fn [bl] (when (= 4 (b/ubyte bl (dec (b/bcount bl)))) (when (= img (route/body-of bl)) bl))) stored)]
             (is (some? bl) (str "a kind-4 blob for " k))
-            (is (= (codec/attest-band (codec/attestation img)) (route/band-of bl)))
+            (is (= (codec/attest-band (get attested k)) (route/band-of bl)))
             (is (= k (route/seal-hex (route/sealed (route/parts bl)))))))))
     (testing "the claim's opening gives a record the bytes its seal covers: image ‖ band"
       (let [op (:opening (first @seen))]
         (doseq [[k img] recs]
-          (is (= (b/join [img (codec/attest-band (codec/attestation img))]) (get op k)))
+          (is (= (b/join [img (codec/attest-band (get attested k))]) (get op k)))
           (is (route/seal-ok? k (get op k))))))
     (testing "a fresh reader believes each record and gives it its attestation back"
       (let [got (a/deref (a/remote-atom cfg p))

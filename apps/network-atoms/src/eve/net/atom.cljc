@@ -92,10 +92,10 @@
                     :entries nil
                     :rng (r/rng (or (:seed platform) 1))}))))
 
-(defn- run [ra step] (r/run (.-platform ra) step))
-(defn- now [ra] ((or (:now-ms (.-platform ra)) (fn [] 0))))
-(defn- st [ra] (clojure.core/deref (.-state ra)))
-(defn- st! [ra f & args] (apply clojure.core/swap! (.-state ra) f args))
+(defn- run [ra step] (r/run (.-platform ^NetAtom ra) step))
+(defn- now [ra] ((or (:now-ms (.-platform ^NetAtom ra)) (fn [] 0))))
+(defn- st [ra] (clojure.core/deref (.-state ^NetAtom ra)))
+(defn- st! [ra f & args] (apply clojure.core/swap! (.-state ^NetAtom ra) f args))
 
 ;; ── the snapshot (VSNP) of a map, and back: eve.net.snapshot's, which every client of the atom shares ─────────────
 
@@ -122,16 +122,16 @@
   [k]
   (reduce (fn [acc c] (+ (* acc 16) (b/hex-value c))) 0 (subs k 0 13)))
 
-(defn- seen-cap [seen] (eve.host/alength (:slots seen)))
+(defn- seen-cap [seen] (eve.host/alength ^longs (:slots seen)))
 
 (defn- seen-at
   "slot i's fold, 0 when empty — a fresh long-array holds nil, not 0, on ClojureScript (its long-array fills with its
    init value, nil when none is given): read as 0, or a probe of an empty set never ends (measured: a page's first
    read of a network atom with blocks hung in seen-slot)"
-  [slots i]
+  [^longs slots i]
   (or (eve.host/aget slots i) 0))
 
-(defn- seen-put! [slots i v] (eve.host/aset slots i (eve.host/long v)))
+(defn- seen-put! [^longs slots i v] (eve.host/aset slots i (eve.host/long v)))
 
 (defn- seen-slot
   "the slot of fold f in slots — the fold's own, or the empty slot it would take"
@@ -192,13 +192,13 @@
 ;; of the value replaced) and a read of the whole tree, level by level, each block checked against its key and the tree
 ;; checked canonical (decode-rec) before its value is trusted.
 
-(defn- tree-of [ra] (:tree (.-platform ra)))
+(defn- tree-of [ra] (:tree (.-platform ^NetAtom ra)))
 
 (defn- block-root?
   "is the atom a BLOCK ROOT (cfg :root :block): its value one tree whose root block is the root — the root blob that
    block's stored blob, the root key its reference — rather than a VSNP snapshot of top-level entries (the default)"
   [ra]
-  (= :block (:root (.-cfg ra))))
+  (= :block (:root (.-cfg ^NetAtom ra))))
 
 (defn- fetch-tree-step
   "a step answering imgs with every block the keys reach that it lacks: one presign batch and its GETs per level (each
@@ -220,9 +220,9 @@
    :hydrate, imgs as they were)"
   [ra keys imgs]
   (if-let [t (tree-of ra)]
-    (do (when (seq keys) ((:hydrate t) (.-cfg ra) keys)) (r/done imgs))
+    (do (when (seq keys) ((:hydrate t) (.-cfg ^NetAtom ra) keys)) (r/done imgs))
     (let [want (vec (distinct (remove (fn [k] (contains? imgs k)) keys)))]
-      (if (empty? want) (r/done imgs) (r/fmap (blobs/fetch-blocks (.-cfg ra) want) (fn [got] (merge imgs got)))))))
+      (if (empty? want) (r/done imgs) (r/fmap (blobs/fetch-blocks (.-cfg ^NetAtom ra) want) (fn [got] (merge imgs got)))))))
 
 ;; ── the tally: who holds a block (docs/memory-model.md's THE TALLY, over the blocks a handle knows) ───────────────────
 ;; :counts {key [n kids]} — n the references the handle has counted to the block (its parents' slots, an entry's slot),
@@ -331,7 +331,8 @@
         (if (collection? v)
           (let [{:keys [key rec blocks local bands]} (if-let [t (tree-of ra)]
                                                  ((:encode t) v (:rec h) (fn [x] (contains? (:counts (st ra)) x)))
-                                                 (let [[r acc] (codec/encode-rec v (:rec h))] {:key (codec/rec-key r) :rec r :blocks acc}))]
+                                                 (let [[r acc att] (codec/encode-rec v (:rec h))]
+                                                   {:key (codec/rec-key r) :rec r :blocks acc :bands (blobs/attested-bands att)}))]
             {:kb kb :vb (snap/slot key) :sk sk :key key :rec rec :val v :blocks blocks :local local :bands bands})
           {:kb kb :vb (snap/trunk-bytes v) :sk sk :key nil :rec nil :val v})))))
 
@@ -347,7 +348,7 @@
    from its root key (eve's own read: the whole tree fetched — only the blocks the handle lacks — checked canonical and
    decoded; a host's :tree: opened, its blocks read as used); the tally moved from the old roots to the new"
   [ra dr s]
-  (let [cfg (.-cfg ra)
+  (let [cfg (.-cfg ^NetAtom ra)
         t (tree-of ra)
         blob (:root-body dr)
         raw (if (and (b/nonempty? blob) (<= 8 (b/bcount blob))) (snap/unframe blob) [])
@@ -373,7 +374,7 @@
                                           (let [rk (second x)
                                                 [v rec] (if t
                                                           [((:open t) cfg rk) nil]
-                                                          (codec/decode-rec (b/unhex rk) get-block))]
+                                                          (codec/decode-rec (b/unhex rk) get-block (blobs/attest-of cfg)))]
                                             [k {:kb kb :vb vb :sk sk :key rk :rec rec :val v}])
                                           [k {:kb kb :vb vb :sk sk :key nil :rec nil :val x}])))
                               fresh-entries (into {} (map read1 changed))
@@ -400,7 +401,7 @@
    lacks, the root block from the deref; a host's :tree: opened, its blocks read as used), the tally moved from the old
    root to the new"
   [ra dr s]
-  (let [cfg (.-cfg ra)
+  (let [cfg (.-cfg ^NetAtom ra)
         t (tree-of ra)
         rk (:root-key dr)
         seal (when (some? rk) (route/ref-seal rk))
@@ -416,7 +417,7 @@
                   (r/then (if t (r/done imgs) (fetch-tree-step cfg [seal] imgs (or (:counts s) {})))
                           (fn [imgs]
                             (let [get-block (fn [k] (or (get imgs k) (throw (ex-info "eve.net.atom: a block not fetched" {:key k}))))
-                                  [v rec] (if t [((:open t) cfg seal) nil] (codec/decode-rec (b/unhex seal) get-block))
+                                  [v rec] (if t [((:open t) cfg seal) nil] (codec/decode-rec (b/unhex seal) get-block (blobs/attest-of cfg)))
                                   same? (= seal (:key old))
                                   [counts _] (if same? [(or (:counts s) {}) nil] (hold (or (:counts s) {}) (image-fn ra imgs) [seal]))
                                   [counts _] (if (or same? (nil? (:key old))) [counts nil] (let-go counts [(:key old)]))]
@@ -425,7 +426,7 @@
                                        :header (:root-header dr)}))))))))))
 
 (defn- release-lease! [ra lease-id]
-  (when lease-id (run ra (wire/release-reader (.-cfg ra) lease-id))))
+  (when lease-id (run ra (wire/release-reader (.-cfg ^NetAtom ra) lease-id))))
 
 (defn- old-root?
   "does the broker's deref name a root this reader cannot read: a root key that is not a v2 reference (64 hex: written
@@ -447,7 +448,7 @@
    learned from its trailer. A root that fails throws: the reader never decodes a root its key does not name (J7); a
    root key written before the 2026-12-07 break throws {:type :old-format}"
   [ra dr]
-  (let [cfg (.-cfg ra) k (:root-key dr) blob (:root-blob dr)
+  (let [cfg (.-cfg ^NetAtom ra) k (:root-key dr) blob (:root-blob dr)
         ;; the seals the root body names: a snapshot's entries' roots, or (a block root) the block's children
         kids (if (block-root? ra) codec/child-keys snap/kids)]
     (cond
@@ -477,7 +478,7 @@
    genesis; the broker has no delete)"
   ([ra] (load! ra false))
   ([ra blind?]
-  (let [dr (run ra (wire/deref-atom (.-cfg ra)))
+  (let [dr (run ra (wire/deref-atom (.-cfg ^NetAtom ra)))
         dr (if (and blind? (old-root? ra dr)) dr (checked-root ra dr))
         s (st ra)
         prev (:lease-id s)]
@@ -519,7 +520,7 @@
     (r/then (fetch-tree-step cfg roots cache {})
             (fn [cache]
               (let [get-block (fn [k] (or (get cache k) (throw (ex-info "eve.net.atom: a block not fetched" {:key k}))))
-                    value (into {} (map (fn [[k v]] [k (if (snap/by-content? v) (first (codec/decode-rec (b/unhex (second v)) get-block)) v)]) parsed))
+                    value (into {} (map (fn [[k v]] [k (if (snap/by-content? v) (first (codec/decode-rec (b/unhex (second v)) get-block (blobs/attest-of cfg))) v)]) parsed))
                     reached (loop [ks (vec roots) seen #{}]
                               (if (empty? ks) seen
                                   (let [k (peek ks)]
@@ -554,7 +555,7 @@
      (cond
        (nil? lease-id) :none
        (and (not force?) (< (- t lease-at) LEASE-RENEW-AFTER-MS)) :fresh
-       :else (if (= "ok" (:status (run ra (wire/renew-lease (.-cfg ra) lease-id))))
+       :else (if (= "ok" (:status (run ra (wire/renew-lease (.-cfg ^NetAtom ra) lease-id))))
                (do (st! ra assoc :lease-at t) :renewed)
                (do (release! ra) :lost))))))
 
@@ -575,8 +576,8 @@
         entries (into {} (map (fn [[k v]] [k (encode-entry ra held k v)])) new-value)
         changed (filter (fn [[k e]] (not (identical? e (get held k)))) entries)
         upload (apply merge {} (map (fn [[_ e]] (:blocks e)) changed))
-        ;; the records among them (a host's :encode names their bands; eve's own encode carries each in its image's
-        ;; metadata): each stored as a RECORD blob, its band beside its image (eve.net.route kind 4)
+        ;; the records among them (a host's :encode names their bands; eve's own, encode-rec's attestations beside its
+        ;; blocks): each stored as a RECORD blob, its band beside its image (eve.net.route kind 4)
         bands (apply merge {} (map (fn [[_ e]] (:bands e)) changed))
         imgs (merge (or (:imgs s) {}) upload)
         ;; a host's :encode names the new value's own blocks (:local), the ones its walk cut at and every block beneath
@@ -592,7 +593,7 @@
         [branch path-retired] (path-diff kids-of old-roots new-roots)
         skel (skeleton image-of (keep :key (vals entries)) branch)
         entries (into {} (map (fn [[k e]] [k (dissoc e :blocks :local :bands)])) entries)
-        cfg (.-cfg ra)
+        cfg (.-cfg ^NetAtom ra)
         ;; every block routed bottom-up (a kept child by the route index), then the snapshot over its roots' routes, then
         ;; the graft: the stored blobs and their addresses (WIRE.md §7)
         routed (blobs/route-blocks! cfg upload bands)
@@ -685,7 +686,8 @@
         {nseal :key rec :rec upload :blocks local :local bands :bands local-band :local-band}
         (if t
           ((:encode t) new-value (:rec old) (fn [x] (contains? (:counts s) x)))
-          (let [[r acc] (codec/encode-rec new-value (:rec old))] {:key (codec/rec-key r) :rec r :blocks acc}))
+          (let [[r acc att] (codec/encode-rec new-value (:rec old))]
+            {:key (codec/rec-key r) :rec r :blocks acc :bands (blobs/attested-bands att)}))
         oseal (:key old)
         imgs (merge (or (:imgs s) {}) upload)
         image-of (let [f (image-fn ra imgs)] (fn [k] (or (get imgs k) (when local (local k)) (f k))))
@@ -697,7 +699,7 @@
         [counts gone] (let-go counts old-roots)
         [branch path-retired] (path-diff kids-of old-roots new-roots)
         skel (skeleton image-of [nseal] branch)
-        cfg (.-cfg ra)
+        cfg (.-cfg ^NetAtom ra)
         old-key (:root-key dr)
         ;; a stamped root: its own header, a region of the root blob (eve.net.route STAMPED) — the root is routed here,
         ;; never under the plain kind
@@ -706,12 +708,12 @@
                          :epoch (or (:epoch dr) 0)}))
         routed (blobs/route-blocks! cfg (if header (dissoc upload nseal) upload) bands)
         ;; the bytes a block's seal covers: its image, ‖ its band for a record (FORMAT.md §2.6) — the band the encode
-        ;; named, the host's for a block of the value written (:local-band) or one it holds (:band), or the attestation
-        ;; eve's own image carries
+        ;; named, the host's for a block of the value written (:local-band) or one it holds (:band), or the band cfg's
+        ;; band index holds for a record eve's own read believed or wrote
         band-of (fn [k] (or (get bands k)
                             (when local-band (local-band k))
                             (when-let [f (when t (:band t))] (f k))
-                            (when-let [at (some-> (get imgs k) codec/attestation)] (codec/attest-band at))))
+                            (blobs/band-of-seal cfg k)))
         sealed-of (fn [k] (when-let [img (image-of k)] (if-let [bd (band-of k)] (b/join [img bd]) img)))
         addr-of (fn [sl] (or (blobs/address-of cfg sl)
                              (throw (ex-info (str "eve.net.atom: no route for seal " sl) {:type :no-route :seal sl}))))
@@ -804,7 +806,7 @@
    skeleton's blocks the handle lacks fetched (or, under a host's :tree, taken in by it) ahead of the next deref. The
    skeleton keys it named"
   [ra msg]
-  (let [skel (learn-skeleton! (.-cfg ra) (some-> (get msg "skeleton_blob") b/from-b64))]
+  (let [skel (learn-skeleton! (.-cfg ^NetAtom ra) (some-> (get msg "skeleton_blob") b/from-b64))]
     (let [imgs (run ra (hydrate-step ra skel (or (:imgs (st ra)) {})))]
       (when-not (tree-of ra) (st! ra assoc :imgs imgs)))
     skel))
@@ -840,7 +842,7 @@
           s (:status res)]
       (cond
         (= s "ok") (:value res)
-        (= s "conflict") (do ((:sleep (.-platform ra)) (jitter-ms ra attempt)) (recur (inc attempt)))
+        (= s "conflict") (do ((:sleep (.-platform ^NetAtom ra)) (jitter-ms ra attempt)) (recur (inc attempt)))
         (= s "denied") (throw (ex-info (str "swap! denied: " (or (:reason res) "policy rejected"))
                                        {:type :policy-denied :reason (:reason res) :detail (:detail res) :by (:by res)}))
         :else (throw (ex-info (str "swap!: unexpected CAS result " (pr-str s)) {:result res}))))))
