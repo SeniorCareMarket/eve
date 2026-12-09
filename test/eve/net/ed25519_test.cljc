@@ -3,9 +3,18 @@
 ;; signature), so the portable code and the kernel answer the same table.
 (ns eve.net.ed25519-test
   (:require [clojure.test :refer [deftest is testing]]
-            [eve.net.bytes :as b]
             [eve.net.ed25519 :as ed]
             [eve.net.sha512 :as sha512]))
+
+;; eve.net.ed25519 and eve.net.sha512 compute over vectors of 0..255; this test's hex and UTF-8 are its own over
+;; vectors (eve.net.bytes answers eve.bin binaries since the U2 unit)
+(def ^:private HEX2 (let [h "0123456789abcdef"] (mapv (fn [x] (str (nth h (quot x 16)) (nth h (mod x 16)))) (range 256))))
+(def ^:private HEXV (zipmap (map str "0123456789abcdef") (range 16)))
+(defn- hex [v] (apply str (map (fn [x] (nth HEX2 x)) v)))
+(defn- unhex [h]
+  (mapv (fn [i] (+ (* 16 (get HEXV (str (nth h (* 2 i))))) (get HEXV (str (nth h (inc (* 2 i))))))) (range (quot (count h) 2))))
+(def ^:private ASCII (zipmap (map str "abcdefghijklmnopqrstuvwxyz") (range 97 123)))
+(defn- ascii "the bytes of lower-case ASCII text" [s] (mapv (fn [c] (get ASCII (str c))) s))
 
 (def RFC8032-VECTORS
   [["1" "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
@@ -63,27 +72,27 @@
 (def MIXED-ORDER-CASE ["8ea6b58beb2ecc0801fbd6c82c6dafee292cd29e8b6698bbb94c566b594d8ba9" "7833" "ef4f62f8479733ad879cfaced3c89a9c39dd4fc795ef2efa1c3eafe4d729a0812abda3de3c7ead8eb9c1cee8664befe56bcc7dd06761a1e39c274f1320f93b04"])
 
 (defn- flip "hex text with byte i XORed by mask" [h i mask]
-  (let [bs (b/unhex h)] (b/hex (assoc bs i (bit-xor (nth bs i) mask)))))
+  (let [bs (unhex h)] (hex (assoc bs i (bit-xor (nth bs i) mask)))))
 
-(defn- verify? [pub msg sig] (ed/verify (b/unhex pub) (b/unhex msg) (b/unhex sig)))
+(defn- verify? [pub msg sig] (ed/verify (unhex pub) (unhex msg) (unhex sig)))
 
 (deftest sha-512
   ;; FIPS 180-4's examples (one block, two blocks) and the empty message
   (is (= "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
-         (b/hex (sha512/sha512 []))))
+         (hex (sha512/sha512 []))))
   (is (= "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
-         (b/hex (sha512/sha512 (b/utf8 "abc")))))
+         (hex (sha512/sha512 (ascii "abc")))))
   (is (= "8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909"
-         (b/hex (sha512/sha512 (b/utf8 "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")))))
+         (hex (sha512/sha512 (ascii "abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")))))
   (testing "every padding boundary: 111, 112 and 128 bytes"
     (doseq [[n h] [[111 "fa9121c7b32b9e01733d034cfc78cbf67f926c7ed83e82200ef86818196921760b4beff48404df811b953828274461673c68d04e297b0eb7b2b4d60fc6b566a2"] [112 "c01d080efd492776a1c43bd23dd99d0a2e626d481e16782e75d54c2503b5dc32bd05f0f1ba33e568b88fd2d970929b719ecbb152f58f130a407c8830604b70ca"] [128 "b73d1929aa615934e61a871596b3f3b33359f42b8175602e89f7e06e5f658a243667807ed300314b95cacdd579f3e33abdfbe351909519a846d465c59582f321"]]]
-      (is (= h (b/hex (sha512/sha512 (vec (repeat n 97))))) (str n " bytes")))))
+      (is (= h (hex (sha512/sha512 (vec (repeat n 97))))) (str n " bytes")))))
 
 (deftest rfc-8032-7-1
   (is (= ["1" "2" "3" "1024" "SHA(abc)"] (mapv first RFC8032-VECTORS)))
   (doseq [[nm seed pub msg sig] RFC8032-VECTORS]
-    (is (= pub (b/hex (ed/public-key (b/unhex seed)))) (str "TEST " nm " public key"))
-    (is (= sig (b/hex (ed/sign (b/unhex seed) (b/unhex msg)))) (str "TEST " nm " signature"))
+    (is (= pub (hex (ed/public-key (unhex seed)))) (str "TEST " nm " public key"))
+    (is (= sig (hex (ed/sign (unhex seed) (unhex msg)))) (str "TEST " nm " signature"))
     (is (true? (verify? pub msg sig)) (str "TEST " nm " verify"))))
 
 (deftest rejections

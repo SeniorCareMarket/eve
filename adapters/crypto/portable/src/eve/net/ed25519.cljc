@@ -17,8 +17,7 @@
    is the reference a native adapter is held to, not a hardened signer.
 
    Bytes are vectors of 0..255 in and out: a seed and a public key 32 bytes, a signature 64."
-  (:require [eve.net.bytes :as b]
-            [eve.net.sha512 :as sha]
+  (:require [eve.net.sha512 :as sha]
             [eve.net.u64 :as u]))
 
 ;; ── the field GF(2^255 − 19): 16 limbs of radix 2^16, value Σ limb_i · 2^(16 i)
@@ -222,13 +221,20 @@
   ;; name no point (RFC 8032 §5.1.3 step 4)
   #{(into [0x01] (concat (repeat 30 0) [0x80])) (into [0xec] (concat (repeat 30 0xff) [0xff]))})
 
+;; the vector of 0..255 of lower-case hex text — this namespace's own (eve.net.bytes/unhex answers an eve.bin binary
+;; since the U2 unit, and these constants are compared with the vectors this code computes over)
+(def ^:private HEXV (zipmap (map str "0123456789abcdef") (range 16)))
+(defn- unhex [h]
+  (let [d (fn [i] (get HEXV (str (nth h i))))]
+    (mapv (fn [i] (+ (* 16 (d (* 2 i))) (d (inc (* 2 i))))) (range (quot (count h) 2)))))
+
 (def ^:private SMALL-ORDER
   ;; the canonical encodings of the eight points of order dividing 8 — the multiples of the order-8 point T8, computed
   ;; with Python integers. A small-order key A has [k]A = O for k ≡ 0 mod its order, so (R = [r]B, S = r) verifies
   ;; under it for one message in eight; the platforms disagree about them (measured: OpenSSL 3.0.13 and 4.0.2 accept
   ;; all eight, Node's OpenSSL 3.5.8 refuses all eight), so eve refuses them on every host. y < p and the x = 0 rule
   ;; already refuse every other encoding of these points.
-  (set (map b/unhex
+  (set (map unhex
             ["0100000000000000000000000000000000000000000000000000000000000000"  ;; [0]T8, order 1 (the identity)
              "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"  ;; [1]T8, order 8
              "0000000000000000000000000000000000000000000000000000000000000000"  ;; [2]T8, order 4

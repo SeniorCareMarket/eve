@@ -39,6 +39,12 @@
 (defn- xor3 [a b c] (u/xor a (u/xor b c)))
 (defn- add [& xs] (reduce u/add xs))
 
+;; the 8 big-endian bytes of [hi lo] as a vector of 0..255 — this namespace's own (eve.net.u64/be-bytes answers an
+;; eve.bin binary since the U2 unit; the portable hash computes over vectors)
+(defn- be-bytes [[h l]]
+  (let [w (fn [x] [(quot x 16777216) (mod (quot x 65536) 256) (mod (quot x 256) 256) (mod x 256)])]
+    (into (w h) (w l))))
+
 (defn- block-words
   "the 16 big-endian words of the 128-byte block at offset o of the padded message"
   [m o]
@@ -76,7 +82,7 @@
   ;; the high eight are zero)
   (let [n (count bs)
         z (mod (- 111 n) 128)]
-    (-> (vec bs) (conj 0x80) (into (repeat z 0)) (into (repeat 8 0)) (into (u/be-bytes (u/from-int (* 8 n)))))))
+    (-> (vec bs) (conj 0x80) (into (repeat z 0)) (into (repeat 8 0)) (into (be-bytes (u/from-int (* 8 n)))))))
 
 (def ^:private H0-384
   ;; FIPS 180-4 §5.3.4: the first 64 bits of the fractional parts of the square roots of the 9th through 16th primes
@@ -86,7 +92,7 @@
 (defn- digest [h0 bs]
   (let [m (pad bs)
         h (reduce (fn [h o] (compress h (schedule (block-words m o)))) h0 (u/steps 0 (count m) 128))]
-    (vec (mapcat u/be-bytes h))))
+    (vec (mapcat be-bytes h))))
 
 (defn sha512
   "the 64-byte digest of the bytes, as a vector of 0..255"

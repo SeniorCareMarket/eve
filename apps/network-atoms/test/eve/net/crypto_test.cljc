@@ -4,8 +4,10 @@
    key, IV and ciphertext computed by an independent implementation (Python's cryptography: HKDF and AES-CTR) for
    blob_enc_test's own ctx — so a blob either implementation encrypts, the other decrypts."
   (:require [clojure.test :refer [deftest is testing]]
+            [eve.bin :as bin]
             [eve.net.bytes :as b]
             [eve.crypto :as prim]
+            [eve.crypto-io :as io]
             [eve.codec :as codec]
             [eve.hamt-util :as hu]
             [eve.net.aes :as aes]
@@ -13,8 +15,20 @@
             [eve.net.portable-crypto :as pc]
             [eve.net.sha256 :as sha]))
 
+;; eve.crypto takes and answers eve.bin binaries (eve.crypto-io); these helpers are this test's own, so the adapter rows
+;; read the same whatever eve.net.bytes answers (vectors before the U2 unit, binaries after)
+(defn- B "the binary of a vector of 0..255" [v] (io/of-ints v))
+(defn- V "binary x's bytes as a vector of 0..255 (nil as nil)" [x] (when (some? x) (io/ints x "test")))
+(def ^:private HEX2 (let [h "0123456789abcdef"] (mapv (fn [x] (str (nth h (quot x 16)) (nth h (mod x 16)))) (range 256))))
+(def ^:private HEXV (zipmap (map str "0123456789abcdef") (range 16)))
+(defn- hexv [v] (apply str (map (fn [x] (nth HEX2 x)) v)))
+(defn- unhexv [h]
+  (mapv (fn [i] (+ (* 16 (get HEXV (str (nth h (* 2 i))))) (get HEXV (str (nth h (inc (* 2 i))))))) (range (quot (count h) 2))))
+(defn- H "lower-case hex of binary x" [x] (hexv (V x)))
+(defn- U "the binary of hex text" [h] (B (unhexv h)))
+
 (deftest the-standards
-  (is (= "8ea2b7ca516745bfeafc49904b496089" (b/hex (aes/aes256-encrypt-block (b/of-ints (range 32)) (b/unhex "00112233445566778899aabbccddeeff")))))
+  (is (= "8ea2b7ca516745bfeafc49904b496089" (hexv (aes/aes256-encrypt-block (vec (range 32)) (unhexv "00112233445566778899aabbccddeeff")))))
   (let [key (b/unhex "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
         iv (b/unhex "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
         pt (b/unhex "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")]
@@ -65,11 +79,11 @@
       (let [data (mapv (fn [i] (mod (+ (* i 31) n) 256)) (range n))
             key (mapv (fn [i] (mod (+ (* i 7) n) 256)) (range 32))
             iv (mapv (fn [i] (mod (* i 13) 256)) (range 16))]
-        (is (= (vec (sha/sha256 data)) (prim/sha256 data)) (str "sha256, " n " bytes"))
-        (is (= (portable-hmac key data) (prim/hmac-sha256 key data)) (str "hmac, " n " bytes"))
-        (is (= (portable-hmac data key) (prim/hmac-sha256 data key)) (str "hmac with a " n "-byte key"))
-        (is (= (aes/aes256-ctr key iv data) (prim/aes256-ctr key iv data)) (str "aes-ctr, " n " bytes"))
-        (is (= (pc/xxh3-128 data) (prim/xxh3-128 data)) (str "xxh3-128, " n " bytes"))))))
+        (is (= (vec (sha/sha256 data)) (V (prim/sha256 (B data)))) (str "sha256, " n " bytes"))
+        (is (= (portable-hmac key data) (V (prim/hmac-sha256 (B key) (B data)))) (str "hmac, " n " bytes"))
+        (is (= (portable-hmac data key) (V (prim/hmac-sha256 (B data) (B key)))) (str "hmac with a " n "-byte key"))
+        (is (= (aes/aes256-ctr key iv data) (V (prim/aes256-ctr (B key) (B iv) (B data)))) (str "aes-ctr, " n " bytes"))
+        (is (= (pc/xxh3-128 data) (V (prim/xxh3-128 (B data)))) (str "xxh3-128, " n " bytes"))))))
 
 (defn- byte-vec "a host byte array as a vector of 0..255" [bs]
   (mapv (fn [i] (bit-and (aget bs i) 0xFF)) (range (alength bs))))
@@ -90,7 +104,7 @@
     (doseq [k [:a :b :user/name "hello" "" 0 1 -1 42 371 53312 3870166 8239693 4140288 1.5 :eve.map/absent
                "a-longer-string-key-of-some-length-past-sixteen-bytes"]]
       (let [kb (codec/encode-key k)
-            d (vec (prim/xxh3-128 (byte-vec kb)))]
+            d (V (prim/xxh3-128 (bin/view-bytes kb 0 (alength kb))))]
         (is (= d (byte-vec (hu/key-hash-bytes kb))) (str "the digest of " (pr-str k)))
         (is (= (fold-int32 d) (hu/key-hash kb)) (str "the trie hash of " (pr-str k)))))))
 
@@ -99,10 +113,11 @@
         b (prim/random-bytes 64)
         big (prim/random-bytes 70000)]
     (is (= 64 (count a)))
-    (is (every? (fn [x] (and (integer? x) (<= 0 x 255))) a) "a vector of 0..255")
+    (is (bin/bin? a) "an eve.bin binary")
+    (is (every? (fn [x] (and (integer? x) (<= 0 x 255))) (V a)) "of bytes 0..255")
     (is (not= a b) "two draws differ")
     (is (= 70000 (count big)) "past one getRandomValues call's 65,536-byte limit")
-    (is (< 250 (count (distinct big))) "spread over the byte values")))
+    (is (< 250 (count (distinct (V big)))) "spread over the byte values")))
 
 ;; RFC 8032 §7.1 TEST 2 and 3 [seed public-key message signature], and the refusals, from test/aegis/ed25519_test.vs
 ;; (eve/test/eve/net/ed25519_test.cljc holds the portable code to all five vectors)
@@ -120,11 +135,11 @@
 (def ^:private ED-SIG-IDENTITY "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660cc799d106d5927970e5989f5671131fa27e6c6b3b7f821c5e259a24b02e502e01")
 
 (deftest ed25519-through-the-adapter
-  (let [verify? (fn [pub msg sig] (prim/ed25519-verify (b/unhex pub) (b/unhex msg) (b/unhex sig)))]
+  (let [verify? (fn [pub msg sig] (prim/ed25519-verify (U pub) (U msg) (U sig)))]
     (testing "eve.crypto (this host's crypto adapter) answers RFC 8032's keys and signatures"
       (doseq [[seed pub msg sig] ED-VECTORS]
-        (is (= pub (b/hex (prim/ed25519-public-key (b/unhex seed)))))
-        (is (= sig (b/hex (prim/ed25519-sign (b/unhex seed) (b/unhex msg)))))
+        (is (= pub (H (prim/ed25519-public-key (U seed)))))
+        (is (= sig (H (prim/ed25519-sign (U seed) (U msg)))))
         (is (true? (verify? pub msg sig)))))
     (testing "and refuses what eve.net.ed25519 refuses"
       (let [[_ pub msg sig] (second ED-VECTORS)]
@@ -152,4 +167,74 @@
             sig (prim/ed25519-sign seed msg)]
         (is (= 64 (count sig)))
         (is (true? (prim/ed25519-verify pub msg sig)))
-        (is (false? (prim/ed25519-verify pub (assoc msg 0 (bit-xor (nth msg 0) 1)) sig)))))))
+        (is (false? (prim/ed25519-verify pub (B (update (V msg) 0 bit-xor 1)) sig)))))))
+
+;; ── THE BINARY CONTRACT (the U2 unit, 2026-12-09): every eve.crypto primitive takes eve.bin binaries and answers one;
+;; an argument is read where its bytes lie, so a slice (a view at an offset of a larger run) answers what its bytes
+;; copied out answer; a vector of 0..255 is refused, never converted
+
+(def ^:private ABC [97 98 99])
+(def ^:private HI-THERE [72 105 32 84 104 101 114 101])
+
+(deftest known-answers-through-the-adapter
+  (is (= "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" (H (prim/sha256 (B ABC)))) "SHA-256, FIPS 180-2 \"abc\"")
+  (is (= "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" (H (prim/sha256 (B [])))) "SHA-256 of nothing")
+  (is (= "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7" (H (prim/sha384 (B ABC)))) "SHA-384 \"abc\"")
+  (is (= "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+         (H (prim/sha512 (B ABC)))) "SHA-512 \"abc\"")
+  (is (= "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7" (H (prim/hmac-sha256 (B (vec (repeat 20 11))) (B HI-THERE))))
+      "HMAC-SHA256, RFC 4231 TC1")
+  (is (= "06b05ab6733a618578af5f94892f3950" (H (prim/xxh3-128 (B ABC)))) "XXH3-128 \"abc\" (xxhash's)")
+  (is (= "530f8afbc74536b9a963b4f1c4cb738b" (H (prim/aes256-gcm-seal (B (vec (repeat 32 0))) (B (vec (repeat 12 0))) nil (B []))))
+      "AES-256-GCM, SP 800-38D TC13 (no aad given as nil)"))
+
+(deftest every-primitive-reads-a-slice-in-place
+  (let [run (B (mapv (fn [i] (mod (+ 5 (* i 37)) 256)) (range 400)))
+        at (fn [off n] (bin/slice run off (+ off n)))      ; a view at an offset of a larger run, no copy
+        vat (fn [off n] (subvec (V run) off (+ off n)))
+        key (at 3 32) iv16 (at 40 16) iv12 (at 60 12) seed (at 101 32) aad (at 150 9)]
+    (doseq [n [0 1 63 64 65 200]]
+      (let [data (at 171 n) dv (vat 171 n)]
+        (is (= (pc/sha256 dv) (V (prim/sha256 data))) (str "sha256 of a slice, " n " bytes"))
+        (is (= (pc/sha384 dv) (V (prim/sha384 data))) (str "sha384 of a slice, " n " bytes"))
+        (is (= (pc/sha512 dv) (V (prim/sha512 data))) (str "sha512 of a slice, " n " bytes"))
+        (is (= (pc/xxh3-128 dv) (V (prim/xxh3-128 data))) (str "xxh3-128 of a slice, " n " bytes"))
+        (is (= (pc/hmac-sha256 (V key) dv) (V (prim/hmac-sha256 key data))) (str "hmac of a slice, " n " bytes"))
+        (is (= (pc/aes256-ctr (V key) (V iv16) dv) (V (prim/aes256-ctr key iv16 data))) (str "aes-ctr of a slice, " n " bytes"))
+        (let [sealed (prim/aes256-gcm-seal key iv12 aad data)]
+          (is (= (pc/aes256-gcm-seal (V key) (V iv12) (V aad) dv) (V sealed)) (str "gcm seal of a slice, " n " bytes"))
+          (is (= dv (V (prim/aes256-gcm-open key iv12 aad sealed))) (str "gcm open, " n " bytes")))))
+    (let [msg (at 171 200) pub (prim/ed25519-public-key seed) sig (prim/ed25519-sign seed msg)]
+      (is (= (pc/ed25519-public-key (V seed)) (V pub)) "ed25519 public key of a sliced seed")
+      (is (= (pc/ed25519-sign (V seed) (V msg)) (V sig)) "ed25519 signature of a sliced message")
+      (is (true? (prim/ed25519-verify pub msg sig)) "verify over slices")
+      (is (true? (prim/ed25519-verify (bin/slice (B (into [0 0 0] (V pub))) 3 35) msg sig)) "verify over a key sliced at 3"))
+    (testing "answers are eve.bin binaries"
+      (doseq [x [(prim/sha256 key) (prim/sha384 key) (prim/sha512 key) (prim/xxh3-128 key) (prim/hmac-sha256 key key)
+                 (prim/aes256-ctr key iv16 key) (prim/aes256-gcm-seal key iv12 aad key) (prim/ed25519-public-key seed)
+                 (prim/ed25519-sign seed key) (prim/random-bytes 8)]]
+        (is (bin/bin? x))))))
+
+(defn- refused? [f]
+  (try (f) false
+       (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) e
+         (= :not-binary (:type (ex-data e))))))
+
+(deftest a-byte-vector-is-refused
+  (let [v32 (vec (range 32)) b32 (B v32) v16 (vec (range 16)) b16 (B v16) b12 (B (vec (range 12)))]
+    (is (refused? #(prim/sha256 [1 2 3])) "sha256")
+    (is (refused? #(prim/sha384 [1 2 3])) "sha384")
+    (is (refused? #(prim/sha512 [1 2 3])) "sha512")
+    (is (refused? #(prim/xxh3-128 [1 2 3])) "xxh3-128")
+    (is (refused? #(prim/hmac-sha256 v32 b32)) "hmac key")
+    (is (refused? #(prim/hmac-sha256 b32 [1 2 3])) "hmac message")
+    (is (refused? #(prim/aes256-ctr v32 b16 b16)) "aes-ctr key")
+    (is (refused? #(prim/aes256-ctr b32 v16 b16)) "aes-ctr iv")
+    (is (refused? #(prim/aes256-ctr b32 b16 [1 2 3])) "aes-ctr data")
+    (is (refused? #(prim/aes256-gcm-seal b32 b12 [1] b16)) "gcm aad")
+    (is (refused? #(prim/aes256-gcm-open b32 b12 nil v32)) "gcm sealed")
+    (is (refused? #(prim/ed25519-public-key v32)) "ed25519 public key")
+    (is (refused? #(prim/ed25519-sign b32 [1 2 3])) "ed25519 sign message")
+    (is (refused? #(prim/ed25519-verify v32 b16 (B (vec (range 64))))) "ed25519 verify key")
+    (is (refused? #(prim/ed25519-scalarmult v32 b32)) "scalarmult")
+    (is (refused? #(prim/modpow [2] [3] [5])) "modpow")))

@@ -3,10 +3,11 @@
    through the system's OpenSSL libcrypto by ctypes, AES-256-CTR (EVP_aes_256_ctr: the whole 16-byte counter incremented
    big-endian, as SP 800-38A F.5.5 and eve.net.aes), AES-256-GCM (EVP_aes_256_gcm, a 12-byte iv) and Ed25519 (EVP's raw-key EdDSA; verify first refuses what
    eve.net.ed25519/well-formed? refuses) — CPython's standard library has neither. Where no libcrypto loads, those are
-   eve.net.portable-crypto's; so is XXH3 (CPython has none); random bytes are the process feature's. Bytes are vectors
-   of 0..255 in and out; eve/test/eve/net/crypto_test.cljc holds this adapter to the portable code."
+   eve.net.portable-crypto's; so is XXH3 (CPython has none); random bytes are the process feature's. Bytes are eve.bin
+   binaries in and out (THE BINARY FACE at the end, over eve.crypto-io), the rows computing over vectors of 0..255; eve/test/eve/net/crypto_test.cljc holds this adapter to the portable code."
   (:import array ctypes ctypes.util hashlib hmac)
-  (:require [eve.host-completion] ; interns +' -' *' on this seat (basilisp.core has none)
+  (:require [eve.crypto-io :as io]
+            [eve.host-completion] ; interns +' -' *' on this seat (basilisp.core has none)
             [eve.net.bigops :as bo]
             [eve.net.edwards :as edw]
             [eve.net.gcm :as gcm]
@@ -26,9 +27,9 @@
     (python/isinstance bs array/array) (.tobytes bs)
     :else (python/bytes (python/list bs))))
 
-(defn sha256 "the 32-byte digest" [bs] (vec (.digest (hashlib/sha256 (b bs)))))
+(defn- sha256* "the 32-byte digest" [bs] (vec (.digest (hashlib/sha256 (b bs)))))
 
-(defn hmac-sha256 "RFC 2104 over SHA-256" [key msg] (vec (hmac/digest (b key) (b msg) "sha256")))
+(defn- hmac-sha256* "RFC 2104 over SHA-256" [key msg] (vec (hmac/digest (b key) (b msg) "sha256")))
 
 (defn- cfn [lib nm argtypes restype]
   (let [f (python/getattr lib nm)]
@@ -56,7 +57,7 @@
            :dfinal (cfn lib "EVP_DecryptFinal_ex" [ctypes/c-void-p ctypes/c-char-p (ctypes/POINTER ctypes/c-int)] ctypes/c-int)}))
       (catch python/Exception _ nil))))
 
-(defn aes256-ctr "data XOR the AES-256-CTR keystream from the 16-byte iv under a 32-byte key" [key iv data]
+(defn- aes256-ctr* "data XOR the AES-256-CTR keystream from the 16-byte iv under a 32-byte key" [key iv data]
   (if-let [e @evp]
     (let [n (count data)
           ctx ((:new e))
@@ -70,8 +71,8 @@
         (finally ((:free e) ctx))))
     (p/aes256-ctr key iv data)))
 
-(defn xxh3-128 "the 16-byte XXH3-128 digest, big-endian hi then lo (portable: CPython has none)" [bs] (p/xxh3-128 bs))
-(defn random-bytes "n bytes of the operating system's entropy" [n] (process/random-bytes n))
+(defn- xxh3-128* "the 16-byte XXH3-128 digest, big-endian hi then lo (portable: CPython has none)" [bs] (p/xxh3-128 bs))
+(defn- random-bytes* "n bytes of the operating system's entropy" [n] (process/random-bytes n))
 
 (def ^:private edp
   ;; libcrypto's EdDSA calls (OpenSSL 1.1.1+), or nil where none loads
@@ -102,7 +103,7 @@
       (throw (ex-info (str "ed25519: a seed is 32 bytes, not " (count seed)) {:count (count seed)})))
     seed))
 
-(defn ed25519-public-key "the 32-byte public key of a 32-byte secret seed" [seed]
+(defn- ed25519-public-key* "the 32-byte public key of a 32-byte secret seed" [seed]
   (let [seed (seed-of seed)]
     (if-let [e @edp]
       (let [k ((:private e) EVP-PKEY-ED25519 nil (b seed) 32)
@@ -115,7 +116,7 @@
           (finally (when k ((:key-free e) k)))))
       (p/ed25519-public-key seed))))
 
-(defn ed25519-sign "the 64-byte signature of the message under a 32-byte secret seed" [seed msg]
+(defn- ed25519-sign* "the 64-byte signature of the message under a 32-byte secret seed" [seed msg]
   (let [seed (seed-of seed) msg (vec msg)]
     (if-let [e @edp]
       (let [k ((:private e) EVP-PKEY-ED25519 nil (b seed) 32)
@@ -130,7 +131,7 @@
           (finally ((:ctx-free e) ctx) (when k ((:key-free e) k)))))
       (p/ed25519-sign seed msg))))
 
-(defn ed25519-verify "is sig a valid signature of the message under the 32-byte public key" [pub msg sig]
+(defn- ed25519-verify* "is sig a valid signature of the message under the 32-byte public key" [pub msg sig]
   (let [msg (vec msg)]
     (boolean
      (and (ed/well-formed? pub sig)
@@ -165,20 +166,20 @@
     :modinv (fn [a m] (try (python/pow a -1 m) (catch python/ValueError _ nil)))
     :even? even? :zero? zero? :eq =}))
 (def ^:private ED (edw/make OPS))
-(defn sha384 "the 48-byte SHA-384 digest" [bs] (vec (.digest (hashlib/sha384 (b bs)))))
-(defn modpow "base^exp mod n over big-endian bytes; the result is as long as n" [base exp n] (bo/modpow-bytes OPS base exp n))
-(defn modmul "a·b mod n over big-endian bytes; the result is as long as n" [a b n] (bo/modmul-bytes OPS a b n))
-(defn modinv "a^-1 mod n over big-endian bytes, or nil when gcd(a, n) ≠ 1" [a n] (bo/modinv-bytes OPS a n))
-(defn ed25519-scalarmult "the encoding of [s]P: s 32 little-endian bytes, P a 32-byte encoding" [s p] ((:scalarmult ED) s p))
-(defn ed25519-mul-add "the encoding of [a]P + [b]Q" [a p b q] ((:mul-add ED) a p b q))
-(defn x25519 "X25519 (RFC 7748): the 32-byte u-coordinate of [k]u, k and u 32 little-endian bytes" [k u] ((:x25519 ED) k u))
-(defn sha512 "the 64-byte SHA-512 digest" [bs] (vec (.digest (hashlib/sha512 (b bs)))))
+(defn- sha384* "the 48-byte SHA-384 digest" [bs] (vec (.digest (hashlib/sha384 (b bs)))))
+(defn- modpow* "base^exp mod n over big-endian bytes; the result is as long as n" [base exp n] (bo/modpow-bytes OPS base exp n))
+(defn- modmul* "a·b mod n over big-endian bytes; the result is as long as n" [a b n] (bo/modmul-bytes OPS a b n))
+(defn- modinv* "a^-1 mod n over big-endian bytes, or nil when gcd(a, n) ≠ 1" [a n] (bo/modinv-bytes OPS a n))
+(defn- ed25519-scalarmult* "the encoding of [s]P: s 32 little-endian bytes, P a 32-byte encoding" [s p] ((:scalarmult ED) s p))
+(defn- ed25519-mul-add* "the encoding of [a]P + [b]Q" [a p b q] ((:mul-add ED) a p b q))
+(defn- x25519* "X25519 (RFC 7748): the 32-byte u-coordinate of [k]u, k and u 32 little-endian bytes" [k u] ((:x25519 ED) k u))
+(defn- sha512* "the 64-byte SHA-512 digest" [bs] (vec (.digest (hashlib/sha512 (b bs)))))
 ;; EVP_CIPHER_CTX_ctrl's GCM codes (openssl/evp.h): EVP_CTRL_GCM_SET_IVLEN, _GET_TAG, _SET_TAG
 (def ^:private GCM-SET-IVLEN 9)
 (def ^:private GCM-GET-TAG 16)
 (def ^:private GCM-SET-TAG 17)
 
-(defn aes256-gcm-seal "AES-256-GCM: ciphertext ‖ 16-byte tag (libcrypto's EVP_aes_256_gcm; eve.net.gcm over the CTR row where none loads)"
+(defn- aes256-gcm-seal* "AES-256-GCM: ciphertext ‖ 16-byte tag (libcrypto's EVP_aes_256_gcm; eve.net.gcm over the CTR row where none loads)"
   [key iv aad pt]
   (if-let [e @evp]
     (let [pt (vec pt) aad (vec aad) n (count pt)
@@ -197,9 +198,9 @@
           (throw (ex-info "libcrypto: AES-256-GCM seal failed" {})))
         (into (subvec (vec (.-raw out)) 0 n) (vec (.-raw tag)))
         (finally ((:free e) ctx))))
-    (gcm/seal aes256-ctr key iv aad pt)))
+    (gcm/seal aes256-ctr* key iv aad pt)))
 
-(defn aes256-gcm-open "the plaintext of AES-256-GCM ciphertext ‖ tag, or nil when it does not authenticate (libcrypto)"
+(defn- aes256-gcm-open* "the plaintext of AES-256-GCM ciphertext ‖ tag, or nil when it does not authenticate (libcrypto)"
   [key iv aad sealed]
   (if-let [e @evp]
     (let [s (vec sealed) aad (vec aad) n (- (count s) 16)]
@@ -217,10 +218,50 @@
                        (= 1 ((:dfinal e) ctx out (ctypes/byref outl))))
               (subvec (vec (.-raw out)) 0 n))
             (finally ((:free e) ctx))))))
-    (gcm/open aes256-ctr key iv aad sealed)))
+    (gcm/open aes256-ctr* key iv aad sealed)))
 
-(defn ed25519-map-to-point
+(defn- ed25519-map-to-point*
   "the 32-byte encoding of clear_cofactor(map_to_curve(u0) + map_to_curve(u1)) on edwards25519 (RFC 9380 G.2.1–G.2.2),
    u0 and u1 32 little-endian bytes (bit 255 dropped) — eve.net.portable-crypto's map over this adapter's modpow"
   [u0 u1]
-  (p/ed25519-map-to-point u0 u1 modpow))
+  (p/ed25519-map-to-point u0 u1 modpow*))
+
+;; ── THE BINARY FACE (the U2 unit, 2026-12-09): eve.crypto takes and answers eve.bin binaries on every host
+;; (eve.crypto-io, doc/flat/BIN.md). The rows above compute over vectors of 0..255, as this host's platform calls take
+;; them; each primitive here reads its arguments' bytes once into one (io/ints — a vector of 0..255 handed in is
+;; refused, {:type :not-binary}) and copies the row's answer once into a fresh binary (io/out — nil stays nil).
+(defn sha256 "the 32-byte digest" [bs] (io/out (sha256* (io/ints bs "sha256"))))
+(defn sha384 "the 48-byte SHA-384 digest" [bs] (io/out (sha384* (io/ints bs "sha384"))))
+(defn sha512 "the 64-byte SHA-512 digest" [bs] (io/out (sha512* (io/ints bs "sha512"))))
+(defn hmac-sha256 "RFC 2104 over SHA-256" [key msg]
+  (io/out (hmac-sha256* (io/ints key "hmac-sha256") (io/ints msg "hmac-sha256"))))
+(defn aes256-ctr "data XOR the AES-256-CTR keystream from the 16-byte iv under a 32-byte key" [key iv data]
+  (io/out (aes256-ctr* (io/ints key "aes256-ctr") (io/ints iv "aes256-ctr") (io/ints data "aes256-ctr"))))
+(defn xxh3-128 "the 16-byte XXH3-128 digest, big-endian hi then lo" [bs] (io/out (xxh3-128* (io/ints bs "xxh3-128"))))
+(defn random-bytes "n bytes of the operating system's entropy" [n] (io/out (random-bytes* n)))
+(defn ed25519-public-key "the 32-byte public key of a 32-byte secret seed" [seed]
+  (io/out (ed25519-public-key* (io/ints seed "ed25519-public-key"))))
+(defn ed25519-sign "the 64-byte signature of the message under a 32-byte secret seed" [seed msg]
+  (io/out (ed25519-sign* (io/ints seed "ed25519-sign") (io/ints msg "ed25519-sign"))))
+(defn ed25519-verify "is sig a valid signature of the message under the 32-byte public key" [pub msg sig]
+  (boolean (ed25519-verify* (io/ints pub "ed25519-verify") (io/ints msg "ed25519-verify") (io/ints sig "ed25519-verify"))))
+(defn aes256-gcm-seal "AES-256-GCM: ciphertext ‖ 16-byte tag; aad nil is no aad" [key iv aad pt]
+  (io/out (aes256-gcm-seal* (io/ints key "aes256-gcm-seal") (io/ints iv "aes256-gcm-seal")
+                            (if (nil? aad) [] (io/ints aad "aes256-gcm-seal")) (io/ints pt "aes256-gcm-seal"))))
+(defn aes256-gcm-open "the plaintext of AES-256-GCM ciphertext ‖ tag, or nil; aad nil is no aad" [key iv aad sealed]
+  (io/out (aes256-gcm-open* (io/ints key "aes256-gcm-open") (io/ints iv "aes256-gcm-open")
+                            (if (nil? aad) [] (io/ints aad "aes256-gcm-open")) (io/ints sealed "aes256-gcm-open"))))
+(defn modpow "base^exp mod n over big-endian bytes; the result is as long as n" [base exp n]
+  (io/out (modpow* (io/ints base "modpow") (io/ints exp "modpow") (io/ints n "modpow"))))
+(defn modmul "a·b mod n over big-endian bytes; the result is as long as n" [a b n]
+  (io/out (modmul* (io/ints a "modmul") (io/ints b "modmul") (io/ints n "modmul"))))
+(defn modinv "a^-1 mod n over big-endian bytes, or nil when gcd(a, n) ≠ 1" [a n]
+  (io/out (modinv* (io/ints a "modinv") (io/ints n "modinv"))))
+(defn ed25519-scalarmult "the encoding of [s]P, or nil when P is no point" [s pt]
+  (io/out (ed25519-scalarmult* (io/ints s "ed25519-scalarmult") (io/ints pt "ed25519-scalarmult"))))
+(defn ed25519-mul-add "the encoding of [a]P + [b]Q, or nil when either is no point" [a pt b q]
+  (io/out (ed25519-mul-add* (io/ints a "ed25519-mul-add") (io/ints pt "ed25519-mul-add")
+                            (io/ints b "ed25519-mul-add") (io/ints q "ed25519-mul-add"))))
+(defn x25519 "X25519 (RFC 7748): the 32-byte u-coordinate of [k]u" [k u] (io/out (x25519* (io/ints k "x25519") (io/ints u "x25519"))))
+(defn ed25519-map-to-point "RFC 9380 G.2's clear_cofactor(map_to_curve(u0) + map_to_curve(u1)), 32 bytes" [u0 u1]
+  (io/out (ed25519-map-to-point* (io/ints u0 "ed25519-map-to-point") (io/ints u1 "ed25519-map-to-point"))))
