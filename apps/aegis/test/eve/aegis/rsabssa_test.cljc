@@ -5,7 +5,6 @@
   (:require [clojure.test :refer [deftest is testing]]
             [eve.aegis.rsabssa :as rsa]
             [eve.aegis.rsa-vectors :as vectors]
-            [eve.net.bignum :as bn]
             [eve.net.bytes :as b]))
 
 (defn- hx [s] (b/unhex s))
@@ -17,7 +16,7 @@
   (doseq [{:keys [variant] :as v} vectors]
     (testing (str label " " variant)
       (let [n (hx (:n v)) e (hx (:e v)) d (hx (:d v))
-            arith (if (= arith :portable) (assoc (bn/cached-arith n) :label :portable) arith)
+            arith (if (= arith :portable) (assoc (rsa/portable-arith n) :label :portable) arith)
             pk {:n n :e e} sk {:n n :e e :d d}
             msg (hx (:prepared_msg v))
             salt (hx (:salt v))
@@ -33,14 +32,14 @@
           (let [sig (rsa/finalize pk msg bs inv nil arith (count salt))]
             (is (= (hx (:sig v)) sig) "sig")
             (is (rsa/verify pk msg sig nil arith (count salt)))
-            (is (not (rsa/verify pk (conj (vec msg) 1) sig nil arith (count salt))) "another message")
-            (is (not (rsa/verify pk msg (assoc (vec sig) 7 (bit-xor 1 (nth sig 7))) nil arith (count salt))) "a flipped byte")))))))
+            (is (not (rsa/verify pk (b/join [msg (b/of-ints [1])]) sig nil arith (count salt))) "another message")
+            (is (not (rsa/verify pk msg (b/generate (b/bcount sig) (fn [i] (if (= i 7) (bit-xor 1 (b/ubyte sig 7)) (b/ubyte sig i)))) nil arith (count salt))) "a flipped byte")))))))
 
 (defn- check-pbrsa [arith label vectors sign?]
   (doseq [v vectors]
     (testing (str label " pbrsa vector " (:vector v))
       (let [n (hx (:n v)) e (hx (:e v)) d (hx (:d v))
-            arith (if (= arith :portable) (assoc (bn/cached-arith n) :label :portable) arith)
+            arith (if (= arith :portable) (assoc (rsa/portable-arith n) :label :portable) arith)
             pk {:n n :e e} sk {:n n :e e :d d :p (hx (:p v)) :q (hx (:q v))}
             msg (hx (:msg v)) info (hx (:info v))
             {e' :e} (rsa/derive-public-key pk info)]
@@ -52,7 +51,7 @@
             (let [sig (rsa/finalize pk msg bs inv info arith 48)]
               (is (= (hx (:sig v)) sig) "sig")
               (is (rsa/verify pk msg sig info arith 48))
-              (is (not (rsa/verify pk msg sig (conj (vec info) 1) arith 48)) "another scope's metadata")
+              (is (not (rsa/verify pk msg sig (b/join [info (b/of-ints [1])]) arith 48)) "another scope's metadata")
               (is (not (rsa/verify pk msg sig nil arith 48)) "the plain key"))))))))
 
 (deftest rfc9474-vectors-adapter (check-rfc9474 (rsa/adapter-arith) "adapter" (:rfc9474 vectors/vectors) true))

@@ -9,17 +9,20 @@
             [eve.net.ed25519 :as ed]
             [eve.process :as process]))
 
-(defn- sha512 [bs] (vec (crypto/sha512 bs)))
-(defn- public-key [seed] (vec (crypto/ed25519-public-key seed)))
-(defn- seed [i] (subvec (sha512 (b/utf8 (str "clsag-seed-" i))) 0 32))
+(defn- sha512 [bs] (crypto/sha512 bs))
+(defn- public-key [seed] (crypto/ed25519-public-key seed))
+(defn- seed [i] (b/slice (sha512 (b/utf8 (str "clsag-seed-" i))) 0 32))
+(defn- plus "binary x with one more byte" [x v] (b/join [x (b/of-ints [v])]))
+(defn- bump "binary x with byte i incremented mod 256" [x i]
+  (b/generate (b/bcount x) (fn [j] (if (= j i) (mod (inc (b/ubyte x j)) 256) (b/ubyte x j)))))
 (defn- ring-of [n] (mapv (fn [i] (public-key (seed i))) (range n)))
 
 (defn- counter-random "a deterministic (fn [n]) stream: SHA-512 of a label and a counter, concatenated" [label]
   (let [c (atom 0)]
     (fn [n]
-      (loop [out []]
-        (if (>= (count out) n) (subvec out 0 n)
-            (recur (into out (sha512 (b/utf8 (str label "-" (swap! c inc)))))))))))
+      (loop [out (b/zeros 0)]
+        (if (>= (b/bcount out) n) (b/slice out 0 n)
+            (recur (b/join [out (sha512 (b/utf8 (str label "-" (swap! c inc))))])))))))
 
 (def MSG (b/utf8 "vote: poll-7 option-2"))
 (def SCOPE (b/utf8 "aegis.chat.public/poll-7"))
@@ -32,13 +35,13 @@
         sig (sign-with ring 3 SCOPE MSG "a")]
     (is (clsag/verify {:msg MSG :ring ring :scope SCOPE :sig sig}))
     (is (= (:I sig) (clsag/key-image (seed 3) SCOPE)) "the key image is x·H_p(scope)")
-    (testing "another message" (is (not (clsag/verify {:msg (conj MSG 33) :ring ring :scope SCOPE :sig sig}))))
-    (testing "another scope" (is (not (clsag/verify {:msg MSG :ring ring :scope (conj SCOPE 33) :sig sig}))))
+    (testing "another message" (is (not (clsag/verify {:msg (plus MSG 33) :ring ring :scope SCOPE :sig sig}))))
+    (testing "another scope" (is (not (clsag/verify {:msg MSG :ring ring :scope (plus SCOPE 33) :sig sig}))))
     (testing "another ring" (is (not (clsag/verify {:msg MSG :ring (assoc ring 0 (public-key (seed 99))) :scope SCOPE :sig sig}))))
-    (testing "a flipped response" (is (not (clsag/verify {:msg MSG :ring ring :scope SCOPE :sig (update-in sig [:s 5 0] (fn [x] (mod (inc x) 256)))}))))
-    (testing "a flipped c1" (is (not (clsag/verify {:msg MSG :ring ring :scope SCOPE :sig (update-in sig [:c1 0] (fn [x] (mod (inc x) 256)))}))))
+    (testing "a flipped response" (is (not (clsag/verify {:msg MSG :ring ring :scope SCOPE :sig (update-in sig [:s 5] bump 0)}))))
+    (testing "a flipped c1" (is (not (clsag/verify {:msg MSG :ring ring :scope SCOPE :sig (update sig :c1 bump 0)}))))
     (testing "another member's key image" (is (not (clsag/verify {:msg MSG :ring ring :scope SCOPE :sig (assoc sig :I (clsag/key-image (seed 4) SCOPE))}))))
-    (testing "the identity as key image" (is (not (clsag/verify {:msg MSG :ring ring :scope SCOPE :sig (assoc sig :I (into [1] (repeat 31 0)))}))))
+    (testing "the identity as key image" (is (not (clsag/verify {:msg MSG :ring ring :scope SCOPE :sig (assoc sig :I (b/of-ints (into [1] (repeat 31 0))))}))))
     (testing "a seed outside the ring refuses to sign"
       (is (thrown? #?(:cljs js/Error :jank nil :default Exception) (clsag/sign {:msg MSG :ring ring :seed (seed 50) :index 2 :scope SCOPE :random (counter-random "z")}))))
     (testing "every index signs" (doseq [i (range 8)] (is (clsag/verify {:msg MSG :ring ring :scope SCOPE :sig (sign-with ring i SCOPE MSG (str "i" i))}))))))
@@ -65,7 +68,7 @@
       (println (str "clsag verify ring " n ": " (- t1 t0) " ms (through eve.crypto's ed25519-mul-add rows)")))))
 
 (deftest base-literal
-         (is (= clsag/BASE (vec (clsag/base-computed)))
+         (is (= clsag/BASE (clsag/base-computed))
              "the base point's literal encoding is [1]B")
-         (is (= clsag/IDENTITY (vec (ed/pack [ed/gf0 ed/gf1 ed/gf1 ed/gf0])))
+         (is (= clsag/IDENTITY (b/of-ints (ed/pack [ed/gf0 ed/gf1 ed/gf1 ed/gf0])))
              "the identity's literal encoding is its packing"))

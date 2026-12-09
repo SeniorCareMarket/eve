@@ -1,8 +1,8 @@
 (ns eve.aegis.merkle
   "The SHA-256 Merkle layer of aegis's clear evaluation, which replaces aegis's ZK circuit (the chat spec's
    :records and :p/key-assoc-full-sidecar / :p/key-dissoc): the same statements, checked by recomputing hashes in the
-   open instead of proving them, with SHA-256 in place of Poseidon2. Portable: bytes are vectors of ints 0..255
-   (eve.net.bytes), the hash is eve.crypto/sha256; nothing here names a host. (The depth-20 append-only frontier that
+   open instead of proving them, with SHA-256 in place of Poseidon2. Portable: bytes are eve.bin binaries (eve.net.bytes,
+   the U2 unit: a field, a leaf, a root, a key's bytes), the hash is eve.crypto/sha256; nothing here names a host. (The depth-20 append-only frontier that
    stood beside the vector a :p/merkle-tail-append writes is gone, ExtCID v3: the vector is the atom's own, and
    eve.aegis.claims reads an append from the two states, its ctx :append-of. The record leaf below stays: it is what
    a claim's digest binds.)
@@ -40,44 +40,53 @@
       not. LIMIT: a sorted insertion shifts every later leaf, so these two openings do NOT prove that the rest of the
       map is unchanged; they prove the key was absent / present, with its value-field and place. Binding the rest needs the caller's own state (the old root is the stored state's)."
   (:require [eve.crypto :as crypto]
+            [eve.bin]
             [eve.net.bytes :as b]))
 
 ;; ---------------------------------------------------------------------------------------------------------------
-;; bytes
+;; bytes (eve.bin binaries)
 
-(defn- zero32 [] (vec (repeat 32 0)))
+(def ^:private ZERO32 (b/zeros 32))
+(defn- zero32 [] ZERO32)
 
-(defn- cat-bytes [& parts] (reduce into [] parts))
+(defn- cat-bytes [& parts] (b/join parts))
 
-(defn- sha [bs] (crypto/sha256 (vec bs)))
+(defn- sha [bs] (crypto/sha256 bs))
 
-(defn- u32-be [x] [(quot x 16777216) (mod (quot x 65536) 256) (mod (quot x 256) 256) (mod x 256)])
+(def ^:private TAG-LEAF (b/of-ints [0]))
+(def ^:private TAG-NODE (b/of-ints [1]))
 
-(defn- bytes32? [x] (and (sequential? x) (= 32 (count x)) (every? (fn [i] (and (integer? i) (<= 0 i 255))) x)))
+(defn bytes32? "is x a binary of 32 bytes" [x] (and (b/bin? x) (= 32 (b/bcount x))))
 
 (defn compare-bytes
-  "Lexicographic order of two byte sequences (a proper prefix is the lesser): -1, 0 or 1."
+  "Lexicographic order of two binaries, byte by byte unsigned (a proper prefix is the lesser): -1, 0 or 1."
   [a b]
-  (let [a (vec a) b (vec b) na (count a) nb (count b) n (min na nb)]
+  (let [na (b/bcount a) nb (b/bcount b) n (min na nb)]
     (loop [i 0]
       (if (< i n)
-        (let [x (nth a i) y (nth b i)]
+        (let [x (b/ubyte a i) y (b/ubyte b i)]
           (cond (< x y) -1 (> x y) 1 :else (recur (inc i))))
         (cond (< na nb) -1 (> na nb) 1 :else 0)))))
 
+(defn byte-ints
+  "binary x's bytes as a vector of 0..255 — what a field of bytes chains over (field-of a vector of integers: a spec id,
+   a key's bytes), the same digest the byte vectors of before the U2 unit gave"
+  [x]
+  (mapv (fn [i] (b/ubyte x i)) (range (b/bcount x))))
+
 (defn key-bytes
-  "The UTF-8 bytes of a sidecar key: a string, a keyword (its name), or a byte vector already."
+  "The UTF-8 bytes of a sidecar key: a string, a keyword (its name), or a binary already."
   [k]
   (cond (string? k) (b/utf8 k)
         (keyword? k) (b/utf8 (name k))
-        (vector? k) k
-        :else (throw (ex-info "a sidecar key must be a string, keyword or byte vector" {:key k}))))
+        (b/bin? k) k
+        :else (throw (ex-info "a sidecar key must be a string, keyword or binary" {:key k}))))
 
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; 1. fields, chain, record leaf
 
 (defn chain
-  "acc = 32 zero bytes; acc = sha256(acc ++ f) for each field f (32-byte vectors); the final acc."
+  "acc = 32 zero bytes; acc = sha256(acc ++ f) for each field f (32-byte binaries); the final acc."
   [fields]
   (reduce (fn [acc f] (sha (cat-bytes acc f))) (zero32) fields))
 
@@ -86,16 +95,18 @@
     (if (< i 32)
       (recur (inc i) (quot x 256) (cons (mod x 256) out))
       (if (zero? x)
-        (vec out)
+        (let [v (vec out)] (b/generate 32 (fn [i] (nth v i))))
         (throw (ex-info "integer does not fit 32 bytes" {:value n}))))))
 
+(def ^:private TRUE32 (b/generate 32 (fn [i] (if (= i 31) 1 0))))
+
 (defn- scalar-field
-  "The field of a scalar, or nil when v is not one (a field is never nil: it is a 32-byte vector)."
+  "The field of a scalar, or nil when v is not one (a field is never nil: it is a 32-byte binary)."
   [v]
   (cond (nil? v) (zero32)
         (string? v) (sha (b/utf8 v))
         (keyword? v) (sha (b/utf8 (name v)))
-        (true? v) (conj (vec (repeat 31 0)) 1)
+        (true? v) TRUE32
         (false? v) (zero32)
         (number? v) (cond (not (integer? v)) (throw (ex-info "a non-integer number has no field encoding" {:value v}))
                           (neg? v) (throw (ex-info "a negative integer has no field encoding" {:value v}))
@@ -145,15 +156,15 @@
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; 2. the sidecar
 
-(defn- sc-leaf [kb vf] (sha (cat-bytes [0] (u32-be (count kb)) kb vf)))
+(defn- sc-leaf [kb vf] (sha (cat-bytes TAG-LEAF (b/u32be (b/bcount kb)) kb vf)))
 
 (defn sidecar-leaf
   "The sidecar leaf of `key` (string, keyword or bytes) with `value-field`: what a membership opening of the key proves
    is in the tree (eve.aegis.claims/session-commit: a session's leaf in its registry)."
   [key value-field]
-  (sc-leaf (key-bytes key) (vec value-field)))
+  (sc-leaf (key-bytes key) value-field))
 
-(defn- sc-node [l r] (sha (cat-bytes [1] l r)))
+(defn- sc-node [l r] (sha (cat-bytes TAG-NODE l r)))
 
 (defn- sorted-entries
   "[[key-bytes value-field] ...] sorted by key bytes; throws on two keys with the same bytes."
@@ -209,7 +220,7 @@
   [root key value-field index siblings]
   (boolean
    (and (bytes32? root) (bytes32? value-field) (integer? index) (<= 0 index) (valid-siblings? siblings)
-        (= (vec root) (path-root sc-node (sc-leaf (key-bytes key) (vec value-field)) index siblings)))))
+        (= root (path-root sc-node (sc-leaf (key-bytes key) value-field) index siblings)))))
 
 (defn non-membership-opening
   "The non-membership opening of `key` in `m` (shape: the ns doc), or nil when the key IS present."
@@ -228,9 +239,9 @@
 (defn- neighbour-ok? [root nb]
   (and (map? nb) (integer? (:index nb)) (<= 0 (:index nb)) (valid-siblings? (:siblings nb))
        (if (:empty nb)
-         (= (vec root) (path-root sc-node (zero32) (:index nb) (:siblings nb)))
-         (and (vector? (:key nb)) (bytes32? (:value-field nb))
-              (= (vec root) (path-root sc-node (sc-leaf (:key nb) (vec (:value-field nb))) (:index nb) (:siblings nb)))))))
+         (= root (path-root sc-node (zero32) (:index nb) (:siblings nb)))
+         (and (b/bin? (:key nb)) (bytes32? (:value-field nb))
+              (= root (path-root sc-node (sc-leaf (:key nb) (:value-field nb)) (:index nb) (:siblings nb)))))))
 
 (defn verify-non-membership
   "True when `opening` proves `key` is absent from the tree under `root` (the checks: the ns doc)."

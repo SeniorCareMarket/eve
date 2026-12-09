@@ -15,7 +15,7 @@
             [eve.net.bytes :as b]))
 
 (defn session-keypair [secret]
-  (let [seed (crypto/sha256 (into (b/utf8 "aegis.session.key.v1") (vec secret)))]
+  (let [seed (crypto/sha256 (b/join [(b/utf8 "aegis.session.key.v1") secret]))]
     {:seed seed :pk (crypto/ed25519-public-key seed)}))
 
 (defn- pk-key [pk] (b/hex pk))

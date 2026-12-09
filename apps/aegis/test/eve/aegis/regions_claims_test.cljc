@@ -23,14 +23,14 @@
 (def spec-id (claims/spec-id (b/utf8 (pr-str spec))))
 
 (defn- seed [who] (crypto/sha256 (b/utf8 (str "seed:" who))))
-(defn- pk [who] (vec (crypto/ed25519-public-key (seed who))))
+(defn- pk [who] (crypto/ed25519-public-key (seed who)))
 (def PEOPLE ["admin" "alice" "bob" "carol" "dave" "mallory"])
 (def principals (into {} (map (fn [p] [p (pk p)]) PEOPLE)))
 
 (defn- random [label]
   (let [c (atom 0)]
-    (fn [n] (loop [out []] (if (>= (count out) n) (subvec out 0 n)
-                               (recur (into out (crypto/sha256 (b/utf8 (str label "-" (swap! c inc)))))))))))
+    (fn [n] (loop [out (b/zeros 0)] (if (>= (b/bcount out) n) (b/slice out 0 n)
+                               (recur (b/join [out (crypto/sha256 (b/utf8 (str label "-" (swap! c inc))))])))))))
 
 ;; ── the simulated broker (aegis.broker.claim-gate's context, over a state value)
 
@@ -64,7 +64,7 @@
         ctx (assoc (ctx-of st) :append-of (claims/append-of spec chat proposed) :map-of (claims/map-of chat proposed))
         v (claims/evaluate ctx claim)]
     (cond (not (true? (:ok v))) [v st]
-          (and state-roots? (not= [(vec (:old-root claim)) (vec (:new-root claim))] [(digest-of chat) (digest-of proposed)]))
+          (and state-roots? (not= [(:old-root claim) (:new-root claim)] [(digest-of chat) (digest-of proposed)]))
           [{:ok false :reason :cas} st]
           (not= proposed (claims/next-state chat claim spec v)) [{:ok false :reason :not-the-claimed-write} st]
           :else [v (assoc st :chat proposed)])))

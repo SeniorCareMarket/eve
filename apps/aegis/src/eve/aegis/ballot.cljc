@@ -22,12 +22,15 @@
    State is a value (atoms all the way down: the caller holds it in one); nothing here keeps module state."
   (:require [eve.aegis.rsabssa :as rsa]
             [eve.crypto :as crypto]
+            [eve.bin]
             [eve.net.bytes :as b]))
 
 (defn scope-info "SHA-256(scope-kind ‖ atom-id ‖ scope-id), the ballot's public metadata" [scope-kind atom-id scope-id]
-  (crypto/sha256 (-> (b/utf8 (str scope-kind)) (into (b/utf8 (str atom-id))) (into (b/utf8 (str scope-id))))))
+  (crypto/sha256 (b/join [(b/utf8 (str scope-kind)) (b/utf8 (str atom-id)) (b/utf8 (str scope-id))])))
 
 ;; ── the issuer (a value)
+
+(def ^:private ONE (b/of-ints [1]))
 
 (defn make-issuer "sk: the RSA private key {:n :e :d :p :q}; stmt-seed: the Ed25519 seed that signs count statements;
    roster: the member ids allowed a ballot" [sk stmt-seed roster]
@@ -45,15 +48,15 @@
      (let [blind-sig (rsa/blind-sign (:sk issuer) blinded info arith)]
        [(-> issuer
             (update-in [:issued ih] (fnil conj #{}) member)
-            (update :log conj {:info ih :member member :blinded (crypto/sha256 (vec blinded))}))
+            (update :log conj {:info ih :member member :blinded (crypto/sha256 blinded)}))
         blind-sig]))))
 
 (defn- stmt-bytes [info count roster-size]
-  (-> (b/utf8 "aegis.ballot.count.v1") (into (vec info)) (into (b/utf8 (str count "/" roster-size)))))
+  (b/join [(b/utf8 "aegis.ballot.count.v1") info (b/utf8 (str count "/" roster-size))]))
 
 (defn sign-statement "the signed count statement {:info :count :roster-size :sig} under the issuer's statement seed"
   [stmt-seed info c r]
-  {:info (vec info) :count c :roster-size r :sig (crypto/ed25519-sign stmt-seed (stmt-bytes info c r))})
+  {:info info :count c :roster-size r :sig (crypto/ed25519-sign stmt-seed (stmt-bytes info c r))})
 
 (defn count-statement "the issuer's signed per-scope issuance count" [issuer info]
   (sign-statement (:stmt-seed issuer) info (count (get-in issuer [:issued (b/hex info)])) (count (:roster issuer))))
@@ -79,8 +82,9 @@
          salt (random 48)
          ;; r mod n through the arith rows (the host's native integers): eve.net.bignum's portable divmod builds limb
          ;; vectors a ValueScript program never frees, and ran a client out of its 2 GiB slab on some draws of r
-         r ((:modmul arith) (random (count (:n pk))) [1] (:n pk))
-         r (if (every? zero? r) (assoc r (dec (count r)) 3) r)
+         n (b/bcount (:n pk))
+         r ((:modmul arith) (random n) ONE (:n pk))
+         r (if (b/all-zero? r) (b/generate n (fn [i] (if (= i (dec n)) 3 0))) r)
          {:keys [blinded-msg inv]} (rsa/blind pk token-pk {:salt salt :r r :info info :arith arith})]
      {:token-seed seed :token-pk token-pk :blinded blinded-msg :inv inv})))
 
@@ -92,16 +96,16 @@
 
 (defn spend "the claim's auth: the ballot revealed, the digest signed by the one-time key" [ballot digest]
   {:kind :ballot :token-pk (:token-pk ballot) :token-sig (:token-sig ballot)
-   :sig (crypto/ed25519-sign (:token-seed ballot) (vec digest))})
+   :sig (crypto/ed25519-sign (:token-seed ballot) digest)})
 
-(defn nullifier [auth] (crypto/sha256 (vec (:token-sig auth))))
+(defn nullifier [auth] (crypto/sha256 (:token-sig auth)))
 
 (defn verify-ballot "is the auth a valid spend of a ballot of this issuer under this scope's info, over this digest"
   ([pk info auth digest] (verify-ballot pk info auth digest (rsa/adapter-arith)))
   ([pk info {:keys [token-pk token-sig sig]} digest arith]
-   (boolean (and (= 32 (count token-pk))
+   (boolean (and (b/bin? token-pk) (= 32 (b/bcount token-pk))
                  (rsa/verify pk token-pk token-sig info arith rsa/SALT-LEN)
-                 (crypto/ed25519-verify token-pk (vec digest) sig)))))
+                 (crypto/ed25519-verify token-pk digest sig)))))
 
 ;; ── auditing from the artefacts
 

@@ -15,12 +15,12 @@
 (def ^:private ATOM "aegis.chat.public")
 
 (defn- seed-of [who] (crypto/sha256 (b/utf8 (str "seed:" who))))
-(defn- pk-of [who] (vec (crypto/ed25519-public-key (seed-of who))))
+(defn- pk-of [who] (crypto/ed25519-public-key (seed-of who)))
 (defn- people [n] (mapv (fn [i] (str "member-" i)) (range n)))
 
 (defn- counter-random [label]
   (let [c (atom 0)]
-    (fn [n] (loop [out []] (if (>= (count out) n) (subvec out 0 n) (recur (into out (crypto/sha256 (b/utf8 (str label "-" (swap! c inc)))))))))))
+    (fn [n] (loop [out (b/zeros 0)] (if (>= (b/bcount out) n) (b/slice out 0 n) (recur (b/join [out (crypto/sha256 (b/utf8 (str label "-" (swap! c inc))))])))))))
 
 (defn- mean-ms [reps f]
   (f)
@@ -39,7 +39,7 @@
          box (r/seal-box ATOM "private" 1 k1 (first p5) (rnd 32))
          lb5 (r/new-lockbox ATOM "private" p5 k1 rnd)
          lb50 (r/new-lockbox ATOM "private" p50 k1 rnd)
-         pt (vec (take 200 (cycle (b/utf8 "a private message "))))
+         pt (b/slice (b/utf8 (apply str (repeat 12 "a private message "))) 0 200)
          sealed (r/seal-content ATOM "private" 1 k1 (b/utf8 "m-0|member-0") pt (rnd 12))
          spec rs/spec spec-id (claims/spec-id (b/utf8 (pr-str spec)))
          ctx {:spec spec :spec-id spec-id :atom-id ATOM :epoch 1 :now 1700000000 :lockboxes {}
@@ -55,7 +55,7 @@
                                         (seed-of "member-0")))
          leaf (claims/record-leaf (claims/record-schema spec ["rooms" "private" "messages"]) (:record msg))
          ctx2 (assoc ctx :lockboxes {"keys/private" lb50} :append-of (fn [_] {:old-count 0 :new-count 1 :leaf leaf}))]
-     (row host "x25519" reps (fn [] (crypto/x25519 (rnd 32) (into [9] (repeat 31 0)))))
+     (row host "x25519" reps (fn [] (crypto/x25519 (rnd 32) (b/join [(b/of-ints [9]) (b/zeros 31)]))))
      (row host "hpke-seal (one box)" reps (fn [] (r/seal-box ATOM "private" 1 k1 (first p5) (rnd 32))))
      (row host "hpke-open (one box)" reps (fn [] (r/open-box ATOM "private" 1 box (seed-of "member-0"))))
      (row host "new-lockbox 5" reps (fn [] (r/new-lockbox ATOM "private" p5 k1 rnd)))

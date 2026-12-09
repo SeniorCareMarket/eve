@@ -62,7 +62,7 @@
                             :principal-commit bytes [:ballot-info hex]} or {:ok false :reason keyword ...}.
 
    THE VERDICT's two attestation fields — what the kernel's seal_block_attested writes into a record's GROUP_ROOT and
-   PRINCIPAL_COMMIT (ExtCID v3) — are 32-byte vectors of ints 0..255
+   PRINCIPAL_COMMIT (ExtCID v3) — are 32-byte eve.bin binaries
    (eve.net.bytes), the representation of every digest in this namespace:
      :group-root        (digest-of v) of the value the auth check read membership in: the group's roster (a named
                         write to a group path; a ring), the group's issuer record (a ballot), the session registry
@@ -115,6 +115,7 @@
             [eve.aegis.regions :as regions]
             [eve.aegis.session :as session]
             [eve.crypto :as crypto]
+            [eve.bin]
             [eve.net.bytes :as b]))
 
 ;; ── the spec
@@ -180,7 +181,7 @@
 (defn release-hash "SHA-256 of the evaluator release identifier" [] (crypto/sha256 (b/utf8 RELEASE)))
 
 (defn spec-id "SHA-256(spec bytes ‖ release-hash): the spec's exact bytes bound to this evaluator release" [spec-bytes]
-  (crypto/sha256 (into (vec spec-bytes) (release-hash))))
+  (crypto/sha256 (b/join [spec-bytes (release-hash)])))
 
 (def ANONYMITY #{:ballot :ring})
 
@@ -207,7 +208,8 @@
 (defn session-commit "a session's commitment: its leaf in the session registry {pk-hex issuance} (eve.aegis.session)" [pk issuance]
   (merkle/sidecar-leaf (b/hex pk) (merkle/field-of issuance)))
 
-(defn- bytes32? [x] (and (sequential? x) (= 32 (count x)) (every? (fn [i] (and (integer? i) (<= 0 i 255))) x)))
+(def ^:private bytes32? merkle/bytes32?)
+(def ^:private ZERO32 (b/zeros 32))
 
 ;; ── records and the digest
 
@@ -225,8 +227,9 @@
 (defn record-leaf [schema record] (merkle/record-leaf (:leaf schema) record))
 
 (defn claim-digest [spec-id {:keys [branch old-root new-root record key] :as claim} path leaf]
-  (merkle/chain [(merkle/field-of (vec spec-id)) (merkle/field-of branch) (merkle/field-of (path-string path))
-                 leaf (vec old-root) (vec new-root) (merkle/field-of (when key (seg key)))]))
+  ;; the spec id's field is the chain over its 32 bytes as integers (field-of a vector), as it always was
+  (merkle/chain [(merkle/field-of (merkle/byte-ints spec-id)) (merkle/field-of branch) (merkle/field-of (path-string path))
+                 leaf old-root new-root (merkle/field-of (when key (seg key)))]))
 
 (defn named-nullifier
   "A named write's spent-set key, computable from the unsigned claim: the chain over the principal commitment, the old
@@ -240,9 +243,9 @@
         put (cond (primitive branch :p/merkle-tail-append) (record-leaf (record-schema spec path) (:record claim))
                   (primitive branch :p/key-assoc) (merkle/field-of (:value claim))
                   (primitive branch :p/lockbox-write) (regions/lockbox-root (:lockbox claim))
-                  :else (vec (repeat 32 0)))]
-    (merkle/chain [(vec principal-commit) (vec (:old-root claim)) (merkle/field-of (path-string path))
-                   (merkle/field-of (when (:key claim) (seg (:key claim)))) (vec put)])))
+                  :else ZERO32)]
+    (merkle/chain [principal-commit (:old-root claim) (merkle/field-of (path-string path))
+                   (merkle/field-of (when (:key claim) (seg (:key claim)))) put])))
 
 ;; ── evaluation
 
@@ -270,7 +273,7 @@
       (cond (not (map? a)) (fail :no-append-state {:path (path-string (:path-vec args))})
             (not (and (integer? old-count) (integer? new-count) (= new-count (inc old-count))))
             (fail :append-count {:old-count old-count :new-count new-count})
-            (not= (vec (:leaf a)) (vec leaf)) (fail :append-leaf)
+            (not= (:leaf a) leaf) (fail :append-leaf)
             :else nil))
 
     :p/field-equals
@@ -308,9 +311,9 @@
           roster (set (map b/hex (get (:groups ctx) (when region (regions/reader-group region)))))]
       (cond (nil? region) (fail :no-such-region {:region (:region args)})
             (not= ps (path-string (:lockbox region))) (fail :lockbox-path {:region (:region args)})
-            (not= (vec (:old-root claim)) (regions/lockbox-root old)) (fail :old-root-mismatch)
+            (not= (:old-root claim) (regions/lockbox-root old)) (fail :old-root-mismatch)
             (not (map? new)) (fail :lockbox-malformed)
-            (not= (vec (:new-root claim)) (regions/lockbox-root new)) (fail :new-root-mismatch)
+            (not= (:new-root claim) (regions/lockbox-root new)) (fail :new-root-mismatch)
             :else (when-let [why (regions/lockbox-refusal old new roster (regions/history-mode region))] (fail why))))
 
     :p/region-epoch
@@ -368,7 +371,7 @@
         stmt (get (:statements ctx) ih)]
     (cond (nil? stmt) nil
           (and (:stmt-pk issuer) (not (ballot/verify-statement (:stmt-pk issuer) stmt))) (fail :issuance-statement)
-          (not= (vec info) (vec (:info stmt))) (fail :issuance-statement)
+          (not= info (:info stmt)) (fail :issuance-statement)
           (>= (get (:spent-counts ctx) ih 0) (:count stmt)) (fail :over-issued {:count (:count stmt)})
           :else nil)))
 
@@ -392,13 +395,13 @@
                               spent (if-let [spent? (:spent? ctx)] (spent? nullifier) (contains? (:spent ctx) nullifier))]
                           (or (when-not spent (statement-refusal ctx issuer info))
                               {:nullifier nullifier :ballot-info (b/hex info) :roster issuer
-                               :principal-commit (crypto/sha256 (vec (:token-pk auth)))}))))
+                               :principal-commit (crypto/sha256 (:token-pk auth))}))))
           (= :ring (:kind auth))
           (let [roster (get (:groups ctx) g)
                 scope-bytes (b/utf8 (str (name scope) "|" (:atom-id ctx) "|" sid))]
             (cond (nil? roster) (fail :no-roster {:group g})
                   (not (clsag/verify {:msg digest :ring (vec (sort merkle/compare-bytes roster)) :scope scope-bytes :sig (:sig auth)})) (fail :ring)
-                  :else (let [key-image (vec (get-in auth [:sig :I]))]
+                  :else (let [key-image (get-in auth [:sig :I])]
                           {:nullifier key-image :roster roster :principal-commit key-image})))
           :else (fail :auth-kind {:expected #{:ballot :ring}}))))
 
@@ -414,7 +417,7 @@
           (nil? reg) (fail :no-session-registry)
           (not (session/valid-session? reg pk issuance (:now ctx) max-life)) (fail :session)
           (not (crypto/ed25519-verify pk digest sig)) (fail :session-signature)
-          :else {:nullifier (vec pk) :roster reg :principal-commit (session-commit pk issuance)})))
+          :else {:nullifier pk :roster reg :principal-commit (session-commit pk issuance)})))
 
 (defn- aegis-path? "does the path begin with aegis: the evaluator's own band of the state (next-state)" [path]
   (boolean (and (seq path) (= "aegis" (seg (first path))))))
@@ -433,7 +436,7 @@
             appends? (primitive branch :p/merkle-tail-append)
             schema (when appends? (record-schema spec path))
             refusal (when appends? (record-refusal schema (:record claim)))
-            leaf (if appends? (when-not refusal (record-leaf schema (:record claim))) (vec (repeat 32 0)))
+            leaf (if appends? (when-not refusal (record-leaf schema (:record claim))) ZERO32)
             digest (when leaf (claim-digest (:spec-id ctx) claim path leaf))
             acl (acl-for spec path)
             scope (scope-for spec path)
@@ -453,7 +456,7 @@
                           (not (bytes32? group-root)) (fail :digest-of)
                           :else
                           (cond-> {:ok true :branch (:branch claim) :nullifier nullifier :scope scope :digest digest
-                                   :group-root (vec group-root) :principal-commit (vec (:principal-commit auth-result))}
+                                   :group-root group-root :principal-commit (:principal-commit auth-result)}
                             (:ballot-info auth-result) (assoc :ballot-info (:ballot-info auth-result))))))))))))
 
 ;; ── building claims (the client's side, shared with the tests)
@@ -463,7 +466,7 @@
         path (mutating-path branch)
         leaf (if (primitive branch :p/merkle-tail-append)
                (record-leaf (record-schema spec path) (:record claim))
-               (vec (repeat 32 0)))]
+               ZERO32)]
     (claim-digest spec-id claim path leaf)))
 
 (defn build-claim
@@ -480,7 +483,7 @@
         base (cond-> {:branch branch-name} principal (assoc :principal principal))
         roots (fn [m]
                 (if (and (bytes32? old-root) (bytes32? new-root))
-                  (assoc m :old-root (vec old-root) :new-root (vec new-root))
+                  (assoc m :old-root old-root :new-root new-root)
                   (throw (ex-info "build-claim: the write binds the two state digests, :old-root and :new-root (32 bytes each)"
                                   {:branch branch-name}))))]
     (cond (primitive branch :p/merkle-tail-append) (roots (assoc base :record record))
@@ -529,7 +532,7 @@
 
 (defn sign-ballot "the claim spent with a finished ballot (eve.aegis.ballot/finish-ballot)" [spec spec-id claim ballot]
   (let [auth (ballot/spend ballot (claim-digest-of spec spec-id claim))]
-    {:claim (assoc claim :auth auth) :principal-commit (crypto/sha256 (vec (:token-pk auth)))}))
+    {:claim (assoc claim :auth auth) :principal-commit (crypto/sha256 (:token-pk auth))}))
 
 (defn sign-ring "the claim with a ring signature over the group's roster (Option 2): seed, the roster, :random (fn [n])"
   [spec spec-id claim {:keys [seed roster atom-id scope-id random]}]
@@ -537,11 +540,11 @@
         scope (scope-for spec (mutating-path branch))
         ring (vec (sort merkle/compare-bytes roster))
         pk (crypto/ed25519-public-key seed)
-        index (first (keep-indexed (fn [i p] (when (= (vec p) (vec pk)) i)) ring))]
+        index (first (keep-indexed (fn [i p] (when (= p pk) i)) ring))]
     (when (nil? index) (throw (ex-info "sign-ring: the signer is not in the roster" {})))
     (let [sig (clsag/sign {:msg (claim-digest-of spec spec-id claim) :ring ring :seed seed :index index
                            :scope (b/utf8 (str (name scope) "|" atom-id "|" scope-id)) :random random})]
-      {:claim (assoc claim :auth {:kind :ring :sig sig}) :principal-commit (vec (:I sig))})))
+      {:claim (assoc claim :auth {:kind :ring :sig sig}) :principal-commit (:I sig)})))
 
 (defn sign-session "the claim signed by a delegated session's key (eve.aegis.session), the session's key and issuance"
   [spec spec-id claim {:keys [secret issuance]}]
@@ -578,7 +581,7 @@
 
 (def ^:private BYTE-KEYS #{"old-root" "new-root" "token-pk" "token-sig" "c1" "s" "I" "pk"})
 
-(defn- byte-seq? [v] (and (sequential? v) (seq v) (every? (fn [x] (and (integer? x) (<= 0 x 255))) v)))
+(defn- byte-seq? "a byte value: an eve.bin binary" [v] (b/bin? v))
 
 (defn- to-wire [k v]
   (cond (nil? v) nil

@@ -1,6 +1,7 @@
 (ns eve.aegis.h2c-test
   "eve.aegis.h2c held to RFC 9380: Appendix K.3 (expand_message_xmd over SHA-512, ten rows) and Appendix J.5.1
    (edwards25519_XMD:SHA-512_ELL2_RO_, five rows: u0 u1, Q0 Q1 before the cofactor is cleared, P after)."
+  (:refer-clojure :exclude [ints])
   (:require [clojure.test :refer [deftest is testing]]
             [eve.aegis.h2c :as h2c]
             [eve.aegis.h2c-vectors :as v]
@@ -32,20 +33,22 @@
         (is (= [Q1_x Q1_y] (affine-hex (h2c/map-to-curve e1))) "Q1")
         (is (= [P_x P_y] (affine-hex (h2c/hash-to-curve (b/utf8 msg) RO-DST))) "P")))))
 
+(defn- ints "binary x's bytes as a vector of 0..255" [x] (mapv (fn [i] (b/ubyte x i)) (range (b/bcount x))))
+
 (defn- encoding-of "the RFC 8032 encoding of the affine point (x, y), each 64 big-endian hex digits" [x y]
-  (let [yl (vec (rseq (vec (b/unhex y))))]
-    (assoc yl 31 (+ (nth yl 31) (* 128 (mod (peek (vec (b/unhex x))) 2))))))
+  (let [yl (vec (rseq (ints (b/unhex y))))]
+    (b/of-ints (assoc yl 31 (+ (nth yl 31) (* 128 (mod (peek (ints (b/unhex x))) 2)))))))
 
 (deftest hash-to-point-encodes-P
   ;; hash-to-point maps through the crypto feature's ed25519-map-to-point row: each host's own (ed25519.wasm on
   ;; ValueScript), held here to the RFC's P
   (doseq [{:keys [msg P_x P_y]} v/ro]
-    (is (= (encoding-of P_x P_y) (vec (h2c/hash-to-point (b/utf8 msg) RO-DST)))
+    (is (= (encoding-of P_x P_y) (h2c/hash-to-point (b/utf8 msg) RO-DST))
         (str "the encoding of P, msg " (subs msg 0 (min 12 (count msg)))))))
 
 (deftest encoding-round-trip
   (let [p (h2c/hash-to-point (b/utf8 "aegis scope") (b/utf8 "aegis-clsag-scope-v1"))]
-    (is (= 32 (count p)))
+    (is (= 32 (b/bcount p)))
     (is (not= p (h2c/hash-to-point (b/utf8 "another scope") (b/utf8 "aegis-clsag-scope-v1"))))))
 
 (deftest map-constants
@@ -61,4 +64,4 @@
       (is (= h2c/P58-BE (bn/to-bytes-be (bn/sub (bn/from-bytes-be (into [0x10] (repeat 31 0))) [3]) 32)) "(p − 5)/8 = 2^252 − 3")))
   (testing "hash_to_field's reduction through the crypto rows equals the limb reduction"
     (doseq [bs [(vec (repeat 48 0xff)) (vec (range 48)) (into [0x7f] (repeat 47 0xee)) (vec (repeat 48 0))]]
-      (is (= (h2c/os2ip-mod-p bs) (h2c/os2ip-mod-p-limbs bs))))))
+      (is (= (h2c/os2ip-mod-p (b/of-ints bs)) (h2c/os2ip-mod-p-limbs (b/of-ints bs)))))))

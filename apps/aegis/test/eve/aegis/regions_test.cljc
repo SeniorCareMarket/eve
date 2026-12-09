@@ -6,19 +6,18 @@
             [eve.aegis.hpke :as hpke]
             [eve.aegis.regions :as r]
             [eve.crypto :as crypto]
-            [eve.net.bytes :as b]
-            [eve.net.sha512 :as sha]))
+            [eve.net.bytes :as b]))
 
 (def ^:private ATOM "aegis.chat.public")
 (def ^:private REGION "private")
 
-(defn- seed [name] (subvec (vec (sha/sha512 (b/utf8 (str "seed:" name)))) 0 32))
-(defn- pk [name] (vec (crypto/ed25519-public-key (seed name))))
+(defn- seed [name] (b/slice (crypto/sha512 (b/utf8 (str "seed:" name))) 0 32))
+(defn- pk [name] (crypto/ed25519-public-key (seed name)))
 (defn- hexpk [name] (b/hex (pk name)))
 (defn- random [label]
   (let [c (atom 0)]
-    (fn [n] (loop [out []] (if (>= (count out) n) (subvec out 0 n)
-                               (recur (into out (crypto/sha256 (b/utf8 (str label "-" (swap! c inc)))))))))))
+    (fn [n] (loop [out (b/zeros 0)] (if (>= (b/bcount out) n) (b/slice out 0 n)
+                               (recur (b/join [out (crypto/sha256 (b/utf8 (str label "-" (swap! c inc))))])))))))
 (defn- key-of [label] (crypto/sha256 (b/utf8 (str "region-key:" label))))
 
 (deftest members-encryption-keys-are-their-roster-keys
@@ -67,7 +66,7 @@
           (is (= :lockbox-extend-commit (r/lockbox-refusal lb1 (assoc lb1x "commit" (get lb2 "commit")) roster2 :grant)))
           (is (= :lockbox-malformed (r/lockbox-refusal lb1 (assoc-in lb1x ["boxes" (hexpk "carol") "ct"] "00") roster2 :grant))))
         (testing "the root a claim binds moves with any byte"
-          (is (= (vec (repeat 32 0)) (r/lockbox-root nil)))
+          (is (= (b/zeros 32) (r/lockbox-root nil)))
           (is (not= (r/lockbox-root lb1) (r/lockbox-root lb1x)))
           (is (not= (r/lockbox-root lb2) (r/lockbox-root (assoc-in lb2 ["history" "1"] (get-in lb2 ["boxes" (hexpk "alice") "ct"]))))))))))
 

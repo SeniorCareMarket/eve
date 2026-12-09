@@ -24,7 +24,8 @@
     :C "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662"
     :T "76fc6ece0f4e1768cddf8853bb2d551b"}])
 
-(defn- u [s] (if (= "" s) [] (b/unhex s)))
+(defn- u [s] (b/unhex s))
+(defn- flip "binary x with byte i XOR 1" [x i] (b/generate (b/bcount x) (fn [j] (if (= j i) (bit-xor 1 (b/ubyte x j)) (b/ubyte x j)))))
 
 (deftest aes-256-gcm-nist-13-16
   (doseq [{:keys [case K P A IV C T]} GCM]
@@ -32,9 +33,9 @@
       (let [sealed (hpke/gcm-seal (u K) (u IV) (u A) (u P))]
         (is (= (str C T) (b/hex sealed)))
         (is (= (u P) (hpke/gcm-open (u K) (u IV) (u A) sealed)))
-        (is (nil? (hpke/gcm-open (u K) (u IV) (u A) (update sealed (dec (count sealed)) bit-xor 1))) "a flipped tag bit")
-        (when (seq P) (is (nil? (hpke/gcm-open (u K) (u IV) (u A) (update sealed 0 bit-xor 1))) "a flipped ciphertext bit"))
-        (is (nil? (hpke/gcm-open (u K) (u IV) (conj (u A) 0) sealed)) "another aad")))))
+        (is (nil? (hpke/gcm-open (u K) (u IV) (u A) (flip sealed (dec (b/bcount sealed))))) "a flipped tag bit")
+        (when (seq P) (is (nil? (hpke/gcm-open (u K) (u IV) (u A) (flip sealed 0))) "a flipped ciphertext bit"))
+        (is (nil? (hpke/gcm-open (u K) (u IV) (b/join [(u A) (b/zeros 1)]) sealed)) "another aad")))))
 
 ;; the CFRG entry: mode 0, kem_id 32, kdf_id 1, aead_id 2
 (def ^:private V
@@ -89,4 +90,4 @@
         (is (= (u (:pt (first (:encryptions V)))) (hpke/open sk-r enc (u (:info V)) (u "436f756e742d30") ct)))
         (is (nil? (hpke/open sk-r enc (u "00") (u "436f756e742d30") ct)) "another info")
         (is (nil? (hpke/open sk-e enc (u (:info V)) (u "436f756e742d30") ct)) "another recipient")
-        (is (nil? (hpke/open sk-r (vec (repeat 32 0)) (u (:info V)) (u "436f756e742d30") ct)) "a small-order enc")))))
+        (is (nil? (hpke/open sk-r (b/zeros 32) (u (:info V)) (u "436f756e742d30") ct)) "a small-order enc")))))

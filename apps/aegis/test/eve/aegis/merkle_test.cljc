@@ -7,9 +7,10 @@
             [eve.crypto :as crypto]
             [eve.net.bytes :as b]))
 
-(def ^:private zero32 (vec (repeat 32 0)))
+(def ^:private zero32 (b/zeros 32))
 
-(defn- flip "a copy of a byte vector with its first byte changed" [bs] (update (vec bs) 0 (fn [x] (mod (inc x) 256))))
+(defn- flip "a copy of a binary with its first byte changed" [bs]
+  (b/generate (b/bcount bs) (fn [i] (if (zero? i) (mod (inc (b/ubyte bs 0)) 256) (b/ubyte bs i)))))
 
 ;; ---------------------------------------------------------------------------------------------------------------
 ;; fields
@@ -18,17 +19,17 @@
   (testing "scalars"
     (is (= zero32 (m/field-of nil)))
     (is (= zero32 (m/field-of false)))
-    (is (= (conj (vec (repeat 31 0)) 1) (m/field-of true)))
-    (is (= (conj (vec (repeat 31 0)) 1) (m/field-of 1)))
-    (is (= (into (vec (repeat 29 0)) [1 2 3]) (m/field-of 66051)))
+    (is (= (b/join [(b/zeros 31) (b/of-ints [1])]) (m/field-of true)))
+    (is (= (b/join [(b/zeros 31) (b/of-ints [1])]) (m/field-of 1)))
+    (is (= (b/join [(b/zeros 29) (b/of-ints [1 2 3])]) (m/field-of 66051)))
     (is (= (crypto/sha256 (b/utf8 "abc")) (m/field-of "abc")))
     (is (= (m/field-of "abc") (m/field-of :abc)))
     (is (= 32 (count (m/field-of "é☃")))))
   (testing "chain"
     (is (= zero32 (m/chain [])))
     (let [f (m/field-of "x")]
-      (is (= (crypto/sha256 (into zero32 f)) (m/chain [f])))
-      (is (= (crypto/sha256 (into (crypto/sha256 (into zero32 f)) f)) (m/chain [f f])))))
+      (is (= (crypto/sha256 (b/join [zero32 f])) (m/chain [f])))
+      (is (= (crypto/sha256 (b/join [(crypto/sha256 (b/join [zero32 f])) f])) (m/chain [f f])))))
   (testing "a vector is the chain over its elements' fields, order-bound"
     (is (= (m/chain [(m/field-of "a") (m/field-of "b")]) (m/field-of ["a" "b"])))
     (is (not= (m/field-of ["a" "b"]) (m/field-of ["b" "a"])))
@@ -76,9 +77,9 @@
       (is (m/verify-membership root k (:value-field o) (:index o) (:siblings o)) (str k))
       (is (m/verify-membership root (b/utf8 (name k)) (:value-field o) (:index o) (:siblings o)))
       (testing "the opening's leaf is sidecar-leaf: SHA-256(0x00 ‖ u32-be(len kb) ‖ kb ‖ value-field)"
-        (let [kb (b/utf8 (name k)) n (count kb)]
+        (let [kb (b/utf8 (name k)) n (b/bcount kb)]
           (is (= (m/sidecar-leaf k (m/field-of v))
-                 (crypto/sha256 (into (into [0 0 0 (quot n 256) (mod n 256)] kb) (m/field-of v)))))))
+                 (crypto/sha256 (b/join [(b/of-ints [0 0 0 (quot n 256) (mod n 256)]) kb (m/field-of v)]))))))
       (testing "a wrong value-field fails"
         (is (not (m/verify-membership root k (m/field-of "other") (:index o) (:siblings o)))))
       (testing "a wrong index or sibling fails"

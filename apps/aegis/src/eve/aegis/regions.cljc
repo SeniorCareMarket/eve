@@ -38,24 +38,26 @@
    32-byte data key; the data key is wrapped under the region key's DEK subkey and travels in the record. A blob is
    never re-encrypted when readers change: a new reader gets the old key through the history chain.
 
-   Randomness (keys, ivs, HPKE ephemeral seeds) is the caller's: `random` is (fn [n]) → n fresh bytes."
+   Randomness (keys, ivs, HPKE ephemeral seeds) is the caller's: `random` is (fn [n]) → n fresh bytes. Bytes are eve.bin
+   binaries (eve.net.bytes) in and out; a lockbox holds them as hex text."
   (:refer-clojure :exclude [long])
   (:require [eve.aegis.commit :as commit]
             [eve.aegis.hpke :as hpke]
             [eve.aegis.merkle :as merkle]
             [eve.crypto :as crypto]
+            [eve.crypto-io :as io]
             [eve.host :refer [long]]
+            [eve.bin]
             [eve.net.bytes :as b]
             [eve.net.ed25519 :as ed]))
 
 ;; ── encodings
 
-(defn- u32-be [n] [(mod (quot n 16777216) 256) (mod (quot n 65536) 256) (mod (quot n 256) 256) (mod n 256)])
-(defn- u64-be [n] (into [0 0 0 0] (u32-be n)))
-(defn- lp "a 4-byte big-endian length, then the bytes" [bs] (into (u32-be (count bs)) bs))
+(defn- u64-be [n] (b/join [(b/zeros 4) (b/u32be n)]))
+(defn- lp "a 4-byte big-endian length, then the bytes" [bs] (b/join [(b/u32be (b/bcount bs)) bs]))
 
 (defn- ctx-bytes [label atom-id region epoch]
-  (-> (b/utf8 label) (into (lp (b/utf8 (str atom-id)))) (into (lp (b/utf8 (str region)))) (into (u64-be epoch))))
+  (b/join [(b/utf8 label) (lp (b/utf8 (str atom-id))) (lp (b/utf8 (str region))) (u64-be epoch)]))
 
 (defn- hexn? "lowercase or uppercase hex text of n bytes" [s n] (and (string? s) (= (* 2 n) (count s)) (every? (fn [c] (some? (b/hex-value c))) s)))
 
@@ -68,37 +70,39 @@
 ;; ── members' encryption keys, from their Ed25519 keys
 
 (defn x25519-secret "the X25519 secret of an Ed25519 seed: the first half of SHA-512(seed) (X25519 clamps it as RFC 8032 does)" [seed]
-  (subvec (vec (crypto/sha512 (vec seed))) 0 32))
+  (b/slice (crypto/sha512 seed) 0 32))
 
-(def ^:private P-BE (conj (into [0x7f] (repeat 30 0xff)) 0xed))
-(def ^:private P-2-BE (conj (into [0x7f] (repeat 30 0xff)) 0xeb))
+(def ^:private P-BE (io/of-ints (conj (into [0x7f] (repeat 30 0xff)) 0xed)))
+(def ^:private P-2-BE (io/of-ints (conj (into [0x7f] (repeat 30 0xff)) 0xeb)))
 
 (defn x25519-public "the X25519 public key of an Ed25519 public key: u = (1 + y) / (1 − y) mod p, little-endian" [ed-pk]
-  (let [ed-pk (vec ed-pk)
+  (let [ed-pk (io/ints ed-pk "regions")
         y (ed/unpack25519 (assoc ed-pk 31 (mod (nth ed-pk 31) 128)))
-        num (vec (rseq (ed/pack25519 (ed/fadd ed/gf1 y))))
-        den (vec (rseq (ed/pack25519 (ed/fsub ed/gf1 y))))]
-    (vec (rseq (vec (crypto/modmul num (crypto/modpow den P-2-BE P-BE) P-BE))))))
+        num (io/of-ints (rseq (ed/pack25519 (ed/fadd ed/gf1 y))))
+        den (io/of-ints (rseq (ed/pack25519 (ed/fsub ed/gf1 y))))
+        u (crypto/modmul num (crypto/modpow den P-2-BE P-BE) P-BE)]
+    (b/generate 32 (fn [i] (b/ubyte u (- 31 i))))))
 
 ;; ── the key's subkeys and commitment
 
-(defn- subkey [key label] (commit/hkdf-sha256 (vec key) (b/utf8 label) [] 32))
-(def ^:private ZERO-IV (vec (repeat 12 0)))
+(def ^:private NONE (b/zeros 0))
+(defn- subkey [key label] (commit/hkdf-sha256 key (b/utf8 label) NONE 32))
+(def ^:private ZERO-IV (b/zeros 12))
 
-(defn key-commit [atom-id region epoch key] (crypto/sha256 (into (ctx-bytes "aegis.region.key.v1" atom-id region epoch) (vec key))))
+(defn key-commit [atom-id region epoch key] (crypto/sha256 (b/join [(ctx-bytes "aegis.region.key.v1" atom-id region epoch) key])))
 
 ;; ── boxes
 
 (defn- box-info [atom-id region epoch] (ctx-bytes "aegis.region.box.v1" atom-id region epoch))
 
 (defn seal-box "the key HPKE-sealed to one reader: {\"enc\" \"ct\"}" [atom-id region epoch key reader-pk ikm-e]
-  (let [{:keys [enc ct]} (hpke/seal (x25519-public reader-pk) (box-info atom-id region epoch) (vec reader-pk) (vec key) ikm-e)]
+  (let [{:keys [enc ct]} (hpke/seal (x25519-public reader-pk) (box-info atom-id region epoch) reader-pk key ikm-e)]
     {"enc" (b/hex enc) "ct" (b/hex ct)}))
 
 (defn open-box "the key in a reader's box, or nil" [atom-id region epoch box seed]
   (when (map? box)
     (hpke/open (x25519-secret seed) (b/unhex (get box "enc")) (box-info atom-id region epoch)
-               (vec (crypto/ed25519-public-key (vec seed))) (b/unhex (get box "ct")))))
+               (crypto/ed25519-public-key seed) (b/unhex (get box "ct")))))
 
 ;; ── lockboxes (built by an admin's client)
 
@@ -107,9 +111,9 @@
 
 (defn- wrap-history [atom-id region old-epoch old-key new-key]
   (b/hex (hpke/gcm-seal (subkey new-key "aegis.region.history.v1") ZERO-IV
-                        (ctx-bytes "aegis.region.history.v1" atom-id region old-epoch) (vec old-key))))
+                        (ctx-bytes "aegis.region.history.v1" atom-id region old-epoch) old-key)))
 
-(defn new-lockbox "epoch 1 for the readers' public keys (byte vectors)" [atom-id region pks key random]
+(defn new-lockbox "epoch 1 for the readers' public keys (binaries)" [atom-id region pks key random]
   {"epoch" 1 "commit" (b/hex (key-commit atom-id region 1 key)) "boxes" (boxes-for atom-id region 1 key pks random)
    "history" {}})
 
@@ -134,7 +138,7 @@
    committed one (an admin handed this member a different key)"
   [lockbox atom-id region seed]
   (let [epoch (get lockbox "epoch")
-        box (get-in lockbox ["boxes" (b/hex (crypto/ed25519-public-key (vec seed)))])]
+        box (get-in lockbox ["boxes" (b/hex (crypto/ed25519-public-key seed))])]
     (when-let [k (open-box atom-id region epoch box seed)]
       (if (= (b/hex (key-commit atom-id region epoch k)) (get lockbox "commit"))
         k
@@ -144,7 +148,7 @@
   "the key of epoch `target` (≤ the lockbox's) from the current key, walking the history chain down; nil when a link is
    missing (:withhold) or does not open"
   [lockbox atom-id region key target]
-  (loop [e (get lockbox "epoch") k (vec key)]
+  (loop [e (get lockbox "epoch") k key]
     (cond (nil? k) nil
           (== e target) k
           (< e target) nil
@@ -156,29 +160,28 @@
 
 (defn seal-content "a record payload under the epoch's key: {\"iv\" \"ct\"} (iv: 12 fresh random bytes)" [atom-id region epoch key aad pt iv]
   {"iv" (b/hex iv)
-   "ct" (b/hex (hpke/gcm-seal (subkey key "aegis.region.content.v1") (vec iv)
-                              (into (ctx-bytes "aegis.region.content.v1" atom-id region epoch) (vec aad)) (vec pt)))})
+   "ct" (b/hex (hpke/gcm-seal (subkey key "aegis.region.content.v1") iv
+                              (b/join [(ctx-bytes "aegis.region.content.v1" atom-id region epoch) aad]) pt))})
 
 (defn open-content "the payload, or nil" [atom-id region epoch key aad {:strs [iv ct]}]
   (hpke/gcm-open (subkey key "aegis.region.content.v1") (b/unhex iv)
-                 (into (ctx-bytes "aegis.region.content.v1" atom-id region epoch) (vec aad)) (b/unhex ct)))
+                 (b/join [(ctx-bytes "aegis.region.content.v1" atom-id region epoch) aad]) (b/unhex ct)))
 
 (defn seal-blob "a blob sealed once under its own data key: iv ‖ ciphertext ‖ tag (the bytes the blob store holds)" [dek iv bytes]
-  (into (vec iv) (hpke/gcm-seal (vec dek) (vec iv) (b/utf8 "aegis.region.blob.v1") (vec bytes))))
+  (b/join [iv (hpke/gcm-seal dek iv (b/utf8 "aegis.region.blob.v1") bytes)]))
 
 (defn open-blob "the blob's bytes, or nil" [dek sealed]
-  (let [sealed (vec sealed)]
-    (when (> (count sealed) 28)
-      (hpke/gcm-open (vec dek) (subvec sealed 0 12) (b/utf8 "aegis.region.blob.v1") (subvec sealed 12)))))
+  (when (> (b/bcount sealed) 28)
+    (hpke/gcm-open dek (b/slice sealed 0 12) (b/utf8 "aegis.region.blob.v1") (b/slice sealed 12 (b/bcount sealed)))))
 
 (defn wrap-dek "a blob's data key under the epoch's key, bound to the blob's content id: {\"iv\" \"ct\"}" [atom-id region epoch key cid dek iv]
   {"iv" (b/hex iv)
-   "ct" (b/hex (hpke/gcm-seal (subkey key "aegis.region.dek.v1") (vec iv)
-                              (into (ctx-bytes "aegis.region.dek.v1" atom-id region epoch) (lp (b/utf8 (str cid)))) (vec dek)))})
+   "ct" (b/hex (hpke/gcm-seal (subkey key "aegis.region.dek.v1") iv
+                              (b/join [(ctx-bytes "aegis.region.dek.v1" atom-id region epoch) (lp (b/utf8 (str cid)))]) dek))})
 
 (defn unwrap-dek "the blob's data key, or nil" [atom-id region epoch key cid {:strs [iv ct]}]
   (hpke/gcm-open (subkey key "aegis.region.dek.v1") (b/unhex iv)
-                 (into (ctx-bytes "aegis.region.dek.v1" atom-id region epoch) (lp (b/utf8 (str cid)))) (b/unhex ct)))
+                 (b/join [(ctx-bytes "aegis.region.dek.v1" atom-id region epoch) (lp (b/utf8 (str cid)))]) (b/unhex ct)))
 
 ;; ── the spec
 
@@ -196,11 +199,11 @@
    commitment, each box (sorted by recipient) and each history link (by epoch)"
   [lockbox]
   (if (nil? lockbox)
-    (vec (repeat 32 0))
+    (b/zeros 32)
     (let [boxes (get lockbox "boxes" {}) hist (get lockbox "history" {})]
       (merkle/chain (concat [(merkle/field-of "aegis.region.lockbox.v1") (merkle/field-of (long (get lockbox "epoch")))
                              (b/unhex (get lockbox "commit"))]
-                            (mapcat (fn [pk] [(b/unhex pk) (crypto/sha256 (into (b/unhex (get-in boxes [pk "enc"])) (b/unhex (get-in boxes [pk "ct"]))))])
+                            (mapcat (fn [pk] [(b/unhex pk) (crypto/sha256 (b/join [(b/unhex (get-in boxes [pk "enc"])) (b/unhex (get-in boxes [pk "ct"]))]))])
                                     (sort (keys boxes)))
                             (mapcat (fn [e] [(merkle/field-of (int-of e)) (crypto/sha256 (b/unhex (get hist e)))])
                                     (sort-by int-of (keys hist))))))))
