@@ -44,15 +44,16 @@
 (defn- ub "eve.bin's ubyte (b i) → 0..255, from the slot" [] (:ubyte (ser/bin-ops)))
 
 (defn- need!
-  "b, when it is a binary; else a thrown ex-info {:type :not-a-binary} — a byte vector reaching eve.net is a defect to
+  "b, when it is a binary; else a thrown ex-info {:type :not-binary} — a byte vector reaching eve.net is a defect to
    fix where it was made, never a value to convert here"
   [b where]
   (if (ser/bin? b)
     b
     (throw (ex-info (str "eve.net.bytes/" where ": not an eve.bin binary (a " (type b) ")")
-                    {:type :not-a-binary :where where}))))
+                    {:type :not-binary :where where}))))
 
-(defn bcount "the byte length of binary b" [b] (count (need! b "bcount")))
+(defn bcount "the byte length of binary b (its field, through the slot: count is no size on ValueScript)" [b]
+  ((:length (ser/bin-ops)) (need! b "bcount")))
 
 (defn ubyte "byte i of binary b, unsigned 0..255" [b i] ((ub) b i))
 
@@ -75,7 +76,7 @@
   [b]
   (need! b "host-bytes")
   (let [r (ser/bin-run b) #?(:clj ^bytes hb :default hb) (nth r 0) off (nth r 1)]
-    (if (and (zero? off) (== (count b) (alength hb))) hb ((:->bytes (ser/bin-ops)) b))))
+    (if (and (zero? off) (== (bcount b) (alength hb))) hb ((:->bytes (ser/bin-ops)) b))))
 
 (defn- fresh
   "a binary of the first n bytes of host byte array out (built here: nobody else holds it)"
@@ -113,11 +114,11 @@
   "the binaries concatenated: one fresh binary, each part's bytes copied into it once"
   [parts]
   (let [parts (vec parts)
-        total (reduce (fn [acc p] (+ acc (count (need! p "join")))) 0 parts)
+        total (reduce (fn [acc p] (+ acc (bcount (need! p "join")))) 0 parts)
         out (e/make-bytes total)]
     (loop [i 0 pos 0]
       (if (< i (count parts))
-        (let [p (nth parts i) n (count p)]
+        (let [p (nth parts i) n (bcount p)]
           (when (pos? n)
             (let [r (ser/bin-run p)] (e/arraycopy (nth r 0) (nth r 1) out pos n)))
           (recur (inc i) (+ pos n)))

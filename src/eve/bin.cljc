@@ -63,6 +63,13 @@
   [x]
   (instance? Bin x))
 
+(defn length
+  "The byte length of binary b, read from its field — `count` answers the same where the host dispatches count to the
+   type; ValueScript's count does not (\"count not supported on this type: Bin\"), so code below eve.bin sizes a binary
+   with this, through the slot's :length."
+  [^Bin b]
+  (field b n))
+
 (defn- run-u8
   "The unsigned byte at absolute offset i of b's source."
   [^Bin b i]
@@ -296,4 +303,4 @@
 
 ;; the slot eve.codec, eve.flat.chunk and eve.net.bytes read (they load below this namespace)
 (ser/register-bin! {:bin? bin? :view-bytes view-bytes :scalar-bytes scalar-bytes :run run
-                    :ubyte ubyte :slice slice :->bytes ->bytes})
+                    :ubyte ubyte :slice slice :->bytes ->bytes :length length})

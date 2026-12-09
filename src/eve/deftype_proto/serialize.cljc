@@ -96,7 +96,8 @@
 ;; codec and the flat reader (eve.deftype's macros load them), so they reach it here; eve.bin fills the slot at its load.
 ;; {:bin? (fn [x]) :view-bytes (fn [host-bytes off n] → a binary viewing them) :scalar-bytes (fn [b] → [EE DB 28 …])
 ;;  :run (fn [b] → [host-bytes off] of its run) :ubyte (fn [b i] → byte i, 0..255) :slice (fn [b from to] → a view)
-;;  :->bytes (fn [b] → a fresh host byte array of its bytes)} — the last three for eve.net.bytes, which loads below eve.bin
+;;  :->bytes (fn [b] → a fresh host byte array of its bytes) :length (fn [b] → its byte length, from its field: count
+;;  is no size on every host)} — the last four for eve.net.bytes, which loads below eve.bin
 ;;  too (eve.crypto's portable Ed25519 reads it, and eve.flat.chunk reads eve.crypto).
 (defonce ^:private bin-impl (atom nil))
 
@@ -118,6 +119,9 @@
 (defn bin-scalar-bytes "Binary b's eve bytes [EE DB 28][len varint][run]." [b] ((:scalar-bytes @bin-impl) b))
 
 (defn bin-run "[host-bytes off] of binary b's run." [b] ((:run @bin-impl) b))
+
+(defn bin-length "The byte length of binary b, from its field (ValueScript's count does not size a Bin)." [b]
+  ((:length @bin-impl) b))
 
 (defn bin-ops
   "The slot's functions (the map above) — what a reader below eve.bin calls in a loop, fetched once; a thrown ex-info

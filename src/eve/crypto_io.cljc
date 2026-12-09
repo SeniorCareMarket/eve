@@ -50,7 +50,7 @@
 (defn run
   "[host-bytes off n] of binary (or host byte array) x — its bytes where they lie; else the :not-binary refusal."
   [x where]
-  (cond (ser/bin? x) (let [r (ser/bin-run x)] [(nth r 0) (nth r 1) (count x)])
+  (cond (ser/bin? x) (let [r (ser/bin-run x)] [(nth r 0) (nth r 1) (ser/bin-length x)])
         (host-bytes? x) [x 0 (alength #?(:clj ^bytes x :default x))]
         :else (refuse x where)))
 
