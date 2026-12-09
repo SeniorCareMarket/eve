@@ -353,42 +353,44 @@
 ;; to byte for byte, and Python's own decoder disagrees with it in three places, each handled here: it stops at
 ;; a mid-string '=' where the contract skips any character outside the alphabet (so the text is cleaned to the
 ;; alphabet first), it demands padding (so a cleaned 2- or 3-digit tail is padded), and it refuses a tail of
-;; one digit, which the contract decodes as one byte of four times the digit (so that digit is decoded here).
+;; one digit, which the contract decodes as one byte of four times the digit (so that digit is decoded here). A plug
+;; speaks the host byte array (U2, 2026-12-09: eve.net's bytes are eve.bin binaries, and eve.net.bytes hands a plug the
+;; bytearray a binary views): bytes->b64 and bytes->hex take one, b64->bytes and hex->bytes answer one.
 
 (def ^:private b64-digit-value
   (into {} (map-indexed (fn [i c] [(str c) i]) "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")))
 
 (defn bytes->b64
-  "standard base64 (padded) of a byte sequence — Python's base64.b64encode"
+  "standard base64 (padded) of a byte array — Python's base64.b64encode"
   [bs]
   (.decode (base64/b64encode (python/bytes bs)) "ascii"))
 
 (defn b64->bytes
-  "the bytes of base64 text, eve.net.bytes' contract over Python's base64 (see the section note)"
+  "the bytearray of base64 text, eve.net.bytes' contract over Python's base64 (see the section note)"
   [s]
   (let [clean (re/sub "[^A-Za-z0-9+/]" "" s)
         n (count clean)
         r (mod n 4)
         body (if (= r 1) (subs clean 0 (dec n)) clean)
         pad (cond (= r 2) "==" (= r 3) "=" :else "")
-        out (vec (base64/b64decode (str body pad)))]
-    (if (= r 1)
-      (conj out (* 4 (get b64-digit-value (str (nth clean (dec n))))))
-      out)))
+        out (python/bytearray (base64/b64decode (str body pad)))]
+    (when (= r 1)
+      (.append out (* 4 (get b64-digit-value (str (nth clean (dec n)))))))
+    out))
 
 (defn bytes->hex
-  "lower-case hex of a byte sequence — Python's bytes.hex"
+  "lower-case hex of a byte array — Python's bytes.hex"
   [bs]
   (.hex (python/bytes bs)))
 
 (def ^:private hex-digit-chars (set "0123456789abcdefABCDEF"))
 
 (defn hex->bytes
-  "the bytes of hex text (even length), eve.net.bytes' contract over Python's bytes.fromhex (which itself
+  "the bytearray of hex text (even length), eve.net.bytes' contract over Python's bytes.fromhex (which itself
    accepts spaces, so the text is validated first): throws on odd length and on a non-digit"
   [s]
   (when (odd? (count s)) (throw (ex-info "hex text of odd length" {:len (count s)})))
   (when-not (re/fullmatch "[0-9a-fA-F]*" s)
     (let [bad (first (filter (fn [c] (not (contains? hex-digit-chars (str c)))) s))]
       (throw (ex-info (str "not a hex digit: " bad) {:char bad}))))
-  (vec (. python/bytes fromhex s)))
+  (python/bytearray (. python/bytes fromhex s)))

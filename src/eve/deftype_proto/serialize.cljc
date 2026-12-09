@@ -95,7 +95,9 @@
 ;; reader holds it, never a copy — and an eve binary writes as the 0x28 scalar. eve.bin owns the type and loads ABOVE the
 ;; codec and the flat reader (eve.deftype's macros load them), so they reach it here; eve.bin fills the slot at its load.
 ;; {:bin? (fn [x]) :view-bytes (fn [host-bytes off n] → a binary viewing them) :scalar-bytes (fn [b] → [EE DB 28 …])
-;;  :run (fn [b] → [host-bytes off] of its run)}
+;;  :run (fn [b] → [host-bytes off] of its run) :ubyte (fn [b i] → byte i, 0..255) :slice (fn [b from to] → a view)
+;;  :->bytes (fn [b] → a fresh host byte array of its bytes)} — the last three for eve.net.bytes, which loads below eve.bin
+;;  too (eve.crypto's portable Ed25519 reads it, and eve.flat.chunk reads eve.crypto).
 (defonce ^:private bin-impl (atom nil))
 
 (defn register-bin! [m] (reset! bin-impl m))
@@ -116,6 +118,15 @@
 (defn bin-scalar-bytes "Binary b's eve bytes [EE DB 28][len varint][run]." [b] ((:scalar-bytes @bin-impl) b))
 
 (defn bin-run "[host-bytes off] of binary b's run." [b] ((:run @bin-impl) b))
+
+(defn bin-ops
+  "The slot's functions (the map above) — what a reader below eve.bin calls in a loop, fetched once; a thrown ex-info
+   {:type :eve/no-bin} before eve.bin loads."
+  []
+  (let [m @bin-impl]
+    (when (nil? m)
+      (throw (ex-info "eve: binaries are eve.bin's values: require eve.bin" {:type :eve/no-bin})))
+    m))
 
 ;; EveArray tag — SAB pointer to a live eve-array (zero-copy wrapper).
 ;; Format: [0xEE][0xDB][0x1C][block-offset:i32] = 7 bytes.

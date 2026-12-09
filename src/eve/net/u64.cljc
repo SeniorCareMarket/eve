@@ -6,7 +6,8 @@
    signed 32-bit one on JS, a 64-bit one on the JVM — with `mod`, which floors on every host.
 
    A host may supply faster arithmetic through its platform map; these are the defaults every override is checked
-   against.")
+   against. Bytes are eve.bin binaries (the U2 unit, 2026-12-09): from-le and u32-le read one, be-bytes answers one."
+  (:require [eve.net.bytes :as b]))
 
 (def ^:const TWO32 4294967296)
 (def ^:const TWO16 65536)
@@ -100,19 +101,14 @@
         c3 (+ hh-h (quot c2 TWO32))]
     [[(u32 c3) (u32 c2)] [(u32 c1) ll-l]]))
 
+(defn u32-le "the u32 of the 4 little-endian bytes at offset i of binary bs" [bs i] (b/read-u32le bs i))
+
 (defn from-le
-  "[hi lo] of the 8 little-endian bytes of `bs` (a sequence of 0..255) at offset i"
+  "[hi lo] of the 8 little-endian bytes of binary `bs` at offset i"
   [bs i]
-  (let [b (fn [k] (nth bs (+ i k)))]
-    [(+ (b 4) (* 256 (b 5)) (* 65536 (b 6)) (* 16777216 (b 7)))
-     (+ (b 0) (* 256 (b 1)) (* 65536 (b 2)) (* 16777216 (b 3)))]))
+  [(u32-le bs (+ i 4)) (u32-le bs i)])
 
-(defn u32-le "the u32 of the 4 little-endian bytes at offset i" [bs i]
-  (+ (nth bs i) (* 256 (nth bs (inc i))) (* 65536 (nth bs (+ i 2))) (* 16777216 (nth bs (+ i 3)))))
-
-(defn be-bytes "the 8 big-endian bytes of [hi lo]" [[h l]]
-  (let [w (fn [x] [(quot x 16777216) (mod (quot x 65536) 256) (mod (quot x 256) 256) (mod x 256)])]
-    (into (w h) (w l))))
+(defn be-bytes "the 8 big-endian bytes of [hi lo], a binary" [[h l]] (b/join [(b/u32be h) (b/u32be l)]))
 
 (defn bswap32 "a u32's bytes reversed" [x]
   (+ (* (mod x 256) 16777216) (* (mod (quot x 256) 256) 65536) (* (mod (quot x 65536) 256) 256) (quot x 16777216)))

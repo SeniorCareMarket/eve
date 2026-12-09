@@ -294,5 +294,6 @@
   [b]
   (Lines. b))
 
-;; the slot eve.codec and eve.flat.chunk read (they load below this namespace)
-(ser/register-bin! {:bin? bin? :view-bytes view-bytes :scalar-bytes scalar-bytes :run run})
+;; the slot eve.codec, eve.flat.chunk and eve.net.bytes read (they load below this namespace)
+(ser/register-bin! {:bin? bin? :view-bytes view-bytes :scalar-bytes scalar-bytes :run run
+                    :ubyte ubyte :slice slice :->bytes ->bytes})

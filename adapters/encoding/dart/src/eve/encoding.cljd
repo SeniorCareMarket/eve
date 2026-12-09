@@ -220,7 +220,9 @@
 ;; ── the byte codec slot (eve.net.bytes, defect register #50) ──────────────────────────────────────────────
 ;; dart:convert's base64 and a pair loop for hex. The contract is eve.net.bytes' portable semantics: base64 decoding
 ;; SKIPS any character outside the alphabet and decodes a tail of one digit as one byte of four times the digit
-;; (dart:convert refuses both), so the text is cleaned and that digit decoded here, as the JVM adapter does.
+;; (dart:convert refuses both), so the text is cleaned and that digit decoded here, as the JVM adapter does. A plug
+;; speaks the host byte array (U2, 2026-12-09: eve.net's bytes are eve.bin binaries, and eve.net.bytes hands a plug the
+;; byte array a binary views): bytes->b64 and bytes->hex take one, b64->bytes and hex->bytes answer one (byte-array).
 
 (def ^:private b64-alphabet "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
 (def ^:private hex-chars "0123456789abcdef")
@@ -228,12 +230,12 @@
 (defn- ints-of [^List u] (into [] (map (fn [b] (bit-and b 0xFF))) u))
 
 (defn bytes->b64
-  "standard base64 (padded) of a byte sequence — dart:convert"
+  "standard base64 (padded) of a byte array — dart:convert"
   [bs]
   (.encode convert/base64 (td/Uint8List.fromList (into-array (map (fn [x] (bit-and x 0xFF)) bs)))))
 
 (defn b64->bytes
-  "the bytes of base64 text, eve.net.bytes' contract over dart:convert (see the section note)"
+  "the byte array of base64 text, eve.net.bytes' contract over dart:convert (see the section note)"
   [^String s]
   (let [^String clean (.replaceAll s (RegExp "[^A-Za-z0-9+/]") "")
         n (.-length clean)
@@ -241,12 +243,12 @@
         body (if (= r 1) (.substring clean 0 (dec n)) clean)
         padded (str body (case (long (mod (count body) 4)) 2 "==" 3 "=" ""))
         out (ints-of (.decode convert/base64 padded))]
-    (if (= r 1)
-      (conj out (* 4 (.indexOf ^String b64-alphabet (.substring clean (dec n)))))
-      out)))
+    (byte-array (if (= r 1)
+                  (conj out (* 4 (.indexOf ^String b64-alphabet (.substring clean (dec n)))))
+                  out))))
 
 (defn bytes->hex
-  "lower-case hex of a byte sequence — a StringBuffer loop"
+  "lower-case hex of a byte array — a StringBuffer loop"
   [bs]
   (let [sb (StringBuffer)]
     (doseq [b bs]
@@ -262,7 +264,7 @@
         :else -1))
 
 (defn hex->bytes
-  "the bytes of hex text (even length), eve.net.bytes' contract: throws on odd length and on a non-digit"
+  "the byte array of hex text (even length), eve.net.bytes' contract: throws on odd length and on a non-digit"
   [^String s]
   (let [n (.-length s)]
     (when (odd? n) (throw (ex-info "hex text of odd length" {:len n})))
@@ -276,4 +278,4 @@
               (let [bad (if (neg? hi) (.substring s j (inc j)) (.substring s (inc j) (+ 2 j)))]
                 (throw (ex-info (str "not a hex digit: " bad) {:char bad}))))
             (recur (inc i) (conj! out (+ (* 16 hi) lo))))
-          (persistent! out))))))
+          (byte-array (persistent! out)))))))

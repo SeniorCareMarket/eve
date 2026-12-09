@@ -409,7 +409,9 @@
 
 ;; ── the byte codec slot (eve.net.bytes, defect register #50) ──────────────────────────────────────────────
 ;; This host's native codecs, plugged where eve.net.bytes dispatches to them (java.util.Base64 is Java 8;
-;; nothing here is newer). The contract is eve.net.bytes' portable semantics, which the fixtures
+;; nothing here is newer). A plug speaks the host byte array (U2, 2026-12-09: eve.net's bytes are eve.bin binaries,
+;; and eve.net.bytes hands a plug the byte[] a binary views): bytes->b64 and bytes->hex take one, b64->bytes and
+;; hex->bytes answer one. The contract is eve.net.bytes' portable semantics, which the fixtures
 ;; (eve.net.bytes-codec-test) hold these to byte for byte, and java.util.Base64's decoders disagree with it
 ;; in two places, each handled here: they treat '=' as the end wherever it appears and refuse junk, where the
 ;; contract SKIPS any character outside the alphabet (so the text is cleaned to the alphabet first — on
@@ -423,40 +425,45 @@
 
 (def ^:private hex-chars "0123456789abcdef")
 
-(defn- byte-array->ints
-  "a byte array as a vector of 0..255"
-  [^bytes arr]
-  (mapv (fn [b] (bit-and (clojure.core/long b) 0xFF)) arr))
+;; a byte[] taken as it is, anything else (a sequence of 0..255 or of signed bytes) converted once
+(defn- arr ^bytes [bs] (if (bytes? bs) bs (clojure.core/byte-array (map (fn [x] (clojure.core/unchecked-byte x)) bs))))
 
 (defn bytes->b64
-  "standard base64 (padded) of a byte sequence — java.util.Base64"
+  "standard base64 (padded) of a byte array — java.util.Base64"
   [bs]
-  (.encodeToString (java.util.Base64/getEncoder)
-                   (clojure.core/byte-array (map (fn [x] (clojure.core/unchecked-byte x)) bs))))
+  (.encodeToString (java.util.Base64/getEncoder) (arr bs)))
 
 (defn b64->bytes
-  "the bytes of base64 text, eve.net.bytes' contract over java.util.Base64 (see the section note)"
+  "the byte array of base64 text, eve.net.bytes' contract over java.util.Base64 (see the section note)"
   [s]
   (let [clean (.replaceAll ^String s "[^A-Za-z0-9+/]" "")
         n (count clean)
         r (mod n 4)
         body (if (= r 1) (subs clean 0 (dec n)) clean)
-        out (byte-array->ints (.decode (java.util.Base64/getDecoder) body))]
+        ^bytes out (.decode (java.util.Base64/getDecoder) ^String body)]
     (if (= r 1)
-      (conj out (* 4 (get b64-digit-value (nth clean (dec n)))))
+      (let [m (alength out) grown (clojure.core/byte-array (inc m))]
+        (System/arraycopy out 0 grown 0 m)
+        (clojure.core/aset grown m (clojure.core/unchecked-byte (* 4 (get b64-digit-value (nth clean (dec n))))))
+        grown)
       out)))
 
 (defn bytes->hex
-  "lower-case hex of a byte sequence — a StringBuilder loop"
+  "lower-case hex of a byte array — a StringBuilder loop"
   [bs]
-  (let [sb (StringBuilder. (int (* 2 (count bs))))]
-    (doseq [b bs]
-      (.appendCodePoint sb (int (nth hex-chars (quot b 16))))
-      (.appendCodePoint sb (int (nth hex-chars (mod b 16)))))
+  (let [^bytes a (arr bs)
+        n (alength a)
+        sb (StringBuilder. (int (* 2 n)))]
+    (loop [i 0]
+      (when (< i n)
+        (let [b (bit-and (clojure.core/long (clojure.core/aget a i)) 0xFF)]
+          (.appendCodePoint sb (int (nth hex-chars (quot b 16))))
+          (.appendCodePoint sb (int (nth hex-chars (mod b 16)))))
+        (recur (inc i))))
     (.toString sb)))
 
 (defn hex->bytes
-  "the bytes of hex text (even length), eve.net.bytes' contract: throws on odd length and on a non-digit"
+  "the byte array of hex text (even length), eve.net.bytes' contract: throws on odd length and on a non-digit"
   [s]
   (let [n (count s)]
     (when (odd? n) (throw (ex-info "hex text of odd length" {:len n})))
@@ -474,4 +481,4 @@
                 (throw (ex-info (str "not a hex digit: " bad) {:char bad}))))
             (clojure.core/aset out (int i) (clojure.core/unchecked-byte (+ (* 16 hi) lo)))
             (recur (inc i)))
-          (byte-array->ints out))))))
+          out)))))
