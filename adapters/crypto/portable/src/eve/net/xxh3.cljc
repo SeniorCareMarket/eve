@@ -32,10 +32,19 @@
   (vec (mapcat (fn [w] (let [x (u/u32 w)] [(mod x 256) (mod (quot x 256) 256) (mod (quot x 65536) 256) (quot x 16777216)]))
                SECRET-WORDS)))
 
-(defn- s64 [o] (u/from-le SECRET o))
-(defn- s32 [o] [0 (u/u32-le SECRET o)])
-(defn- r64 [bs o] (u/from-le bs o))
-(defn- r32 [bs o] [0 (u/u32-le bs o)])
+;; little-endian reads of a vector of 0..255 and the big-endian digest bytes — this namespace's own (eve.net.u64's
+;; from-le / u32-le read an eve.bin binary and its be-bytes answers one since the U2 unit; this hash reads vectors)
+(defn- u32-le [bs i]
+  (+ (nth bs i) (* 256 (nth bs (inc i))) (* 65536 (nth bs (+ i 2))) (* 16777216 (nth bs (+ i 3)))))
+(defn- from-le [bs i] [(u32-le bs (+ i 4)) (u32-le bs i)])
+(defn- be-bytes [[h l]]
+  (let [w (fn [x] [(quot x 16777216) (mod (quot x 65536) 256) (mod (quot x 256) 256) (mod x 256)])]
+    (into (w h) (w l))))
+
+(defn- s64 [o] (from-le SECRET o))
+(defn- s32 [o] [0 (u32-le SECRET o)])
+(defn- r64 [bs o] (from-le bs o))
+(defn- r32 [bs o] [0 (u32-le bs o)])
 
 (defn- avalanche64 "XXH64's finalizer" [h]
   (let [h (u/xor h (u/shr h 33))
@@ -72,8 +81,8 @@
     [hi lo]))
 
 (defn- len4to8 [bs n]
-  (let [in-lo (u/u32-le bs 0)
-        in-hi (u/u32-le bs (- n 4))
+  (let [in-lo (u32-le bs 0)
+        in-hi (u32-le bs (- n 4))
         keyed (u/xor [in-hi in-lo] (u/xor (s64 16) (s64 24)))
         [mh ml] (u/mul128 keyed (u/add P64-1 (u/from-int (* n 4))))
         mh (u/add mh (u/shl ml 1))
@@ -170,7 +179,7 @@
 (defn xxh3-128
   "the 16-byte digest (big-endian, hi then lo, as the kernel writes it) as a vector of 0..255"
   [bs]
-  (let [[hi lo] (xxh3-128-words (vec bs))] (into (u/be-bytes hi) (u/be-bytes lo))))
+  (let [[hi lo] (xxh3-128-words (vec bs))] (into (be-bytes hi) (be-bytes lo))))
 
 (defn xxh3-128-hex "the digest as 32 lower-case hex digits" [bs]
   (let [[hi lo] (xxh3-128-words (vec bs))] (str (u/hex hi) (u/hex lo))))
