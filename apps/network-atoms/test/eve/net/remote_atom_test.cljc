@@ -10,11 +10,17 @@
             [eve.net.atom :as a]
             [eve.net.bytes :as b]
             [eve.net.codec :as codec]
+            [eve.crypto-io :as io]
             [eve.net.sha256 :as sha]
             [eve.net.snapshot :as snap]
             [eve.net.blobs :as blobs]
             [eve.net.route :as route]
             [eve.net.stand-in :refer [stand-in]]))
+
+(defn- sha-hex
+  "the independent model's SHA-256 hex of binary x (eve.net.sha256 computes over a vector of 0..255)"
+  [x]
+  (sha/sha256-hex (io/ints x "sha-hex")))
 
 (defn- routed "{seal {:address :blob}} of a whole encode's blocks ({seal body}): the blobs the store holds for them, routed
    as the writer routes them (eve.net.blobs: a small value child carried inline by its packed parent, kind 5)" [blocks]
@@ -45,7 +51,7 @@
       (let [row (get-in @(:state s) [:atoms "a1"])
             blob (b/from-b64 (:root_blob row))]
         (is (= 1 (:epoch row)))
-        (is (= (str (route/address-hex blob) (sha/sha256-hex (route/body-of blob))) (:root_key row)))
+        (is (= (str (route/address-hex blob) (sha-hex (route/body-of blob))) (:root_key row)))
         (is (route/ref-ok? (:root_key row) blob))
         (is (= snap/MAGIC (b/read-u32le (route/body-of blob) 0)) "a VSNP body")
         (is (= 1 (:root_count row)))))
@@ -100,7 +106,7 @@
     (is (<= 5 (first @slept) 15) "attempt 0: 10 ms × (0.5 + a draw)")))
 
 (deftest denied-throws-once
-  (let [[ra s slept] (setup {:deny (fn [req] (some (fn [[kb _]] (str/includes? (apply str (map char kb)) "secret"))
+  (let [[ra s slept] (setup {:deny (fn [req] (some (fn [[kb _]] (str/includes? (apply str (map (fn [i] (char (b/ubyte kb i))) (range (b/bcount kb)))) "secret"))
                                                       (snap/unframe (b/from-b64 (get req "root_blob")))))})
         e (try (a/swap! ra assoc :secret 1) nil (catch #?(:cljs :default :lpy python/Exception :jank jank.runtime.object_ref :default Exception) e e))]
     (is (= :policy-denied (:type (ex-data e))) "T-4.7")

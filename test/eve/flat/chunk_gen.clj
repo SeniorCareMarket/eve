@@ -7,7 +7,8 @@
    symbol/shape table offsets are relative to the entries region, in the
    chunk's offset width."
   (:require [eve.codec :as codec]
-            [eve.crypto :as crypto])
+            [eve.crypto :as crypto]
+            [eve.crypto-io :as io])
   (:import [java.io ByteArrayOutputStream]
            [java.util Arrays]))
 
@@ -229,7 +230,8 @@
     (patch-u32! out 28 typetab)
     (if digest?
       (let [tmp (Arrays/copyOf out total)         ;; body+pad extended with 32 zero bytes
-            dig (crypto/sha256 (mapv (fn [x] (bit-and x 0xFF)) tmp))]
+            ;; eve.crypto speaks binaries: tmp viewed for the one call, the digest read back as 0..255
+            dig (io/ints (crypto/sha256 (io/view tmp)) "chunk-gen")]
         (doseq [[i d] (map-indexed vector dig)]
           (aset tmp (+ (- total 32) i) (unchecked-byte d)))
         tmp)

@@ -7,6 +7,7 @@
             [eve.atom :as ea]
             [eve.codec :as codec]
             [eve.crypto :as crypto]
+            [eve.crypto-io :as io]
             [eve.deftype-proto.alloc :as alloc]
             [eve.deftype-proto.data :as d]
             [eve.deftype-proto.serialize :as ser]
@@ -24,8 +25,7 @@
   "The root digest of a value, computed the way eve.digest computes it:
    SHA-256 over the value's flat bytes (eve.codec/value->eve-bytes)."
   [v]
-  (mapv (fn [b] (bit-and b 0xFF))
-        (crypto/sha256 (mapv (fn [b] (bit-and b 0xFF)) (codec/value->eve-bytes v)))))
+  (io/ints (crypto/sha256 (io/out (codec/value->eve-bytes v))) "digest-of"))
 
 (defn- heap-sio [] (alloc/heap-domain-sio! {}))
 

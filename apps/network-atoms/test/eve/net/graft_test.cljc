@@ -4,9 +4,10 @@
   (:require [clojure.test :refer [deftest is testing]]
             [eve.net.bytes :as b]
             [eve.net.graft :as g]
+            [eve.crypto-io :as io]
             [eve.net.sha256 :as s]))
 
-(defn- sha [label] (s/sha256-hex (b/utf8 (str label))))
+(defn- sha [label] (s/sha256-hex (io/ints (b/utf8 (str label)) "sha")))
 
 (deftest encode-decode-round-trips
   (let [d (g/decode (g/encode {:old-root (sha "old") :new-root (sha "new") :epoch 7 :timestamp-ms 1700000000000}))]

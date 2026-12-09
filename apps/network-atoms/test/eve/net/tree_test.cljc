@@ -16,9 +16,15 @@
             [eve.net.route :as route]
             [eve.net.run :as r]
             [eve.net.wire :as wire]
+            [eve.crypto-io :as io]
             [eve.net.sha256 :as sha]
             [eve.net.snapshot :as snap]
             [eve.net.stand-in :refer [stand-in]]))
+
+(defn- sha-hex
+  "the independent model's SHA-256 hex of binary x (eve.net.sha256 computes over a vector of 0..255)"
+  [x]
+  (sha/sha256-hex (io/ints x "sha-hex")))
 
 (def ^:private cfg {:endpoint "https://broker.example" :domain-id "d1" :atom-id "a1" :api-key "k"})
 
@@ -56,12 +62,12 @@
           (is (= k (route/address-hex bs)) k))
         (doseq [x (vals v)
                 [sl body] (:blocks (codec/encode x))]
-          (is (or (= sl (sha/sha256-hex body)) (= sl (xor-ee (sha/sha256-hex body)))) sl)
+          (is (or (= sl (sha-hex body)) (= sl (xor-ee (sha-hex body)))) sl)
           (is (= body (route/body-of (get stored (addr sl)))) sl)))
       (testing "a set root is named by its SHA XOR 0xEE…, its blob stored under the blob's address"
         (let [{:keys [root blocks set-root?]} (codec/encode #{"x" "y"})]
           (is set-root?)
-          (is (= root (xor-ee (sha/sha256-hex (get blocks root)))))
+          (is (= root (xor-ee (sha-hex (get blocks root)))))
           (is (= (get blocks root) (route/body-of (get stored (addr root)))))))
       (testing "the graft (stored under its reference's address) names seals the store holds"
         (let [gref (get-in @(:state s) [:atoms "a1" :graft_sha])
@@ -91,7 +97,7 @@
                                     (and (route/seal-ok? sl (route/body-of bl))
                                          (#{:map-root :node :vec-root :list-root} (codec/block-kind (route/body-of bl))))))
                     refs))
-        (is (= (:skeleton_sha row) (sha/sha256-hex (b/from-b64 (:skeleton_blob row))))))
+        (is (= (:skeleton_sha row) (sha-hex (b/from-b64 (:skeleton_blob row))))))
       (testing "a watch push carries it, and a peer takes it in: the skeleton's blocks in one read batch per 100 keys"
         (let [peer (a/remote-atom cfg p)
               g0 (gets s) r0 (reads s)
@@ -131,11 +137,11 @@
         (is (= {:x [1]} (a/reset! t2 {:x [1]})) "reset! replaces it unread")))
     (testing "an atom whose root holds one, under a v1 root key (written before the 2026-12-07 break): deref refuses
               (:old-format); reset! replaces it unread"
-      (is (= "ok" (:status (r/run p (wire/cas-root cfg {:old-key nil :new-key (sha/sha256-hex blob) :root-blob blob :root-count 1})))))
+      (is (= "ok" (:status (r/run p (wire/cas-root cfg {:old-key nil :new-key (sha-hex blob) :root-blob blob :root-count 1})))))
       (is (= :old-format (type-of (fn [] (a/deref ra)))))
       (is (= {:x [1]} (a/reset! ra {:x [1]})))
       (is (= {:x [1]} (a/deref (a/remote-atom cfg p))) "a fresh reader reads the restarted atom")
-      (is (some #{(sha/sha256-hex blob)} (get-in @(:state s) [:atoms "a1" :retired])) "the old root blob retired"))))
+      (is (some #{(sha-hex blob)} (get-in @(:state s) [:atoms "a1" :retired])) "the old root blob retired"))))
 
 (deftest a-scalar-is-never-read-as-a-slot
   (doseq [x [nil true false 0 -1 2147483647 4294967296 2.5 "" "s" (apply str (repeat 61 "a")) :k :ns/k 'sym \c]]

@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is]]
             [eve.atom :as ea]
             [eve.net.broker :as broker]
+            [eve.net.bytes :as nb]
             [eve.net.broker-disk :as disk]
             [eve.net.gateway :as gw]
             [eve.net.json :as json]
@@ -45,11 +46,11 @@
     (try
       (let [b1 (broker/broker {:api-key "k" :rows (disk/disk-rows d)})]
         (run b1 (wire/create cfg))
-        (is (= {:status "ok" :epoch 1} (run b1 (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob [1 2]}))))
+        (is (= {:status "ok" :epoch 1} (run b1 (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob (nb/of-ints [1 2])}))))
         (is (= "conflict" (:status (run b1 (wire/cas-root cfg {:old-key "zz" :new-key "bb"}))))))
       (let [b2 (broker/broker {:api-key "k" :rows (disk/disk-rows d)})
             v (run b2 (wire/deref-atom cfg))]
-        (is (= ["aa" [1 2] 1] [(:root-key v) (:root-blob v) (:epoch v)]) "a second broker over the rows reads the first's")
+        (is (= ["aa" (nb/of-ints [1 2]) 1] [(:root-key v) (:root-blob v) (:epoch v)]) "a second broker over the rows reads the first's")
         (is (= {:status "ok" :epoch 2} (run b2 (wire/cas-root cfg {:old-key "aa" :new-key "bb"})))))
       (finally (ea/close-atom-domain! d)))))
 
@@ -60,7 +61,7 @@
         d (ea/persistent-atom-domain path)
         cas (fn [b c old new born retired]
               (let [r (run b (wire/deref-atom c))
-                    st (:status (run b (wire/cas-root c {:old-key old :new-key new :root-blob [1] :retired-keys retired
+                    st (:status (run b (wire/cas-root c {:old-key old :new-key new :root-blob (nb/of-ints [1]) :retired-keys retired
                                                          :blob-keys born :read-seq (:read-seq r)})))]
                 (run b (wire/release-reader c (:lease-id r)))
                 st))

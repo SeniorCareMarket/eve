@@ -5,6 +5,7 @@
   (:require [clojure.test :refer [deftest is testing]]
             #?@(:glj [] :default [[clojure.edn :as edn]])
             [eve.net.bytes :as b]
+            [eve.crypto-io :as io]
             [eve.net.xxh3 :as x]))
 
 ;; glojure has no clojure.edn: its core read-string reads these fixtures
@@ -16,7 +17,7 @@
 
 (deftest the-kernel-kats
   (is (= "99aa06d3014798d86001c324468d497f" (x/xxh3-128-hex [])))
-  (is (= "06b05ab6733a618578af5f94892f3950" (x/xxh3-128-hex (b/utf8 "abc")))))
+  (is (= "06b05ab6733a618578af5f94892f3950" (x/xxh3-128-hex (io/ints (b/utf8 "abc") "xxh3")))))
 
 (deftest every-path-against-the-kernel
   (let [data (fn [n] (mapv (fn [i] (mod (+ (* i 31) (* n 7)) 256)) (range n)))]
@@ -29,8 +30,8 @@
           pairs (distinct (mapcat :keys rows))]
       (is (< 300 (count pairs)))
       (doseq [{k :key h :hash} pairs]
-        (is (= h (x/xxh3-128-hex (b/unhex k))) k)))))
+        (is (= h (x/xxh3-128-hex (io/ints (b/unhex k) "xxh3"))) k)))))
 
 (deftest the-digest-is-big-endian-hi-then-lo
-  (is (= 16 (count (x/xxh3-128 (b/utf8 "abc")))))
-  (is (= "06b05ab6733a618578af5f94892f3950" (b/hex (x/xxh3-128 (b/utf8 "abc"))))))
+  (is (= 16 (count (x/xxh3-128 (io/ints (b/utf8 "abc") "xxh3")))))
+  (is (= "06b05ab6733a618578af5f94892f3950" (b/hex (b/of-ints (x/xxh3-128 (io/ints (b/utf8 "abc") "xxh3")))))))

@@ -6,6 +6,7 @@
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [eve.net.broker :as broker]
+            [eve.net.bytes :as nb]
             [eve.net.json :as json]
             [eve.net.run :as r]
             [eve.net.wire :as wire]))
@@ -45,21 +46,21 @@
   (let [got (atom [])
         [b clock] (clocked {:on-retire (fn [x] (swap! got conj x))})]
     (run b (wire/create cfg))
-    (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob [1]}))
+    (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob (nb/of-ints [1])}))
     (let [l (:lease-id (run b (wire/deref-atom cfg)))]
-      (is (= {:status "ok" :epoch 2} (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob [2] :retired-keys ["k1"]}))))
+      (is (= {:status "ok" :epoch 2} (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob (nb/of-ints [2]) :retired-keys ["k1"]}))))
       (is (= [] @got) "a lease at epoch 1 still reads k1")
       (run b (wire/release-reader cfg l))
       (is (= [{:atom-id "a1" :epoch 2 :keys ["k1"]}] @got) "released: k1 handed to :on-retire once"))
     (testing "an expired lease frees what it held too"
       (let [_ (run b (wire/deref-atom cfg))]
-        (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob [3] :retired-keys ["k2"]}))
+        (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob (nb/of-ints [3]) :retired-keys ["k2"]}))
         (is (= 1 (count @got)))
         (reset! clock 61000)
         (run b (wire/create cfg))
         (is (= {:atom-id "a1" :epoch 3 :keys ["k2"]} (last @got)))))
     (testing "with no lease, a CAS's retired keys go at once"
-      (run b (wire/cas-root cfg {:old-key "cc" :new-key "dd" :root-blob [4] :retired-keys ["k3"]}))
+      (run b (wire/cas-root cfg {:old-key "cc" :new-key "dd" :root-blob (nb/of-ints [4]) :retired-keys ["k3"]}))
       (is (= ["k3"] (:keys (last @got))))
       (is (empty? (:retiring @(:state b)))))))
 
@@ -71,19 +72,19 @@
     (let [got (atom [])
           [b _] (clocked {:on-retire (fn [x] (swap! got conj x))})]
       (run b (wire/create cfg))
-      (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob [1]}))
+      (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob (nb/of-ints [1])}))
       (let [r (run b (wire/deref-atom cfg))
-            _ (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob [2] :retired-keys ["x"]}))
+            _ (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob (nb/of-ints [2]) :retired-keys ["x"]}))
             w (run b (wire/deref-atom cfg))]
         (is (= [] @got) "x waits for the lease at epoch 1")
         (run b (wire/release-reader cfg (:lease-id r)))
         (is (number? (:read-seq w)) "a collecting broker answers a read_seq")
         (is (= [["x"]] (map :keys @got)) "x collected while the writer holds bb")
         (let [w2 (run b (wire/deref-atom cfg))]
-          (is (= "conflict" (:status (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob [3]
+          (is (= "conflict" (:status (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob (nb/of-ints [3])
                                                                 :blob-keys ["cc" "x"] :read-seq (:read-seq w)}))))
               "the read predates the delete: its HEAD may have seen x")
-          (is (= {:status "ok" :epoch 3} (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob [3]
+          (is (= {:status "ok" :epoch 3} (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob (nb/of-ints [3])
                                                                     :blob-keys ["cc" "x"] :read-seq (:read-seq w2)})))
               "a read after the delete HEADs the absence and puts x again")))
       (is (= 1 (:revivals-refused @(:state b))))))
@@ -91,11 +92,11 @@
     (let [got (atom [])
           [b _] (clocked {:on-retire (fn [x] (swap! got conj x))})]
       (run b (wire/create cfg))
-      (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob [1]}))
+      (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob (nb/of-ints [1])}))
       (let [r (run b (wire/deref-atom cfg))]
-        (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob [2] :retired-keys ["x" "y"]}))
+        (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob (nb/of-ints [2]) :retired-keys ["x" "y"]}))
         (let [w (run b (wire/deref-atom cfg))]
-          (is (= {:status "ok" :epoch 3} (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob [3]
+          (is (= {:status "ok" :epoch 3} (run b (wire/cas-root cfg {:old-key "bb" :new-key "cc" :root-blob (nb/of-ints [3])
                                                                     :blob-keys ["cc" "x"] :read-seq (:read-seq w)})))))
         (run b (wire/release-reader cfg (:lease-id r)))
         (is (= [["y"]] (map :keys @got)) "x is held again: only y is collected"))))
@@ -106,8 +107,8 @@
                                                                    "blob_keys" ["cc" "x"] "read_seq" 1e17})))})]
       (reset! b-box b)
       (run b (wire/create cfg))
-      (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob [1]}))
-      (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob [2] :retired-keys ["x"]}))
+      (run b (wire/cas-root cfg {:old-key nil :new-key "aa" :root-blob (nb/of-ints [1])}))
+      (run b (wire/cas-root cfg {:old-key "aa" :new-key "bb" :root-blob (nb/of-ints [2]) :retired-keys ["x"]}))
       (is (= 409 (first @seen)))
       (is (= "collected x" (get (second @seen) "reason"))))))
 
@@ -119,7 +120,7 @@
         c2 (assoc cfg :atom-id "a2")
         cas (fn [c old new born retired]
               (let [r (run b (wire/deref-atom c))
-                    st (:status (run b (wire/cas-root c {:old-key old :new-key new :root-blob [1] :retired-keys retired
+                    st (:status (run b (wire/cas-root c {:old-key old :new-key new :root-blob (nb/of-ints [1]) :retired-keys retired
                                                          :blob-keys born :read-seq (:read-seq r)})))]
                 (run b (wire/release-reader c (:lease-id r)))
                 st))]
