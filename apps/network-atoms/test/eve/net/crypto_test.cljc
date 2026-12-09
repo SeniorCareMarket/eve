@@ -28,7 +28,7 @@
 (defn- U "the binary of hex text" [h] (B (unhexv h)))
 
 (deftest the-standards
-  (is (= "8ea2b7ca516745bfeafc49904b496089" (b/hex (aes/aes256-encrypt-block (vec (range 32)) (b/unhex "00112233445566778899aabbccddeeff")))))
+  (is (= "8ea2b7ca516745bfeafc49904b496089" (hexv (aes/aes256-encrypt-block (vec (range 32)) (unhexv "00112233445566778899aabbccddeeff")))))
   (let [key (U "603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
         iv (U "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
         pt (U "6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51")]
