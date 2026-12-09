@@ -9,7 +9,7 @@
      sign2     one CLSAG signature over a ring of 2
      verify2   one CLSAG signature over a ring of 2 and its verification
    Each prints its wall time. Every step runs inside -main (VS evaluates a top-level def's init as it compiles). Run:
-     vs compile eve/test/eve/runner/vs_ring_probe.vs -o <out>.wasm   (VS_CLJ_ROOTS: crypto/vs-kernel's root first)
+     vs compile eve/test/eve/runner/vs_ring_probe.vs -o <out>.wasm   (eve.crypto is crypto/vs: the kernel's Ed25519 and SHA-512 rows)
      printf h2c > <dir>/probe.txt; wasmtime run --dir <dir>::/ -W threads=y -W shared-memory=y -W exceptions=y -W max-wasm-stack=67108864 <out>.wasm"
   (:require [eve.aegis.clsag :as clsag]
             [eve.crypto :as crypto]

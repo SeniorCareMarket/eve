@@ -12,8 +12,8 @@
      rotate5     rotate a 5-reader lockbox (5 boxes, the history link) and walk back one epoch
      evaluate    the broker's check of a lockbox write and of a region message (eve.aegis.claims/evaluate)
    Each prints its wall time. Randomness is a SHA-256 counter stream (a compiled program has no entropy source).
-   Compile from a directory holding ed25519.wasm, the crypto/vs-kernel adapter and eve's test root on VS_CLJ_ROOTS:
-     VS_CLJ_ROOTS=<eve>/adapters/crypto/vs-kernel/src:<eve>/test vs compile <eve>/test/eve/runner/vs_regions_probe.vs -o regions_probe.wasm
+   Compile with eve's test root on VS_CLJ_ROOTS (eve.crypto is crypto/vs: the kernel's Ed25519 and SHA-512 rows):
+     VS_CLJ_ROOTS=<eve>/test vs compile <eve>/test/eve/runner/vs_regions_probe.vs -o regions_probe.wasm
      printf seal > probe.txt; wasmtime run --dir .::/ -W threads=y -W shared-memory=y -W exceptions=y -W max-wasm-stack=67108864 regions_probe.wasm"
   (:require [eve.aegis.claims :as claims]
             [eve.aegis.hpke :as hpke]
