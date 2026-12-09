@@ -68,17 +68,17 @@
   "An origin request's :body — the text form of its bytes. D2 (measured run 4, named by the
    instrumentation: 'poll: CALLBACK THREW: No item 256 in vector of length 256'): eve.net.bytes/
    utf8->str THROWS when a multi-byte lead in the tail promises continuation bytes past the
-   vector's end — its portable decoder reads positionally (decode-cp) and cljs nth is
+   binary's end — its portable decoder reads positionally (decode-cp) and cljs nth is
    bounds-checked, so any body whose decode walk reaches the end mid-sequence (the battery's
    256 binary bytes do) kills the conversion. The text form is a convention — the exact bytes
    ride :body-b64 — so decode the longest prefix that decodes clean (a throw can only originate
    in the last three positions; the drop cap is generous) instead of losing the request."
   [bs]
-  (let [v       (vec bs)
-        attempt (fn [k] (try (nb/utf8->str (subvec v 0 k))
+  ;; bs is a binary (nb/from-b64's): a prefix is a slice of it, a view, no copy
+  (let [attempt (fn [k] (try (nb/utf8->str (nb/slice bs 0 k))
                              (catch :default _ ::threw)))]
     ;; the attempt is a closure because cljs forbids recur across a try boundary
-    (loop [k (count v) drops 0]
+    (loop [k (nb/bcount bs) drops 0]
       (let [r (attempt k)]
         (if (not= ::threw r)
           r

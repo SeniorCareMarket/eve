@@ -30,7 +30,7 @@
 
 (defn- counter-random [label]
   (let [c (atom 0)]
-    (fn [n] (loop [out []] (if (>= (count out) n) (subvec out 0 n) (recur (into out (crypto/sha256 (b/utf8 (str label "-" (swap! c inc)))))))))))
+    (fn [n] (loop [out (b/zeros 0)] (if (>= (b/bcount out) n) (b/slice out 0 n) (recur (b/join [out (crypto/sha256 (b/utf8 (str label "-" (swap! c inc))))])))))))
 
 (def ^:private ATOM "aegis.chat.public")
 
@@ -38,12 +38,12 @@
   (let [probe (slurp "probe.txt")
         rnd (counter-random "regions")
         seed (fn [who] (crypto/sha256 (b/utf8 (str "seed:" who))))
-        pk (fn [who] (vec (crypto/ed25519-public-key (seed who))))
+        pk (fn [who] (crypto/ed25519-public-key (seed who)))
         people ["alice" "bob" "carol" "dave" "erin"]
         k1 (rnd 32) k2 (rnd 32)]
     (println :probe probe)
     (cond
-      (= probe "x25519") (t :x25519 (fn [] (crypto/x25519 (rnd 32) (into [9] (repeat 31 0)))))
+      (= probe "x25519") (t :x25519 (fn [] (crypto/x25519 (rnd 32) (b/join [(b/of-ints [9]) (b/zeros 31)]))))
       (= probe "ed2x") (t :ed2x (fn [] (r/x25519-public (pk "alice"))))
       (= probe "seal") (t :seal (fn [] (r/seal-box ATOM "private" 1 k1 (pk "alice") (rnd 32))))
       (= probe "open") (let [box (t :seal (fn [] (r/seal-box ATOM "private" 1 k1 (pk "alice") (rnd 32))))]

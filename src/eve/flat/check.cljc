@@ -47,6 +47,7 @@
   (:refer-clojure :exclude [bytes])
   (:require [eve.host :refer [bytes]]
             [eve.crypto :as crypto]
+            [eve.crypto-io :as io]
             [eve.encoding :as enc]))
 
 ;; ------------------------------------------------------------------ refusals
@@ -713,9 +714,10 @@
 (defn- check-digest [bs len]
   (let [start (- len 32)
         want (mapv (fn [i] (u8 bs (+ start i))) (range 32))
-        got (mapv (fn [b] (bit-and b 0xFF))
-                  (crypto/sha256
-                   (mapv (fn [i] (if (>= i start) 0 (u8 bs i))) (range len))))]
+        ;; eve.crypto takes and answers binaries: the zero-tailed copy made one, the digest read back as 0..255
+        got (io/ints (crypto/sha256
+                      (io/of-ints (mapv (fn [i] (if (>= i start) 0 (u8 bs i))) (range len))))
+                     "eve.flat.check")]
     (when (not= want got)
       (refuse :digest-mismatch "the chunk's SHA-256 does not match its content"
               :offset start))))

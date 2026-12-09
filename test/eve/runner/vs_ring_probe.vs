@@ -23,7 +23,7 @@
 
 (defn- counter-random [label]
   (let [c (atom 0)]
-    (fn [n] (loop [out []] (if (>= (count out) n) (subvec out 0 n) (recur (into out (crypto/sha256 (b/utf8 (str label "-" (swap! c inc)))))))))))
+    (fn [n] (loop [out (b/zeros 0)] (if (>= (b/bcount out) n) (b/slice out 0 n) (recur (b/join [out (crypto/sha256 (b/utf8 (str label "-" (swap! c inc))))])))))))
 
 (defn -main []
   (let [probe (slurp "probe.txt")
@@ -34,7 +34,7 @@
     (println :probe probe)
     (cond
       (= probe "h2c") (t :scope-point (fn [] (clsag/scope-point scope)))
-      (= probe "muladd") (t :mul-add (fn [] (crypto/ed25519-mul-add (vec (range 32)) clsag/BASE (vec (range 32 64)) clsag/BASE)))
+      (= probe "muladd") (t :mul-add (fn [] (crypto/ed25519-mul-add (b/of-ints (range 32)) clsag/BASE (b/of-ints (range 32 64)) clsag/BASE)))
       (= probe "scmul") (t :sc-mul (fn [] (clsag/sc-mul (vec (range 32)) (vec (range 32 64)))))
       (or (= probe "sign2") (= probe "verify2"))
       (let [ring [(t :pk-a (fn [] (crypto/ed25519-public-key seed-a))) (crypto/ed25519-public-key seed-b)]

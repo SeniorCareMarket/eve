@@ -29,6 +29,8 @@
             [eve.mem :as mem]
             [eve.region :as region]
             [eve.crypto :as prim]
+            [eve.crypto-io :as io]
+            [eve.net.bytes :as b]
             [eve.net.crypto :as nc]
             [eve.int32 :as i32]
             [eve.process :as proc]
@@ -83,6 +85,12 @@
 
 (defn- write-vec! [r off v] (mem/-write-bytes! r off (enc/bytes-of v)))
 
+(defn- ints-of
+  "key bytes as the ring holds them, a vector of 0..255: a binary's unsigned bytes (vec of a binary reads them signed),
+   any other sequence of 0..255 as it is"
+  [x]
+  (if (b/bin? x) (io/ints x "eve.keyring") (vec x)))
+
 (defn- le4 [x] (mapv #(bit-and (bit-shift-right x (* 8 %)) 0xFF) (range 4)))
 
 (defn fingerprint
@@ -90,7 +98,8 @@
    enc_fingerprint): two FNV-1a lanes over the key, forward and backward —
    h1, h2, h1 xor h2, h1 × h2 as i32 little-endian."
   [key]
-  (let [n (count key)
+  (let [key (ints-of key)
+        n (count key)
         [h1 h2] (loop [i 0 h1 (i32/i32 0x811c9dc5) h2 16777619]
                   (if (< i n)
                     (recur (inc i)
@@ -112,7 +121,7 @@
     :else
     (do (store! r ENC_VERSION 1)
         (store! r ENC_KEY_ALGORITHM KEY_ALG_AES_256_CTR)
-        (write-vec! r ENC_GAK_BYTES (if (= status KEY_STATUS_USER_NO_STORE) (vec (repeat 32 0)) (vec gak)))
+        (write-vec! r ENC_GAK_BYTES (if (= status KEY_STATUS_USER_NO_STORE) (vec (repeat 32 0)) (ints-of gak)))
         (write-vec! r ENC_GAK_FINGERPRINT (fingerprint gak))
         (store! r ENC_EEK_RING_HEAD -1)
         (store! r ENC_EEK_RING_SIZE 0)
@@ -145,7 +154,7 @@
       (not= (fingerprint user-key) (read-vec r ENC_GAK_FINGERPRINT 16))
       (throw (ex-info "eve.keyring: the key is not this domain's (its fingerprint differs)"
                       {:type :fingerprint-mismatch}))
-      :else (vec user-key))))
+      :else (ints-of user-key))))
 
 (defn domain-salt "The domain's 16-byte keystream salt." [r] (read-vec r ENC_DOMAIN_SALT 16))
 
@@ -170,8 +179,8 @@
         e (eek-entry h)]
     (store! r (+ e EEK_EPOCH) epoch)
     (store! r (+ e EEK_READER_COUNT) 0)
-    (write-vec! r (+ e EEK_KEY_BYTES) (vec key))
-    (write-vec! r (+ e EEK_IV_BYTES) (vec iv))
+    (write-vec! r (+ e EEK_KEY_BYTES) (ints-of key))
+    (write-vec! r (+ e EEK_IV_BYTES) (ints-of iv))
     (store! r (+ e EEK_CREATED_TS) ts)
     (store! r (+ e EEK_STATUS) EEK_ACTIVE)
     (loop []
@@ -254,9 +263,11 @@
 
 (defn class-key
   "The AES-256 key of slab class ci's blocks: HKDF-SHA256(the GAK, the domain's
-   salt, \"eve.keyring\" ‖ ci)."
+   salt, \"eve.keyring\" ‖ ci), as the ring's bytes (a vector of 0..255). eve.crypto
+   speaks binaries: the inputs cross as binaries, the key comes back once."
   [gak salt ci]
-  (nc/hkdf-sha256 (vec gak) (vec salt) (conj class-info ci) 32))
+  (io/ints (nc/hkdf-sha256 (io/of-ints (ints-of gak)) (io/of-ints (ints-of salt)) (io/of-ints (conj class-info ci)) 32)
+           "eve.keyring"))
 
 (def ^:const CHUNK 256)   ; keystream bytes computed at once: 16 AES blocks
 
@@ -266,7 +277,10 @@
   "The 256 keystream bytes of chunk q of block bi in class ci under class key
    k: AES-256-CTR from the IV ci:u32BE ‖ bi:u32BE ‖ (q × 16):u64BE."
   [k ci bi q]
-  (prim/aes256-ctr k (vec (concat (be ci 4) (be bi 4) [0 0 0 0] (be (* q 16) 4))) (vec (repeat CHUNK 0))))
+  ;; one call per 256-byte chunk, its answer cached (chunk-of): the vector the XORs below index, read out once
+  (io/ints (prim/aes256-ctr (io/of-ints (ints-of k)) (io/of-ints (concat (be ci 4) (be bi 4) [0 0 0 0] (be (* q 16) 4)))
+                            (b/zeros CHUNK))
+           "eve.keyring"))
 
 (defn- chunk-of
   "Chunk q of block (ci, bi), from the wrapper's cache (cleared past 4,096

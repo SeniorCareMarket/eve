@@ -14,6 +14,7 @@
    primitives — SHA-256, HMAC-SHA256, AES-256-CTR — are the host's crypto feature (eve.crypto: a native adapter where
    the host has one, adapters/crypto/portable's cljc elsewhere); HKDF and the per-block key are written here."
   (:require [eve.crypto :as prim]
+            [eve.bin]
             [eve.net.bytes :as b]))
 
 ;; ── HMAC-SHA256 (the host's) and HKDF-SHA256 (RFC 5869) ──────────────────────────────────────────────────────────

@@ -18,12 +18,12 @@
             #?(:clje [eve.host :refer [long double shorts ints longs floats doubles objects booleans]])
             [eve.codec :as codec]
             [eve.encoding :as enc]
-            #?(:clj [eve.crypto :as crypto]
-               :cljs [eve.crypto :as crypto]
-               :lg [eve.crypto :as crypto]
-               :lpy [eve.crypto :as crypto]
-               :cljr [eve.crypto :as crypto]
-               :clje [eve.crypto :as crypto])
+            #?@(:clj [[eve.crypto :as crypto] [eve.crypto-io :as io]]
+                :cljs [[eve.crypto :as crypto] [eve.crypto-io :as io]]
+                :lg [[eve.crypto :as crypto] [eve.crypto-io :as io]]
+                :lpy [[eve.crypto :as crypto] [eve.crypto-io :as io]]
+                :cljr [[eve.crypto :as crypto] [eve.crypto-io :as io]]
+                :clje [[eve.crypto :as crypto] [eve.crypto-io :as io]])
             #?(:clje [eve.host :refer [long alength]])
             [eve.deftype-proto.data :as d]
             #?@(:clje [[eve.types :as etypes]
@@ -2511,20 +2511,23 @@
 
 (defn- sha-vec
   "SHA-256 of bs as a vector of unsigned byte ints — eve.digest's own
-   pipeline (eve.crypto takes and returns byte vectors)."
+   pipeline (eve.crypto takes and returns eve.bin binaries, or reads a host
+   byte array in place: eve.crypto-io)."
   [bs]
-  (mapv (fn [b] (bit-and b 0xFF))
-        ;; eve.crypto's input per host: the JVM's and bb's (adapters/crypto/java)
-        ;; take a byte array as it is; every other host's takes the bytes as a
-        ;; vector of 0..255, read here through fio
-        (crypto/sha256 #?(:jank (byte-vec bs) :glj (byte-vec bs) :lg (byte-vec bs)
-                          :bb bs :clj bs
-                          ;; host bytes (array('b') / bytearray) go straight
-                          ;; to hashlib; byte-vec + python/list of every byte
-                          ;; was a second multi-ms walk on every pack
-                          :lpy bs
-                          :cljs (if (or (vector? bs) (instance? js/Uint8Array bs)) bs (byte-vec bs))
-                          :default (byte-vec bs)))))
+  (io/ints
+   ;; eve.crypto's input per host: a host byte array as it is (the JVM's and
+   ;; bb's byte[]; basilisp's array('b') / bytearray straight to hashlib —
+   ;; byte-vec + python/list of every byte was a second multi-ms walk on every
+   ;; pack; JavaScript's Uint8Array); else the bytes read through fio, made one
+   ;; binary
+   (crypto/sha256 #?(:jank (io/of-ints (byte-vec bs)) :glj (io/of-ints (byte-vec bs)) :lg (io/of-ints (byte-vec bs))
+                     :bb bs :clj bs
+                     :lpy bs
+                     :cljs (cond (instance? js/Uint8Array bs) bs
+                                 (vector? bs) (io/of-ints bs)
+                                 :else (io/of-ints (byte-vec bs)))
+                     :default (io/of-ints (byte-vec bs))))
+   "eve.flat.chunk"))
 
 (defn eve-digest
   "Eve's content digest of a plain value, or nil when it has none."

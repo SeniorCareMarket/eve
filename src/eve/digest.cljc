@@ -57,6 +57,7 @@
             [eve.deftype-proto.serialize :as ser]
             [eve.codec :as codec]
             [eve.crypto :as crypto]
+            [eve.crypto-io :as io]
             [eve.int32 :as i32]
             [eve.tally :as tally]))
 
@@ -171,11 +172,13 @@
          (fn []
           (let [bs (binding [ser/*shared-write* true]
                (codec/value->eve-bytes v))
-          ;; eve.crypto's contract is byte vectors in and out; iterate the
-          ;; byte array itself (a per-index aget through eve.host cost
-          ;; ~50us a call — 2.5 s on a 47 KB encoding, measured)
-          raw (crypto/sha256 (mapv (fn [b] (bit-and b 0xFF)) bs))]
-      (pack-words (mapv (fn [b] (bit-and b 0xFF)) raw)))))]
+          ;; eve.crypto's contract is eve.bin binaries in and out: the
+          ;; codec's fresh byte array is viewed, no copy (io/out), and the
+          ;; 32-byte digest read back once as 0..255 (a vector of the
+          ;; encoding's bytes is refused, {:type :not-binary} — under
+          ;; attempt that was no digest at all, every root walked)
+          raw (crypto/sha256 (io/out bs))]
+      (pack-words (io/ints raw "eve.digest")))))]
     (when ok? words)))
 
 ;; ---------------------------------------------------------------------------
