@@ -22,6 +22,16 @@
    host's array where it lies (no copy); the body, band, header and routes a blob is believed by are views of it; a PUT
    hands the host the binary's own array (:body-as :bytes). No base64 and no byte vector between the store and a body.
 
+   PRESIGNED URLS ARE KEPT AND FETCHED AHEAD (MEASURED 2026-12-09: a live v2 mirror click spent 16.5 s of 45.4 s in one
+   /presign call a fetch round, 0.4 to 2.7 s each; the client still holds no store key, WIRE.md §8). cfg's :urls cache
+   holds each read URL with its expiry — the clock read just BEFORE the /presign call was sent, plus wire/PRESIGN-TTL —
+   and a round uses a cached URL only while URL-MARGIN-MS or more of its life remains at the moment its GET batch is
+   sent (a URL past expiry answers 403 \"Request has expired\": never sent). When a round's blobs are believed, the
+   addresses their trailers route (the next round's likely reads) are presigned IN THE BACKGROUND (eve.net.run's :start)
+   while the caller adopts; the next round joins that call and finds its URLs cached. A round's misses are presigned in
+   one requests step, PRESIGN-BATCH keys a call. A platform with no clock (:now-ms) caches nothing and presigns each
+   chunk just before its GETs, as before.
+
    NAMED LIMIT: the route index is never trimmed while the handle lives (as vs.base.net.tree's registry): one entry per
    block the handle read or wrote."
   (:require [eve.net.run :as r]
@@ -34,12 +44,14 @@
 ;; ── the route index: seal → address ──────────────────────────────────────────────────────────────────────────────
 
 (defn with-routes
-  "cfg with a route index (:routes, an atom {seal-hex address-hex}) and an inline index (:inline, an atom {seal-hex
-   bytes}: the small value children a packed parent carried, eve.net.route kind 5) when it has none"
+  "cfg with a route index (:routes, an atom {seal-hex address-hex}), an inline index (:inline, an atom {seal-hex
+   bytes}: the small value children a packed parent carried, eve.net.route kind 5) and a read-URL cache (:urls, an atom
+   {:fresh {address {:url :exp}} :pending [background presign …]}) when it has none"
   [cfg]
   (cond-> cfg
     (not (:routes cfg)) (assoc :routes (atom {}))
-    (not (:inline cfg)) (assoc :inline (atom {}))))
+    (not (:inline cfg)) (assoc :inline (atom {}))
+    (not (:urls cfg)) (assoc :urls (atom {:fresh {} :pending []}))))
 
 (defn- inline-index [cfg] (:inline cfg))
 
@@ -179,7 +191,7 @@
 
 (defn- get-addresses
   "{address blob} of every address: each 100 presigned (one call), then their presigned GETs, PARALLEL at a time, each
-   blob's XXH3-128 checked against its address"
+   blob's XXH3-128 checked against its address — the path of a platform with no clock"
   [cfg as]
   (presigned cfg :read as
              (fn [urls as]
@@ -191,6 +203,127 @@
                            {}))
              merge {}))
 
+;; ── the read-URL cache and the background presign ───────────────────────────────────────────────────────────────
+
+(def URL-MARGIN-MS "a cached URL is sent only while this much of its life remains (ms)" 60000)
+(def PREFETCH-MAX "the most addresses one round presigns ahead for the next" 1000)
+
+(defn- url-cache [cfg] (:urls cfg))
+
+(defn- live-urls
+  "{address {:url :exp}} of the addrs cfg's cache holds a URL for with URL-MARGIN-MS or more of its life left at t"
+  [cfg addrs t]
+  (let [m (:fresh @(url-cache cfg))]
+    (into {} (keep (fn [a] (when-let [u (get m a)] (when (<= (+ t URL-MARGIN-MS) (:exp u)) [a u])))) addrs)))
+
+(defn- cache-urls!
+  "{address {:url :exp}} of urls ({address url}) signed by a call sent at t0, added to cfg's cache (the expired dropped)"
+  [cfg urls t0]
+  (let [exp (+ t0 (* 1000 wire/PRESIGN-TTL))
+        got (into {} (map (fn [[a u]] [a {:url u :exp exp}])) urls)]
+    (swap! (url-cache cfg) update :fresh (fn [m] (merge (into {} (filter (fn [[_ u]] (< t0 (:exp u)))) m) got)))
+    got))
+
+(defn- join-pending
+  "a step answering nil once every background presign of cfg's cache naming one of addrs is joined, its URLs cached
+   (one that failed is dropped: it was a guess, and the round presigns what it still lacks)"
+  [cfg addrs]
+  (let [c (url-cache cfg)
+        want (set addrs)
+        ps (filterv (fn [p] (some want (:addrs p))) (:pending @c))]
+    (reduce (fn [step p]
+              (r/then step
+                      (fn [_]
+                        (r/join (:join p)
+                                (fn [resps]
+                                  (swap! c update :pending (fn [v] (filterv (fn [q] (not (identical? q p))) v)))
+                                  (try (cache-urls! cfg (wire/presign-urls (:rks p) resps) (:t0 p))
+                                       (catch #?(:clj Exception :cljs :default) _ nil))
+                                  (r/done nil))))))
+            (r/done nil) ps)))
+
+(defn- presign-now
+  "a step answering {address {:url :exp}} of addrs presigned at t (one requests step, PRESIGN-BATCH a call), cached"
+  [cfg addrs t]
+  (if (empty? addrs)
+    (r/done {})
+    (r/fmap (wire/presign cfg :read addrs) (fn [urls] (cache-urls! cfg urls t)))))
+
+(defn- prefetch
+  "a step that starts the background presign of the addresses of addrs cfg's cache neither holds live nor awaits (at
+   most PREFETCH-MAX: the next round's likely reads) and answers nil at once"
+  [cfg addrs t]
+  (let [c (url-cache cfg)
+        awaited (into #{} (mapcat :addrs) (:pending @c))
+        live (live-urls cfg addrs t)
+        want (vec (take PREFETCH-MAX (remove (fn [a] (or (contains? live a) (contains? awaited a))) (distinct addrs))))]
+    (if (empty? want)
+      (r/done nil)
+      (let [rks (wire/presign-requests cfg :read want)]
+        (r/start (mapv first rks)
+                 (fn [p]
+                   (swap! c update :pending
+                          (fn [v] (conj (filterv (fn [q] (< t (+ (:t0 q) (* 1000 wire/PRESIGN-TTL)))) v)
+                                        {:addrs (set want) :t0 t :rks rks :join p})))
+                   (r/done nil)))))))
+
+(defn- get-batches
+  "{address value} of as GET PARALLEL at a time by urls ({address {:url :exp}}) — a batch's URL with under
+   URL-MARGIN-MS left at its send signed again first — each blob through (on-blob a blob) → [value next-addresses];
+   then the next addresses presigned in the background"
+  [cfg as urls on-blob]
+  (letfn [(send [chunk urls]
+            (doseq [a chunk]
+              (when (nil? (get urls a)) (throw (ex-info (str "no presigned URL for " (short-key a)) {:address a}))))
+            (r/requests (mapv (fn [a] {:method "GET" :url (:url (get urls a)) :headers {} :body nil :as :bytes}) chunk)
+                        (fn [resps] (r/done (mapv (fn [a resp] (on-blob a (got cfg a resp))) chunk resps)))))
+          (go [left urls acc nexts]
+            (if (empty? left)
+              (r/now (fn [t] (r/then (prefetch cfg (remove (set as) nexts) t) (fn [_] (r/done acc)))))
+              (let [chunk (vec (take PARALLEL left))]
+                (r/now
+                 (fn [tb]
+                   (let [stale (filterv (fn [a] (let [u (get urls a)] (or (nil? u) (< (:exp u) (+ tb URL-MARGIN-MS))))) chunk)]
+                     (r/then (presign-now cfg stale tb)
+                             (fn [again]
+                               (let [urls (merge urls again)]
+                                 (r/then (send chunk urls)
+                                         (fn [vs]
+                                           (go (drop PARALLEL left) urls
+                                               (into acc (map (fn [a [v _]] [a v]) chunk vs))
+                                               (into nexts (mapcat second) vs)))))))))))))]
+    (go (seq as) urls {} [])))
+
+(defn- get-round
+  "{address value} of a ROUND's addresses: each GET by a cached URL or one presigned now (the round's misses in one
+   requests step, after joining the background presign that named them), get-batches' sends and checks, (on-blob a
+   blob) → [value next-addresses] for each. With no clock or no cache: get-addresses, nothing kept, nothing ahead"
+  [cfg as on-blob]
+  (let [as (vec (distinct as))]
+    (r/now
+     (fn [t]
+       (if (or (nil? t) (nil? (url-cache cfg)))
+         (r/fmap (get-addresses cfg as) (fn [blobs] (into {} (map (fn [a] [a (first (on-blob a (get blobs a)))])) as)))
+         (r/then (join-pending cfg as)
+                 (fn [_]
+                   (let [have (live-urls cfg as t)]
+                     (r/then (presign-now cfg (vec (remove have as)) t)
+                             (fn [fresh] (get-batches cfg as (merge have fresh) on-blob)))))))))))
+
+(defn- next-addresses
+  "the addresses cfg's route index holds for the seals (the inline ones carried, never fetched)"
+  [cfg seals]
+  (keep (fn [s] (when-not (inline-of cfg s) (address-of cfg s))) seals))
+
+(defn- by-address
+  "get-round's on-blob for the keys of k->a ({key address}): {key (believe key blob)} for EVERY key routed to the
+   address (each checked on its own: a lying trailer that routes a second seal to a blob is refused, never believed),
+   and the addresses of the seals (kids value) names — what comes next"
+  [cfg k->a believe kids]
+  (let [a->ks (reduce (fn [m [k a]] (update m a (fnil conj []) k)) {} k->a)]
+    (fn [a bs] (let [vs (into {} (map (fn [k] [k (believe k bs)])) (get a->ks a))]
+                 [vs (next-addresses cfg (mapcat kids (vals vs)))]))))
+
 (defn fetch-blocks
   "{seal body} of every seal (tree blocks: collections and value blocks) — each routed by cfg's route index (a seal with
    no route throws :no-route), GET from the store by its address, and believed only when the SHA-256 of what its seal
@@ -200,8 +333,8 @@
   (let [ks (vec (distinct ks))
         inl (into {} (keep (fn [k] (when-let [bs (inline-of cfg k)] [k bs]))) ks)
         addr (into {} (keep (fn [k] (when-not (contains? inl k) [k (route-of! cfg k)]))) ks)]
-    (r/fmap (get-addresses cfg (vals addr))
-            (fn [blobs] (into inl (map (fn [[k a]] [k (believe cfg k (get blobs a) codec/child-keys)])) addr)))))
+    (r/fmap (get-round cfg (vals addr) (by-address cfg addr (fn [k bs] (believe cfg k bs codec/child-keys)) codec/child-keys))
+            (fn [vs] (into inl (map (fn [[k a]] [k (get-in vs [a k])])) addr)))))
 
 (defn fetch-block-parts
   "{seal {:body :band}} of every seal — fetch-blocks' routes and checks, a record's band beside its image (:band nil at
@@ -210,10 +343,9 @@
   (let [ks (vec (distinct ks))
         inl (into {} (keep (fn [k] (when-let [bs (inline-of cfg k)] [k {:body bs :band nil}]))) ks)
         addr (into {} (keep (fn [k] (when-not (contains? inl k) [k (route-of! cfg k)]))) ks)]
-    (r/fmap (get-addresses cfg (vals addr))
-            (fn [blobs] (into inl (map (fn [[k a]] [k (select-keys (believe-parts cfg k (get blobs a) codec/child-keys)
-                                                                    [:body :band])]))
-                              addr)))))
+    (r/fmap (get-round cfg (vals addr) (by-address cfg addr (fn [k bs] (select-keys (believe-parts cfg k bs codec/child-keys) [:body :band]))
+                                                   (fn [v] (codec/child-keys (:body v)))))
+            (fn [vs] (into inl (map (fn [[k a]] [k (get-in vs [a k])])) addr)))))
 
 (defn fetch-refs
   "{reference body} of every reference (a root key, a graft key: address ‖ seal) — GET by its address and believed only
@@ -224,8 +356,10 @@
       (when-not (route/ref? x)
         (throw (ex-info (str "eve.net.blobs: not a reference (written before the 2026-12-07 break?): " (pr-str x))
                         {:type :old-format :key x}))))
-    (r/fmap (get-addresses cfg (map route/ref-address refs))
-            (fn [blobs] (into {} (map (fn [x] [x (believe cfg (route/ref-seal x) (get blobs (route/ref-address x)) kids)])) refs)))))
+    (r/fmap (get-round cfg (map route/ref-address refs)
+                       (by-address cfg (into {} (map (fn [x] [x (route/ref-address x)])) refs)
+                                   (fn [x bs] (believe cfg (route/ref-seal x) bs kids)) kids))
+            (fn [vs] (into {} (map (fn [x] [x (get-in vs [(route/ref-address x) x])])) refs)))))
 
 (defn fetch-ref-blobs
   "{reference blob} of every reference — fetch-refs' checks (its XXH3-128 the reference's address, its body's SHA-256
@@ -236,11 +370,10 @@
       (when-not (route/ref? x)
         (throw (ex-info (str "eve.net.blobs: not a reference (written before the 2026-12-07 break?): " (pr-str x))
                         {:type :old-format :key x}))))
-    (r/fmap (get-addresses cfg (map route/ref-address refs))
-            (fn [blobs] (into {} (map (fn [x] (let [bs (get blobs (route/ref-address x))]
-                                                (believe cfg (route/ref-seal x) bs kids)
-                                                [x bs])))
-                              refs)))))
+    (r/fmap (get-round cfg (map route/ref-address refs)
+                       (by-address cfg (into {} (map (fn [x] [x (route/ref-address x)])) refs)
+                                   (fn [x bs] [bs (believe cfg (route/ref-seal x) bs kids)]) (fn [[_ body]] (kids body))))
+            (fn [vs] (into {} (map (fn [x] [x (first (get-in vs [(route/ref-address x) x]))])) refs)))))
 
 (defn believe-ref
   "the body of the stored blob bs for the reference x — its XXH3-128 checked against x's address and its body's SHA-256

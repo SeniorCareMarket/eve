@@ -11,10 +11,12 @@
             [eve.bin :as bin]
             [eve.net.bytes :as b]
             [eve.net.codec :as codec]
+            [eve.net.json :as json]
             [eve.net.route :as route]
             [eve.net.run :as r]
             [eve.net.snapshot :as snap]
             [eve.net.stand-in :refer [stand-in]]
+            [eve.net.wire :as wire]
             [eve.process :as proc]))
 
 (def ^:private B b/of-ints)
@@ -338,3 +340,127 @@
       (println (str "per-block-parse-address-and-seal: " n " blocks of 4096 B in " ms " ms ("
                     (/ (double ms) n) " ms a block)"))
       (is (= n ok)))))
+
+;; ── the presign cost of a fetch (the U2 unit's scope addition, 2026-12-09) ─────────────────────────────────────────
+
+(defn- presign-tree
+  "{:root ref :kids {seal [child-seal …]} :store {address blob}} — a tree of `levels` levels, `width` children a node,
+   each blob's trailer routing its children"
+  [levels width]
+  (letfn [(node [path depth]
+            (let [body (b/utf8 (str "node " (pr-str path)))]
+              (if (= depth (dec levels))
+                (let [bl (route/blob body [])] {:seal (route/seal-hex body) :blob bl :kids {} :store {(route/address-hex bl) bl}})
+                (let [cs (mapv (fn [i] (node (conj path i) (inc depth))) (range width))
+                      bl (route/blob body (mapv (fn [c] (route/address-hex (:blob c))) cs))
+                      sl (route/seal-hex body)]
+                  {:seal sl :blob bl
+                   :kids (apply merge {sl (mapv :seal cs)} (map :kids cs))
+                   :store (apply merge {(route/address-hex bl) bl} (map :store cs))}))))]
+    (let [t (node [] 0)] {:root (route/ref-of (:blob t)) :kids (:kids t) :store (:store t)})))
+
+(defn- presign-broker
+  "a fake broker and store over a tree's blobs and a clock (an atom, ms): /presign signs each key to expire ttl s after
+   the clock; the store answers 403 \"Request has expired\" past it. Its log: [where what n] — where :critical (the
+   platform's :request / :request-all: the caller waits on it) or :background (:request-start), what :presign (n keys)
+   or :get; :expired counts a GET of an expired URL, :trips the round trips the caller waited on that carried a presign. With async? false the platform has no :request-start"
+  [store clock async?]
+  (let [log (atom [])
+        trips (atom 0)
+        expired (atom 0)
+        one (fn [where req]
+              (if (str/includes? (:url req) "/presign")
+                (let [bd (json/read-str-or-nil (:body req))
+                      ks (get bd "keys")
+                      exp (+ @clock (* 1000 (get bd "ttl")))]
+                  (swap! log conj [where :presign (count ks)])
+                  {:status 200 :headers {}
+                   :body (json/write-str {"urls" (into {} (map (fn [k] [k (str "https://store.example/" k "?exp=" exp)])) ks)})})
+                (let [[_ a exp] (re-find #"/([0-9a-f]+)\?exp=(\d+)" (:url req))]
+                  (swap! log conj [where :get 1])
+                  (if (< (parse-long exp) @clock)
+                    (do (swap! expired inc) {:status 403 :headers {} :body "Request has expired"})
+                    {:status 200 :headers {} :body (b/host-bytes (get store a))}))))]
+    {:log log :expired expired :trips trips
+     :platform (cond-> {:request (fn [req] (when (str/includes? (:url req) "/presign") (swap! trips inc)) (one :critical req))
+                        :request-all (fn [reqs]
+                                       (when (some (fn [q] (str/includes? (:url q) "/presign")) reqs) (swap! trips inc))
+                                       (mapv (fn [q] (one :critical q)) reqs))
+                        :sleep (fn [_] nil) :now-ms (fn [] @clock) :seed 1}
+                 async? (assoc :request-start (fn [reqs] (let [rs (mapv (fn [q] (one :background q)) reqs)] (fn [] rs)))))}))
+
+(defn- fetch-levels
+  "every level of the tree fetched by reference, one round a level (fetch-refs: the root, then each level's children by
+   the routes their parents' trailers taught), (between level) run after each round — the caller's adopt; the number of
+   levels read"
+  [p cfg {:keys [root kids]} between]
+  (let [kids-of (fn [body] (get kids (route/seal-hex body) []))]
+    (loop [refs [root] n 0]
+      (if (empty? refs)
+        n
+        (let [got (r/run p (blobs/fetch-refs cfg refs kids-of))
+              next (vec (mapcat (fn [body] (map (fn [s] (route/ref (blobs/address-of cfg s) s)) (kids-of body))) (vals got)))]
+          (between n)
+          (recur next (inc n)))))))
+
+(defn- presign-calls [log where] (count (filter (fn [[w what]] (and (= w where) (= what :presign))) log)))
+
+(deftest the-next-rounds-urls-are-presigned-in-the-background
+  (testing "a two-level fetch: the second level's URLs were presigned in the background while the first was adopted —
+            its critical path sends GETs only"
+    (let [clock (atom 1000000)
+          t (presign-tree 2 8)
+          {:keys [log platform]} (presign-broker (:store t) clock true)
+          cfg (blobs/with-routes {:endpoint "https://broker.example" :domain-id "d1" :api-key "k"})
+          marks (atom [])]
+      (is (= 2 (fetch-levels platform cfg t (fn [_] (swap! marks conj (count @log)) (swap! clock + 50)))))
+      (let [level-2 (subvec @log (first @marks))]
+        (is (= 1 (presign-calls (subvec @log 0 (first @marks)) :critical)) "the root's URL: the one call in the critical path")
+        (is (= 1 (presign-calls (subvec @log 0 (first @marks)) :background)) "the children's: started in the background")
+        (is (zero? (presign-calls level-2 :critical)) "the second level presigns nothing while the caller waits")
+        (is (= 8 (count (filter (fn [[w what]] (and (= w :critical) (= what :get))) level-2))))))))
+
+(deftest a-url-past-its-expiry-is-never-sent
+  (testing "URLs cached and fetched ahead are sent only with URL-MARGIN-MS or more of their life left: a round run after
+            the prefetched URLs aged past the margin, or past expiry, signs again — the store never sees an expired URL"
+    (doseq [age [(- (* 1000 wire/PRESIGN-TTL) blobs/URL-MARGIN-MS -1)    ;; just inside the margin: signed again
+                 (* 2 1000 wire/PRESIGN-TTL)]]                              ;; long expired
+      (let [clock (atom 5000000)
+            t (presign-tree 2 4)
+            {:keys [log expired platform]} (presign-broker (:store t) clock true)
+            cfg (blobs/with-routes {:endpoint "https://broker.example" :domain-id "d1" :api-key "k"})
+            marks (atom [])]
+        (is (= 2 (fetch-levels platform cfg t (fn [_] (swap! marks conj (count @log)) (swap! clock + age)))))
+        (is (zero? @expired) "no GET carried an expired URL")
+        (is (= 1 (presign-calls (subvec @log (first @marks)) :critical)) "the aged URLs signed again, in one call")
+        (is (= 4 (count (filter (fn [[_ what]] (= what :get)) (subvec @log (first @marks))))))))
+    (testing "a URL used inside its life is reused: a second read of the same level presigns nothing"
+      (let [clock (atom 0)
+            t (presign-tree 1 1)
+            {:keys [log platform]} (presign-broker (:store t) clock true)
+            cfg (blobs/with-routes {:endpoint "https://broker.example" :domain-id "d1" :api-key "k"})]
+        (fetch-levels platform cfg t (fn [_] nil))
+        (swap! clock + (- (* 1000 wire/PRESIGN-TTL) blobs/URL-MARGIN-MS))
+        (fetch-levels platform cfg t (fn [_] nil))
+        (is (= 1 (presign-calls @log :critical)) "the second read reuses the first one's URL")
+        (swap! clock + 1)
+        (fetch-levels platform cfg t (fn [_] nil))
+        (is (= 2 (presign-calls @log :critical)) "one ms past the margin: signed again")))))
+
+(deftest presign-requests-of-a-3-level-32-wide-fetch
+  (testing "the presign calls a 3-level, 32-wide fetch (1 + 32 + 1,024 blocks) makes, and how many the caller waits on —
+            printed; no bar"
+    (doseq [[label cache? async?] [["before (no URL cache: each 100 presigned just before its GETs)" false false]
+                                   ["after, a platform with :request-start" true true]
+                                   ["after, a platform without :request-start" true false]]]
+      (let [clock (atom 0)
+            t (presign-tree 3 32)
+            {:keys [log expired trips platform]} (presign-broker (:store t) clock async?)
+            cfg (cond-> (blobs/with-routes {:endpoint "https://broker.example" :domain-id "d1" :api-key "k"})
+                  (not cache?) (dissoc :urls))]
+        (is (= 3 (fetch-levels platform cfg t (fn [_] nil))))
+        (is (zero? @expired))
+        (is (= 1057 (count (filter (fn [[_ what]] (= what :get)) @log))))
+        (println (str "presign-3x32 " label ": " @trips " round trips waited on, " (presign-calls @log :critical) " calls in them, "
+                      (presign-calls @log :background) " in the background; "
+                      (reduce + (map last (filter (fn [[_ what]] (= what :presign)) @log))) " keys signed"))))))

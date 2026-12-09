@@ -98,7 +98,7 @@
   (let [p (:platform g)
         own? (fn [req] (str/starts-with? (:url req) (:endpoint g)))
         one (fn [req] (if (own? req) ((:handle g) req) ((:request p) req)))]
-    (assoc p :request one
+    (assoc (dissoc p :request-start) :request one     ;; a background start would bypass its own routes: none here
            :request-all (fn [reqs]
                           (let [outs (filterv (fn [q] (not (own? q))) reqs)
                                 answers (if (and (seq outs) (:request-all p)) (vec ((:request-all p) outs)) (mapv one outs))

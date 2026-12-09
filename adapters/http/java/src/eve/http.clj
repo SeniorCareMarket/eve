@@ -42,18 +42,25 @@
     (answer (.send ^HttpClient @client (build req) (HttpResponse$BodyHandlers/ofByteArray)) (:as req))
     (catch Exception e (failure e))))
 
-(defn request-all
-  "every request sent at once (sendAsync), the answers joined in their order — the caller blocks until all are in"
+(defn request-start
+  "every request sent at once (sendAsync) and the caller NOT blocked: answers a join thunk — called (again, on any
+   thread) it blocks until every answer is in and answers them in their order (eve.net.run's :start)"
   [reqs]
   (let [futures (mapv (fn [req]
                         (try (.sendAsync ^HttpClient @client (build req) (HttpResponse$BodyHandlers/ofByteArray))
                              (catch Exception e e)))
-                      reqs)]
-    (mapv (fn [req f]
-            (if (instance? Throwable f)
-              (failure f)
-              (try (answer (.join ^java.util.concurrent.CompletableFuture f) (:as req))
-                   (catch Exception e (failure e)))))
-          reqs futures)))
+                      reqs)
+        answers (delay (mapv (fn [req f]
+                               (if (instance? Throwable f)
+                                 (failure f)
+                                 (try (answer (.join ^java.util.concurrent.CompletableFuture f) (:as req))
+                                      (catch Exception e (failure e)))))
+                             reqs futures))]
+    (fn [] @answers)))
 
-(defn platform [] {:request request :request-all request-all})
+(defn request-all
+  "every request sent at once (sendAsync), the answers joined in their order — the caller blocks until all are in"
+  [reqs]
+  ((request-start reqs)))
+
+(defn platform [] {:request request :request-all request-all :request-start request-start})
