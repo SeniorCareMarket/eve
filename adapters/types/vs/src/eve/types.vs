@@ -182,10 +182,26 @@
    :object-boilerplate? false
    :slab-define define})
 
+(defn- with-equals
+  "vs-impls with the type's own Object equals (from parsed, the impls as written) in their Object block. VS's `=` on a
+   deftype reads its IPersistentCollection equiv, else its own equals (vs.interop -jequals): a host-deftype that writes
+   its equality as equals — eve.bin's Bin, by content — needs it carried, or `=` reads the type's fields
+   (U8, valuescript 2026-12-10: an eve.bin slice never equalled the same bytes from unhex, and eve.net.codec's prefix?
+   read every scalar band as a block reference)."
+  [vs-impls parsed]
+  (let [eq (filter #(= 'equals (:name %))
+                   (mapcat :methods (filter #(contains? '#{Object java.lang.Object} (:protocol %)) parsed)))]
+    (if (empty? eq)
+      vs-impls
+      (mapv (fn [impl] (if (= 'Object (:protocol impl))
+                         (update impl :methods #(vec (concat % (map rewrite-method eq))))
+                         impl))
+            vs-impls))))
+
 (defn host-type
-  "A plain type written with the JVM's names (host-deftype)."
+  "A plain type written with the JVM's names (host-deftype); its Object equals carried (with-equals)."
   [_env type-name fields parsed]
-  `(~'deftype ~type-name ~fields ~@(impls->forms (translate-protos parsed type-name))))
+  `(~'deftype ~type-name ~fields ~@(impls->forms (with-equals (translate-protos parsed type-name) parsed))))
 
 (defn plain-type
   "A plain type (eve.deftype/deftype) on eve.core's protocols."
