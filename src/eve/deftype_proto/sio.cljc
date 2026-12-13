@@ -167,7 +167,8 @@
          (defmethod print-method ~type-name [~x ~w] (~print-fn ~x ~w nil))
          ;; Only emit the optional host surface when present. This is
          ;; macro-time capability detection, not a Java MultiFn assumption.
-         ~@(when #?(:bb false :default (resolve 'print-dup))
+         ;; ClojureDart: cljd.core has neither resolve nor print-dup.
+         ~@(when #?(:bb false :cljd false :default (resolve 'print-dup))
              [(list 'defmethod 'print-dup type-name [x w]
                     (list print-fn x w nil))])))))
 
