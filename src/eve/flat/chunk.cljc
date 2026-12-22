@@ -4229,7 +4229,7 @@
   (-hmeta [_] mm)
   IMapSource
   (-entries [_] (entries-of-node ctx off))
-  (-lookup [_ k nf] (lookup-node ctx off k nf))
+  ;; -lookup: ecore/ILookup's 3-arity below serves IMapSource's too (bb dispatches a map type's methods by name; bb 1.13.231 refuses two 3-arity -lookup bodies)
   (-mcount [_] (count (entries-of-node ctx off)))
   (-assoc-entry [_ k v] (assoc-flat _ k v))
   (-dissoc-entry [_ k] (dissoc-flat _ k))
@@ -4319,7 +4319,7 @@
   (-hmeta [_] mm)
   IMapSource
   (-entries [_] (entries-of-node ctx off))
-  (-lookup [_ k nf] (lookup-node ctx off k nf))
+  ;; -lookup: ecore/ILookup's, below (FlatMap's note)
   (-mcount [_] (count (entries-of-node ctx off)))
   (-assoc-entry [_ k v] (assoc-flat _ k v))
   (-dissoc-entry [_ k] (dissoc-flat _ k))
@@ -4407,7 +4407,7 @@
   (-hmeta [_] mm)
   IMapSource
   (-entries [_] (entries-of-node ctx off))
-  (-lookup [_ k nf] (lookup-node ctx off k nf))
+  ;; -lookup: ecore/ILookup's, below (FlatMap's note)
   (-mcount [_] (count (entries-of-node ctx off)))
   (-assoc-entry [_ k v] (assoc-flat _ k v))
   (-dissoc-entry [_ k] (dissoc-flat _ k))
@@ -4496,7 +4496,7 @@
   (-hmeta [_] mm)
   IMapSource
   (-entries [_] (row-entries ctx off row))
-  (-lookup [_ k nf] (row-lookup ctx off row k nf))
+  ;; -lookup: ecore/ILookup's, below (FlatMap's note)
   (-mcount [_] (count (row-entries ctx off row)))
   (-assoc-entry [_ k v] (assoc-flat _ k v))
   (-dissoc-entry [_ k] (dissoc-flat _ k))
