@@ -1000,6 +1000,22 @@
   (when-let [mv (ns-resolve 'eve.core method-sym)]
     @mv))
 
+(def ^:private seat-coll-classes
+  "The seat's own vectors, maps and sets, persistent and transient.
+   eve.core answers them only through its Object default, which
+   calls clojure.core's fn — the presenter again, which (the value
+   now in flight) calls the seat's fn. So a presented fn calls the
+   seat's fn for them at once: the same answer, without two
+   ns-resolves, two swap!s on eve-inflight and a try per call.
+   MEASURED before (bb 1.13.231): eve.net.bignum's 256-limb mul,
+   one assoc! a limb product, took 0.41 s; a 128-limb mul with
+   clojure.core's own transients, 0.005 s."
+  (let [big (apply hash-map (range 40))]
+    (into #{} (map class)
+          [[] {} #{} big (set (range 20))
+           (sci-transient []) (sci-transient {}) (sci-transient #{})
+           (sci-transient big) (sci-transient (set (range 20)))])))
+
 (def ^:private eve-inflight
   "The [op value] pairs a presented transient fn is currently
    answering through eve.core, on this thread's dynamic scope."
@@ -1022,35 +1038,43 @@
    transienting its indexes) is unaffected. A value the dispatch
    refuses outright falls to the seat's fn the same way."
   [method-sym sci-fn op]
-  (fn [& args]
-    ;; (nth args 0), not (first args): presented-first below IS
-    ;; an eve-or-sci fn, and a body that called first would
-    ;; re-enter itself before the guard binds (measured — the
-    ;; completion stopped loading, at macroexpand of a later
-    ;; defn whose presenter called first). nth is not presented.
-    (let [x (nth args 0)
-          inflight @eve-inflight]
-      (if (and (some? x)
-               (not (some (fn [[o v]] (and (= o op) (identical? v x)))
-                          inflight))
-               (eve-method method-sym))
-        (do (swap! eve-inflight conj [op x])
-            (try (apply (eve-method method-sym) args)
-                 ;; An ex-info is the impl's own answer (Eve's domain-
-                 ;; construction contract, a type's refusal) — never a
-                 ;; dispatch refusal — so it propagates: re-dispatching
-                 ;; it to the seat's fn turned the JVM's "allocated in a
-                 ;; different slab domain" refusal into SCI's cast error
-                 ;; "SciMap cannot be cast to IEditableCollection"
-                 ;; (fix-for-release B2, measured on (d/db-with @a tx)).
-                 (catch clojure.lang.ExceptionInfo e (throw e))
-                 (catch Throwable _ (apply sci-fn args))
-                 (finally (swap! eve-inflight
-                                 (fn [pairs]
-                                   (vec (remove (fn [[o v]]
-                                                  (and (= o op) (identical? v x)))
-                                                pairs)))))))
-        (apply sci-fn args)))))
+  (let [general
+        (fn [args]
+          ;; (nth args 0), not (first args): presented-first below IS
+          ;; an eve-or-sci fn, and a body that called first would
+          ;; re-enter itself before the guard binds (measured — the
+          ;; completion stopped loading, at macroexpand of a later
+          ;; defn whose presenter called first). nth is not presented.
+          (let [x (nth args 0)
+                inflight @eve-inflight]
+            (if (and (some? x)
+                     (not (some (fn [[o v]] (and (= o op) (identical? v x)))
+                                inflight))
+                     (eve-method method-sym))
+              (do (swap! eve-inflight conj [op x])
+                  (try (apply (eve-method method-sym) args)
+                       ;; An ex-info is the impl's own answer (Eve's domain-
+                       ;; construction contract, a type's refusal) — never a
+                       ;; dispatch refusal — so it propagates: re-dispatching
+                       ;; it to the seat's fn turned the JVM's "allocated in a
+                       ;; different slab domain" refusal into SCI's cast error
+                       ;; "SciMap cannot be cast to IEditableCollection"
+                       ;; (fix-for-release B2, measured on (d/db-with @a tx)).
+                       (catch clojure.lang.ExceptionInfo e (throw e))
+                       (catch Throwable _ (apply sci-fn args))
+                       (finally (swap! eve-inflight
+                                       (fn [pairs]
+                                         (vec (remove (fn [[o v]]
+                                                        (and (= o op) (identical? v x)))
+                                                      pairs)))))))
+              (apply sci-fn args))))]
+    ;; the seat's own collections go to the seat's fn at once (seat-coll-classes), with no varargs: the arities an
+    ;; op takes (transient, persistent! 1; conj!, dissoc!, pop! 1-2; assoc! 3) are fixed
+    (fn ([] (general nil))
+        ([x] (if (seat-coll-classes (class x)) (sci-fn x) (general [x])))
+        ([x a] (if (seat-coll-classes (class x)) (sci-fn x a) (general [x a])))
+        ([x a b] (if (seat-coll-classes (class x)) (sci-fn x a b) (general [x a b])))
+        ([x a b & more] (general (list* x a b more))))))
 
 (alter-var-root #'clojure.core/transient
                 (fn [_] (eve-or-sci '-as-transient sci-transient :transient)))
